@@ -209,7 +209,7 @@
   - Only available in non captial office.
   - All the office trade book's cargo will now spawn at office wharf instead, you can also place your cargo here and it can be sold from office tradebook or original office trade book.
   - The pier also act as shipyard, there will be a wharfmaster spawn on the pier, you can click the shipyard document to enter shipyard.
-  - Cleaning, repairing and shipyard fee is free in office wharf. If Shipwright and Transportation is installed, storage fee is also free.
+  - Cleaning, repairing, painting ship and shipyard fee is free in office wharf. If Shipwright and Transportation is installed, storage fee is also free.
   - You can customlized how wharfmaster looks, just like clerk, but cannot move it's position.
   
 ## Taking Loan
@@ -364,11 +364,19 @@
 - If you unnailed the item that is tied to tarp, it will drop and goes back to canvas pack.
 - To take off the tarp, go to one of the corner and press R. You will get the canvas pack back.
 - Tarp will act like full cover, protecting it from rain, but also prevent it from drying. Partial cover/drying work like before.
+- Tarp also provide rain water intake reduction like ship superstructure.
+- You can reach the maximum 20% reduction when your tarp is same size as Junk canvas cover.
+- Multiple tarp share the 20% maximum limit. Tarp underdeck won't provide the reduction.
 - Tarp have 10 in game days lifespan, it will become darker overtime, on 10th day, it will be torn and stop provide cover.
   - Taking out the torn tarp won't produce the canvas pack.
   - Tarp in Canvas pack won't progress their lifespan, you can keep it forever
 - Tarp you left on other ship will still progress their lifespan, remember to take it down if you want to go sail other ship!
 - You can repair tarp by using another canvas pack. Hold the canvas pack, aim at 1 of the corner and press R.
+- In configurator you can select color you want(vanilla sail color), press **R** at tarp knot's to change to configurator selected color.
+- Each Tarp can be apply color separately 
+- Custom Color option offered. You can input the Hexcode in Configurator to make custom color for your tarp.
+- If just press R at tarp knot without manually select any color in configurator, it will just cycle to next color with every press.
+
 ## Wood pole
 <img width="3840" height="2160" alt="20E978~1" src="https://github.com/user-attachments/assets/76e1bdbb-07ce-415f-9337-56bec8d42296" />
 
@@ -402,7 +410,7 @@
 - You can only snap crate 1 layer high.
 - After nailed all the snapped crate on pallet, there will be a rope showing up tied the crates with pallet.
 - If you unnail the pallet and pick it up. All the items that is nailed on pallet will be picked up together.
-- You can use knife to cut pallet in half, it could still take smaller crate.
+- You can use hatchet to cut pallet in half, it could still take smaller crate.
 - Cutting half pallet will give you wood planks.
 ## Currency mechanics change
 - Gold lion is now anchored currency. It tied to interal value numbers of items directly. So you can always buy things in same amount of gold lions
