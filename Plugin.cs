@@ -20,27 +20,562 @@ using UnityEngine;
 
 namespace EconomyOverhaul
 {
+    public static partial class Rules
+    {
+        public static double Clamp(double x, double lo, double hi) => Math.Max(lo, Math.Min(hi, x));
+        public static int Round(double x) => checked((int)Math.Round(x, MidpointRounding.ToEven));
+        public static bool StaleSave(double savedHour, double gameHour) => savedHour > 0 && Math.Abs(savedHour - gameHour) > .01;
+        public static bool ModItem(int prefabIndex) => prefabIndex >= 640 && prefabIndex <= 646;
+        public static bool InPlace(double x, double z, double placeX, double placeZ, double radius) =>
+            !(radius > 0) || (x - placeX) * (x - placeX) + (z - placeZ) * (z - placeZ) <= radius * radius;
+    }
+
+    internal sealed class RegionRow { internal int Region, Currency, Account; internal double Rate; internal string Name, Lane, Board, Coin, Ruler, Title; internal bool Gold, OwnRep; }
+    internal sealed class PortRow
+    {
+        internal int Port, Tier = -1, Region = -1, Account = -1, Island = -1;
+        internal string Name, Pack, Mod;
+        internal float X = float.NaN, Z = float.NaN, Radius = float.NaN;
+        internal string[] Flags;
+        internal bool Has(string flag) => Array.IndexOf(Flags, flag) >= 0;
+        internal bool Vanilla => Has("vanilla");
+        internal bool ModRun => Has("modrun");
+        internal bool Placed => Radius > 0;
+        internal Func<string, bool> ModReadBy;
+        internal bool ModOn;
+    }
+    public enum PriceProfile { Staple, ConsumerGoods, Industrial, Precious, Luxury }
+    internal sealed class GoodRow { internal int Good, BuyFrom = -1, Rep = -1; internal PriceProfile? Profile; internal bool WaterProof, Liquid, Demand, Fragile, Cargo, CapFlow, NoSale, NoOffice, Lie; internal float Cap, CapitalCap, PriceCap, FragileOdds; }
+    internal enum OfficeHome { Region, Capital, None }
+    internal sealed class OfficeKindRow { internal string Name, Route, Group; internal OfficeHome Home; internal float Fee, Share, ShareBig; internal double Early, EarlyBig; internal int[] Hulls; internal int ChronosRep; }
+    internal sealed class HullPlace { internal string Kind, Name; internal float[] V; }
+    internal sealed class HullRow
+    {
+        internal string Key, Object, Mod, Name; internal int Number, Index, Class, Pool, Lantern, Units, Weight; internal bool Cabin; internal float[] Helm;
+        internal float Length, Beam, Draft, Force;
+        internal readonly List<HullPlace> Places = new List<HullPlace>();
+    }
+    internal sealed class HouseSpot { internal string Part; internal int Index; internal float[] V; }
+    internal sealed class WharfRow { internal string Kind, Piece, Mesh, Cleat, Lamp, Post, Rope, Path; }
+    internal sealed class HouseRow
+    {
+        internal int House, Port, Region, Table; internal string Object, Mod, Name, Cart; internal WharfRow Wharf;
+        internal readonly List<HouseSpot> Places = new List<HouseSpot>(), WharfPlaces = new List<HouseSpot>();
+    }
+    internal sealed class ContentPack
+    {
+        internal string Name;
+        internal readonly List<PortRow> Ports = new List<PortRow>();
+        internal readonly Dictionary<int, float[]> Production = new Dictionary<int, float[]>();
+    }
+    internal static class Content
+    {
+        internal static readonly List<RegionRow> Regions = new List<RegionRow>();
+        internal static readonly Dictionary<int, PortRow> Ports = new Dictionary<int, PortRow>();
+        internal static readonly Dictionary<int, GoodRow> Goods = new Dictionary<int, GoodRow>();
+        internal static readonly Dictionary<int, float[]> Production = new Dictionary<int, float[]>();
+        internal static readonly List<ContentPack> Packs = new List<ContentPack>();
+        private static readonly List<FleetDefinition> fleet = new List<FleetDefinition>();
+        internal static FleetDefinition[] Fleet() { if (!loaded) Load(); return fleet.ToArray(); }
+        private static Dictionary<string, int> planPools = new Dictionary<string, int>();
+        internal static int PlanPool(string plan) { if (!loaded) Load(); return planPools.TryGetValue(plan, out int n) ? n : 1; }
+        internal static Dictionary<string, int> PlanPools(IEnumerable<FleetDefinition> rows)
+        {
+            var pools = new Dictionary<string, int>();
+            foreach (var d in rows) foreach (string plan in d.Plans) if (plan != null) pools[plan] = pools.TryGetValue(plan, out int n) ? Math.Max(n, d.Pool) : d.Pool;
+            return pools;
+        }
+        private static readonly List<OfficeKindRow> officeKinds = new List<OfficeKindRow>();
+        internal static OfficeKindRow[] OfficeKinds() { if (!loaded) Load(); return officeKinds.ToArray(); }
+        private static readonly List<HullRow> hulls = new List<HullRow>();
+        internal static HullRow[] Hulls() { if (!loaded) Load(); return hulls.ToArray(); }
+        internal static IReadOnlyList<HullRow> HullList { get { if (!loaded) Load(); return hulls; } }
+        internal static HullRow Hull(int number) { if (!loaded) Load(); foreach (var h in hulls) if (h.Number == number) return h; return null; }
+#pragma warning disable SW016
+        internal static Func<string, bool> ModLoaded = guid => BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(guid);
+#pragma warning restore SW016
+        internal static bool Live(HullRow h) => h != null && (h.Mod.Length == 0 || ModLoaded(h.Mod));
+        private static readonly List<HouseRow> houses = new List<HouseRow>();
+        internal static HouseRow[] Houses() { if (!loaded) Load(); return houses.ToArray(); }
+        internal static HouseRow House(int house) { if (!loaded) Load(); foreach (var h in houses) if (h.House == house) return h; return null; }
+        internal static bool Live(HouseRow h) => h != null && (h.Mod.Length == 0 || ModLoaded(h.Mod));
+        internal static int HullNumber(string token, string file)
+        {
+            if (!loaded) Load();
+            var row = int.TryParse(token, out int n) ? hulls.FirstOrDefault(h => h.Index >= 0 && h.Index == n) : hulls.FirstOrDefault(h => h.Key == token);
+            if (row == null) throw new InvalidDataException(file + " names the hull \"" + token + "\", which hulls.csv has no row for");
+            return row.Number;
+        }
+        private static int goodCount;
+        private static GoodRow[] goodTable = new GoodRow[0];
+        private static RegionRow[] regionTable = new RegionRow[0];
+        private static RegionRow gold, ownRep;
+        private static bool loaded;
+        internal static RegionRow Region(int region) { if (!loaded) Load(); return (uint)region < (uint)regionTable.Length ? regionTable[region] : null; }
+        internal static RegionRow Gold { get { if (!loaded) Load(); return gold; } }
+        internal static int OwnAccount { get { if (!loaded) Load(); return ownRep != null ? ownRep.Account : -1; } }
+        internal static readonly int PortRegions = Enum.GetValues(typeof(PortRegion)).Length - 1;
+        private static int tableCount;
+        private static bool[] floating = new bool[0], currencyRows = new bool[0];
+        private static int[] floatingList = new int[0];
+        internal static int RegionCount { get { if (!loaded) Load(); return Math.Max(tableCount, Math.Max(PlayerGold.currency?.Length ?? 0, PlayerReputation.GetSaveData()?.Length ?? 0)); } }
+        internal static bool Floating(int currency) { if (!loaded) Load(); return (uint)currency < (uint)floating.Length && floating[currency]; }
+        internal static bool HasCurrency(int currency) { if (!loaded) Load(); return (uint)currency < (uint)currencyRows.Length && currencyRows[currency]; }
+        internal static int[] FloatingCurrencies { get { if (!loaded) Load(); return floatingList; } }
+        internal static int FloatIndex(int currency) { if (!loaded) Load(); int k = 0; foreach (int c in floatingList) if (c < currency) k++; return k; }
+        internal static double[] Rates()
+        {
+            if (!loaded) Load();
+            var rates = new double[RegionCount];
+            foreach (var r in regionTable) rates[r.Currency] = r.Rate;
+            for (int c = 0; c < rates.Length; c++) if (!(rates[c] > 0)) rates[c] = GamePrice(c);
+            return rates;
+        }
+        private static double GamePrice(int currency)
+        {
+            var market = CurrencyMarket.instance;
+            return market && market.currentPrices != null && currency < market.currentPrices.Length && market.currentPrices[currency] > 0 ? market.currentPrices[currency] : 1;
+        }
+        internal static int GameGoods() => Math.Max(GoodCount, MarketGoods());
+        internal static int MarketGoods()
+        {
+            if (!loaded) Load();
+            foreach (int port in managed) { var m = World.Market(port); if (m && m.production != null) return m.production.Length; }
+            return -1;
+        }
+        internal static IEnumerable<string> PastGame(int gameGoods)
+        {
+            if (!loaded) Load();
+            if (gameGoods < 0) return new string[0];
+            var rows = Goods.Keys.Where(g => g >= gameGoods).OrderBy(g => g).ToArray();
+            return rows.Length == 0 ? new string[0] : new[] { "EconomyOverhaul's goods.csv has rows for goods the game doesn't have (" + string.Join(", ", rows.Select(g => g.ToString()).ToArray()) +
+                "; the game has " + gameGoods + "): no market writes a price report and no pack switches on until the game has them" };
+        }
+        internal static void Grow(SaveState s, double[] rates, int[] floats, int goods)
+        {
+            if (s == null) return;
+            if (s.markets != null) foreach (var m in s.markets) if (m != null) { GrowReports(m.reports, goods); GrowReports(m.incoming, goods); }
+            if (s.fleet != null) foreach (var b in s.fleet) if (b != null) GrowReports(b.reports, goods);
+            if (s.playerFleet != null) foreach (var b in s.playerFleet) if (b != null) GrowReports(b.reports, goods);
+            if (s.bookSnapshots != null) foreach (var x in s.bookSnapshots) if (x != null) { x.buy = Grow(x.buy, goods); x.sell = Grow(x.sell, goods); }
+            int n = rates.Length;
+            s.fractionalPenalty = Grow(s.fractionalPenalty, n, null);
+            var fx = s.fx;
+            if (fx != null)
+            {
+                int was = (fx.rates?.Length ?? 0) - 1;
+                fx.rates = Grow(fx.rates, n, rates); fx.basis = Grow(fx.basis, n, rates); fx.smooth = Grow(fx.smooth, n, rates);
+                fx.cargo = Grow(fx.cargo, n, null); fx.shops = Grow(fx.shops, n, null); fx.npc = Grow(fx.npc, n, null);
+                fx.closes = Closes(fx.closes, was, rates, floats);
+            }
+            if (s.receipts != null)
+                foreach (var r in s.receipts)
+                    if (r?.rows != null)
+                        foreach (var row in r.rows)
+                            if (row != null) row.shortfall = Grow(row.shortfall, n);
+        }
+        private static void GrowReports(List<ReportState> reports, int n)
+        {
+            if (reports == null) return;
+            foreach (var r in reports)
+            {
+                if (r == null) continue;
+                r.supply = Grow(r.supply, n); r.values = Grow(r.values, n); r.buy = Grow(r.buy, n); r.sell = Grow(r.sell, n);
+            }
+        }
+        private static float[] Grow(float[] a, int n) => a != null && a.Length < n ? SaveLoadManager.ResizeArray(a, n) : a;
+        private static int[] Grow(int[] a, int n) => a != null && a.Length < n ? SaveLoadManager.ResizeArray(a, n) : a;
+        private static double[] Grow(double[] a, int n, double[] fill)
+        {
+            if (a == null || a.Length >= n) return a;
+            int was = a.Length;
+            Array.Resize(ref a, n);
+            if (fill != null) for (int i = was; i < n; i++) a[i] = fill[i];
+            return a;
+        }
+        private static double[] Closes(double[] closes, int was, double[] rates, int[] floats)
+        {
+            int now = floats.Length;
+            if (closes == null || was == now) return closes;
+            if (was <= 0 || was > now || closes.Length % was != 0) return new double[0];
+            int days = closes.Length / was;
+            var laid = new double[days * now];
+            for (int d = 0; d < days; d++) for (int k = 0; k < now; k++) laid[d * now + k] = k < was ? closes[d * was + k] : rates[floats[k]];
+            return laid;
+        }
+        internal static string Coin(int currency) { if (!loaded) Load(); return regionTable.FirstOrDefault(r => r.Currency == currency)?.Coin ?? ""; }
+        internal static string[] Lanes() { if (!loaded) Load(); return regionTable.Where(r => r.Lane.Length > 0).Select(r => r.Lane).ToArray(); }
+        internal static string[] Boards() { if (!loaded) Load(); return regionTable.Select(r => r.Board).ToArray(); }
+        private static int HubRegion => hub >= 0 && Ports.TryGetValue(hub, out var h) ? h.Region : -1;
+        private static int CapitalIn(int region) => Ports.Values.Concat(livePorts.Values).Where(p => p.Region == region && p.Has("capital")).Select(p => p.Port).DefaultIfEmpty(-1).First();
+        internal static int Capital(int region) { if (!loaded) Load(); int own = CapitalIn(region); return own >= 0 ? own : CapitalIn(HubRegion); }
+        internal static string Ruler(int region)
+        {
+            if (!loaded) Load();
+            string own = Region(region)?.Ruler;
+            return !string.IsNullOrEmpty(own) ? own : Region(HubRegion)?.Ruler ?? "";
+        }
+        internal static int GoodCount { get { if (!loaded) Load(); return goodCount; } }
+        internal static GoodRow Good(int good) { if (!loaded) Load(); return (uint)good < (uint)goodTable.Length ? goodTable[good] : null; }
+        internal static PortRow Port(int port) { if (!loaded) Load(); return Ports.TryGetValue(port, out var p) || livePorts.TryGetValue(port, out p) ? p : null; }
+        internal static ContentPack Pack(string name) { if (!loaded) Load(); return Packs.FirstOrDefault(p => p.Name == name); }
+        private static readonly HashSet<int> managed = new HashSet<int>();
+        private static readonly Dictionary<int, int> islandAccounts = new Dictionary<int, int>();
+        private static readonly Dictionary<int, PortRow> packPorts = new Dictionary<int, PortRow>();
+        private static Dictionary<int, PortRow> livePorts = new Dictionary<int, PortRow>();
+        private static HashSet<ContentPack> livePacks = new HashSet<ContentPack>();
+        private static int[] packPortList = new int[0], livePortList = new int[0];
+        private static int hub = -1;
+        internal static bool PortHas(int port, string flag) => Port(port)?.Has(flag) == true;
+        internal static bool Saved(int port) { if (!loaded) Load(); return managed.Contains(port); }
+        internal static bool Managed(int port)
+        {
+            if (!loaded) Load();
+            if (!managed.Contains(port)) return false;
+            if (!packPorts.TryGetValue(port, out var row)) return true;
+            var live = global::Port.ports != null && port < global::Port.ports.Length ? global::Port.ports[port] : null;
+            return !live || live.portIndex != port || Matches(row, live);
+        }
+        internal static bool Claims(global::Port port)
+        {
+            if (!port) return false;
+            if (!loaded) Load();
+            if (Ports.TryGetValue(port.portIndex, out var row)) return !row.Vanilla;
+            return packPorts.TryGetValue(port.portIndex, out row) && Matches(row, port) && (string.IsNullOrEmpty(row.Mod) || ModOn(row));
+        }
+        internal static bool Matches(PortRow row, global::Port port) =>
+            port.portIndex == row.Port && (int)port.region == row.Region && string.Equals(port.GetPortName(), row.Name, StringComparison.OrdinalIgnoreCase);
+        internal static bool ModRun(global::Port port)
+        {
+            if (!port) return false;
+            if (!loaded) Load();
+            return Ports.TryGetValue(port.portIndex, out var row) && row.ModRun && Matches(row, port) && ModOn(row);
+        }
+        internal static bool ModOn(PortRow row)
+        {
+            if (row.ModReadBy != ModLoaded) { row.ModReadBy = ModLoaded; row.ModOn = ModLoaded(row.Mod); }
+            return row.ModOn;
+        }
+        internal static bool PackPresent(ContentPack pack)
+        {
+            foreach (var p in pack.Ports) if (!string.IsNullOrEmpty(p.Mod) && !ModOn(p)) return false;
+            return true;
+        }
+        internal static PortRow PackRow(int port) { if (!loaded) Load(); return packPorts.TryGetValue(port, out var row) ? row : null; }
+        internal static int[] PackPorts { get { if (!loaded) Load(); return packPortList; } }
+        internal static int[] LivePorts => livePortList;
+        internal static bool IsLive(ContentPack pack) => livePacks.Contains(pack);
+        internal static void SetLive(IEnumerable<ContentPack> packs)
+        {
+            var on = new HashSet<ContentPack>(packs);
+            var rows = new Dictionary<int, PortRow>();
+            foreach (var pack in Packs) if (on.Contains(pack)) foreach (var p in pack.Ports) rows.Add(p.Port, p);
+            livePortList = rows.Keys.ToArray(); livePorts = rows; livePacks = on;
+        }
+        internal static int Hub { get { if (!loaded) Load(); return hub; } }
+        internal static int IslandAccount(int island, int fallback)
+        {
+            if (!loaded) Load();
+            if (islandAccounts.TryGetValue(island, out int a)) return a;
+            foreach (var p in livePorts.Values) if (p.Island == island && p.Account >= 0) return p.Account;
+            return fallback;
+        }
+        internal static int[] PortsWith(string flag) { if (!loaded) Load(); return Ports.Values.Concat(livePorts.Values).Where(p => p.Has(flag)).Select(p => p.Port).OrderBy(p => p).ToArray(); }
+        internal static HashSet<int> GoodSet(Func<GoodRow, bool> test) { if (!loaded) Load(); return new HashSet<int>(Goods.Values.Where(test).Select(g => g.Good)); }
+        internal static bool Priced(int good) => Good(good)?.Profile.HasValue == true;
+        private static bool gameChecked;
+        internal static List<string> Uncovered(global::Port[] ports, int goods, Func<int, string> goodName)
+        {
+            if (!loaded) Load();
+            const string Stays = "; it stays as the game or its mod made it.";
+            var lines = new List<string>();
+            if (ports != null)
+                foreach (var p in ports)
+                {
+                    if (!p) continue;
+                    if (packPorts.TryGetValue(p.portIndex, out var row) && !Matches(row, p))
+                        lines.Add("EconomyOverhaul's pack " + row.Pack + " names port " + row.Port + " " + row.Name + " in region " + row.Region + ", but the game's port " + p.portIndex + " is " +
+                            p.GetPortName() + " in region " + (int)p.region + "; the pack stays off and the port stays as the game or its mod made it.");
+                    else if (!managed.Contains(p.portIndex) && !Ports.ContainsKey(p.portIndex))
+                        lines.Add("EconomyOverhaul has no table row for port " + p.portIndex + " (" + p.GetPortName() + ", region " + (int)p.region + ")" + Stays);
+                    else if (Ports.TryGetValue(p.portIndex, out row) && row.ModRun && ModOn(row))
+                        lines.Add(Matches(row, p)
+                            ? "EconomyOverhaul leaves port " + row.Port + " (" + row.Name + ", region " + row.Region + ") to its mod " + row.Mod + ": the game's market clock stays off it."
+                            : "EconomyOverhaul's row for port " + row.Port + " names " + row.Name + " in region " + row.Region + ", run by its mod " + row.Mod + ", but the game's port " + p.portIndex + " is " +
+                                p.GetPortName() + " in region " + (int)p.region + Stays);
+                }
+            for (int r = 0; r < PortRegions; r++)
+                if (Region(r) == null) lines.Add("EconomyOverhaul has no table row for region " + r + " (" + (PortRegion)r + ")" + Stays);
+            foreach (int c in Enum.GetValues(typeof(Currency)))
+                if (!HasCurrency(c)) lines.Add("EconomyOverhaul has no table row for currency " + c + " (" + (Currency)c + ")" + Stays);
+            for (int g = 1; g < goods; g++)
+            {
+                if (Good(g) != null) continue;
+                string name = goodName(g);
+                if (name != null) lines.Add("EconomyOverhaul has no table row for good " + g + " (" + name + ")" + Stays);
+            }
+            return lines;
+        }
+        internal static void CheckGame()
+        {
+            if (gameChecked) return;
+            gameChecked = true;
+            try
+            {
+                var directory = PrefabsDirectory.instance;
+                foreach (string line in Uncovered(global::Port.ports, GameGoods(), g => { var item = directory ? directory.GetGood(g) : null; return item ? item.name : null; }))
+                    Plugin.Log.LogInfo(line);
+                foreach (string line in PastGame(MarketGoods())) Plugin.Log.LogWarning(line);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("EconomyOverhaul's content check stopped: " + e.Message); }
+        }
+        private static float Number(string s) => s.Length > 0 ? float.Parse(s, System.Globalization.CultureInfo.InvariantCulture) : 0;
+        private static int Id(string s) => s.Length > 0 ? int.Parse(s) : -1;
+        private static int[] Ids(string s) => s.Length > 0 ? s.Split(' ').Select(int.Parse).ToArray() : null;
+        private static int[] HullIds(string s, string file) => s.Length > 0 ? s.Split(' ').Select(t => HullNumber(t, file)).ToArray() : null;
+        private static float Measured(string s) => s.Length > 0 ? float.Parse(s, System.Globalization.CultureInfo.InvariantCulture) : float.NaN;
+        internal static void Load()
+        {
+            if (loaded) return;
+            loaded = true;
+            try { Read(); }
+            catch
+            {
+                Regions.Clear(); Ports.Clear(); Goods.Clear(); Production.Clear(); Packs.Clear(); managed.Clear(); islandAccounts.Clear(); fleet.Clear(); packPorts.Clear();
+                hulls.Clear(); officeKinds.Clear(); houses.Clear(); planPools = new Dictionary<string, int>();
+                packPortList = new int[0]; SetLive(new ContentPack[0]);
+                goodTable = new GoodRow[0]; goodCount = 0; hub = -1; regionTable = new RegionRow[0]; gold = ownRep = null; loaded = false;
+                tableCount = 0; floating = currencyRows = new bool[0]; floatingList = new int[0];
+                throw;
+            }
+        }
+        private static void Read()
+        {
+            foreach (var c in Embedded.Csv("regions.csv"))
+            {
+                var flags = c[10].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                var row = new RegionRow { Region = int.Parse(c[0]), Name = c[1], Currency = int.Parse(c[2]), Account = int.Parse(c[3]), Rate = double.Parse(c[4], System.Globalization.CultureInfo.InvariantCulture),
+                    Lane = c[5], Board = c[6], Coin = c[7], Ruler = c[8], Title = c[9], Gold = flags.Contains("gold"), OwnRep = flags.Contains("ownrep") };
+                if (row.Region != Regions.Count || row.Currency < 0 || row.Account < 0 || !(row.Rate > 0) || double.IsInfinity(row.Rate) || Regions.Any(r => r.Currency == row.Currency))
+                    throw new InvalidDataException("Invalid region row: " + string.Join(",", c));
+                Regions.Add(row);
+            }
+            if (Regions.Count(r => r.Gold) != 1 || Regions.Count(r => r.OwnRep) > 1) throw new InvalidDataException("regions.csv needs one gold row and at most one ownrep row");
+            regionTable = Regions.ToArray(); gold = regionTable.First(r => r.Gold); ownRep = regionTable.FirstOrDefault(r => r.OwnRep);
+            tableCount = regionTable.Max(r => Math.Max(r.Currency, r.Account)) + 1;
+            floatingList = regionTable.Where(r => !r.Gold).Select(r => r.Currency).OrderBy(c => c).ToArray();
+            floating = new bool[tableCount]; currencyRows = new bool[tableCount];
+            foreach (var r in regionTable) { currencyRows[r.Currency] = true; floating[r.Currency] = !r.Gold; }
+            foreach (var c in Embedded.Csv("goods.csv"))
+                Goods.Add(int.Parse(c[0]), new GoodRow { Good = int.Parse(c[0]), Profile = c[1].Length > 0 ? (PriceProfile?)(PriceProfile)Enum.Parse(typeof(PriceProfile), c[1]) : null,
+                    WaterProof = c[2] == "1", Liquid = c[3] == "1", Demand = c[4] == "1", Fragile = Number(c[5]) >= 1, FragileOdds = Number(c[5]), Rep = Id(c[6]), Cargo = c[7] == "1", CapFlow = c[8] == "1",
+                    BuyFrom = Id(c[9]), Cap = Number(c[10]), CapitalCap = Number(c[11]), PriceCap = Number(c[12]), NoSale = c[13] == "1", NoOffice = c[14] == "1", Lie = c[15] == "1" });
+            goodCount = Goods.Keys.Max() + 1;
+            goodTable = new GoodRow[goodCount];
+            foreach (var g in Goods.Values) goodTable[g.Good] = g;
+            foreach (var p in ReadPorts("ports.csv", null))
+            {
+                Ports.Add(p.Port, p);
+                if (!p.Vanilla) managed.Add(p.Port);
+                if (p.Island >= 0 && p.Account >= 0) islandAccounts.Add(p.Island, p.Account);
+                if (p.Has("hub") && hub < 0) hub = p.Port;
+            }
+            ReadSupply("supply.csv", Ports.Values, Production);
+            ReadHulls();
+            var kinds = new Dictionary<string, TraderKind>();
+            fleet.AddRange(ReadFleet("fleet.csv", kinds));
+            foreach (var c in Embedded.Csv("office_fleet.csv"))
+            {
+                var row = new OfficeKindRow { Name = c[1], Route = c[2], Group = c[3], Home = (OfficeHome)TraderKind.Choice(c[4], "home", "region", "capital", "none"),
+                    Fee = Number(c[5]), Share = Number(c[6]), ShareBig = Number(c[7]), Early = double.Parse(c[8], System.Globalization.CultureInfo.InvariantCulture), EarlyBig = double.Parse(c[9], System.Globalization.CultureInfo.InvariantCulture),
+                    Hulls = HullIds(c[10], "office_fleet.csv") ?? new int[0], ChronosRep = int.Parse(c[11]) };
+                if (int.Parse(c[0]) != officeKinds.Count || !kinds.ContainsKey(row.Group) || row.Hulls.Length == 0 || row.Hulls.Any(n => hulls.First(h => h.Number == n).Mod.Length > 0))
+                    throw new InvalidDataException("office_fleet.csv: kind " + c[0] + " is not the next number, names no main fleet group, allows no hull or a modded one");
+                officeKinds.Add(row);
+            }
+            string routes = RouteProblem(officeKinds, hulls);
+            if (routes != null) throw new InvalidDataException(routes);
+            foreach (string name in Embedded.Names("packs.").Select(n => n.Split('.')[1]).Distinct().OrderBy(n => n, StringComparer.Ordinal))
+            {
+                var pack = new ContentPack { Name = name };
+                pack.Ports.AddRange(ReadPorts("packs." + name + ".ports.csv", name));
+                if (pack.Ports.Count == 0 || pack.Ports.Any(p => Ports.ContainsKey(p.Port) || packPorts.ContainsKey(p.Port) || p.Port < 0 || p.Vanilla || p.Has("hub") || p.Has("noshare")) || pack.Ports.Select(p => p.Port).Distinct().Count() != pack.Ports.Count)
+                    throw new InvalidDataException("Pack " + name + " has no port, repeats a port or adds a vanilla, hub or noshare one");
+                if (Embedded.Names("packs." + name + ".offsets.csv").Any())
+                    throw new InvalidDataException("Pack " + name + " has an offsets.csv: EconomyOverhaul shares a pack's make and use over the main ports itself");
+                if (Embedded.Names("packs." + name + ".supply.csv").Any()) ReadSupply("packs." + name + ".supply.csv", pack.Ports, pack.Production);
+                foreach (var p in pack.Ports) { managed.Add(p.Port); packPorts.Add(p.Port, p); }
+                packPortList = packPortList.Concat(pack.Ports.Select(p => p.Port)).ToArray();
+                if (Embedded.Names("packs." + name + ".fleet.csv").Any())
+                {
+                    var known = new HashSet<string>(kinds.Keys);
+                    var rows = ReadFleet("packs." + name + ".fleet.csv", kinds, pack).ToList();
+                    if (rows.Count == 0 || rows.Any(d => known.Contains(d.Group)))
+                        throw new InvalidDataException("Pack " + name + "'s fleet.csv has no row, or a group of the main table or another pack");
+                    fleet.AddRange(rows);
+                }
+                Packs.Add(pack);
+            }
+            string lagoon = LagoonProblem(Ports.Values.Concat(packPorts.Values), fleet);
+            if (lagoon != null) throw new InvalidDataException(lagoon);
+            planPools = PlanPools(fleet);
+            ReadHouses();
+        }
+        private static void ReadHouses()
+        {
+            foreach (var c in Embedded.Csv("houses.csv"))
+            {
+                var h = new HouseRow { House = int.Parse(c[0]), Object = c[1], Mod = c[2], Name = c[3], Port = int.Parse(c[4]), Table = int.Parse(c[5]), Cart = c[6] };
+                TraderKind.Choice(h.Cart, "cart", "on", "keep", "add");
+                h.Region = Ports.TryGetValue(h.Port, out var port) || packPorts.TryGetValue(h.Port, out port) ? port.Region : -1;
+                if (h.House <= 0 || houses.Any(x => x.House == h.House) || hulls.Any(x => x.Number == h.House) || h.Object.Length == 0 || h.Name.Length == 0 || h.Table < 0 || h.Region < 0 || h.Region >= PortRegions)
+                    throw new InvalidDataException("Invalid houses.csv row: " + string.Join(",", c));
+                houses.Add(h);
+            }
+            HouseRow Of(string house, string file) => houses.FirstOrDefault(x => x.House == int.Parse(house)) ?? throw new InvalidDataException(file + " names the house " + house + ", which houses.csv has no row for");
+            foreach (var c in Embedded.Csv("wharves.csv"))
+            {
+                var h = Of(c[0], "wharves.csv");
+                var w = new WharfRow { Kind = c[1], Piece = c[2], Mesh = c[3], Cleat = c[4], Lamp = c[5], Post = c[6], Rope = c[7], Path = c[8] };
+                int kind = TraderKind.Choice(w.Kind, "kind", "pier", "grotto"); TraderKind.Choice(w.Path, "path", "", "oasis");
+                if (h.Wharf != null || kind == 0 && w.Piece.Length == 0 || w.Cleat.Length == 0 || (w.Post.Length > 0) != (w.Rope.Length > 0) || w.Post.Length > 0 && w.Lamp.Length > 0)
+                    throw new InvalidDataException("Invalid wharves.csv row: " + string.Join(",", c));
+                h.Wharf = w;
+            }
+            if (houses.Count(h => h.Wharf != null && h.Wharf.Path == "oasis") > 1) throw new InvalidDataException("wharves.csv names the Oasis path at more than one house");
+            foreach (var c in Embedded.Csv("office_spots.csv"))
+            {
+                var h = Of(c[0], "office_spots.csv");
+                var v = c.Skip(2).Select(Number).ToArray();
+                if (!Enum.IsDefined(typeof(OfficePart), c[1]) || v.Length != 10 || h.Places.Any(p => p.Part == c[1]))
+                    throw new InvalidDataException("Invalid office_spots.csv row: " + string.Join(",", c));
+                h.Places.Add(new HouseSpot { Part = c[1], V = v });
+            }
+            foreach (var c in Embedded.Csv("wharf_spots.csv"))
+            {
+                var h = Of(c[0], "wharf_spots.csv"); int index = int.Parse(c[2]); bool old = c[1] == "OldCleat";
+                var v = c.Skip(3).Where(x => x.Length > 0).Select(Number).ToArray();
+                if (h.Wharf == null || !old && !Enum.IsDefined(typeof(WharfPart), c[1]) || index < 0 || v.Length != (old ? 3 : 10) || h.WharfPlaces.Any(p => p.Part == c[1] && p.Index == index))
+                    throw new InvalidDataException("Invalid wharf_spots.csv row: " + string.Join(",", c));
+                h.WharfPlaces.Add(new HouseSpot { Part = c[1], Index = index, V = v });
+            }
+        }
+        private static IEnumerable<FleetDefinition> ReadFleet(string file, Dictionary<string, TraderKind> kinds, ContentPack pack = null)
+        {
+            const int kindAt = 20;
+            foreach (var c in Embedded.Csv(file))
+            {
+                string group = c[0];
+                if (group.Length == 0 || char.IsDigit(group[group.Length - 1])) throw new InvalidDataException(file + ": the group \"" + group + "\" is empty or ends in a digit");
+                var kind = new TraderKind(c, kindAt);
+                if (!kinds.TryGetValue(group, out var same)) kinds.Add(group, kind);
+                else if (same.Text != kind.Text) throw new InvalidDataException(file + ": the rows of group " + group + " differ in their kind columns");
+                else kind = same;
+                string poolCell = c[kindAt + TraderKind.Columns + 1]; int pool = poolCell.Length > 0 ? int.Parse(poolCell) : 1;
+                if (pool < 1) throw new InvalidDataException(file + ": a row of group " + group + " draws " + pool + " copies of its plans; at least 1");
+                yield return new FleetDefinition(group, int.Parse(c[1]), int.Parse(c[2]), int.Parse(c[3]), int.Parse(c[4]), Number(c[5]), Number(c[6]), c[7] == "1", int.Parse(c[8]), Id(c[9]),
+                    Ids(c[10]), Ids(c[11]), Ids(c[12]), Ids(c[13]), HullIds(c[14], file), c[15].Length > 0 ? c[15].Split(' ').Select(x => x == "-" ? null : x).ToArray() : null, c[16], Ids(c[17]), c[18] == "1", Ids(c[19]),
+                    kind, (NetworkScope)TraderKind.Choice(c[kindAt + TraderKind.Columns], "scope", "home", "all", "hub"), pack, pool);
+            }
+        }
+        private static void ReadHulls()
+        {
+            foreach (var c in Embedded.Csv("hulls.csv"))
+            {
+                var h = new HullRow { Key = c[0], Index = Id(c[1]), Object = c[2], Mod = c[3], Name = c[4], Class = TraderKind.Choice(c[5], "class", "small", "medium", "large"), Pool = int.Parse(c[6]),
+                    Lantern = int.Parse(c[7]), Units = Id(c[8]), Weight = Id(c[9]), Helm = c[10].Length > 0 ? c[10].Split(' ').Select(Number).ToArray() : null,
+                    Cabin = TraderKind.Choice(c[11], "deck", "open", "cabin") == 1, Length = Measured(c[12]), Beam = Measured(c[13]), Draft = Measured(c[14]), Force = Measured(c[15]) };
+                h.Number = h.Index >= 0 ? h.Index : 1000 + hulls.Count;
+                if (h.Key.Length == 0 || h.Key.All(char.IsDigit) || hulls.Any(x => x.Key == h.Key || x.Number == h.Number) || (h.Index >= 0) == (h.Object.Length > 0) ||
+                    h.Mod.Length == 0 && h.Index < 0 || h.Name.Length == 0 || h.Pool < 1 || h.Helm != null && h.Helm.Length != 3 || (h.Units >= 0) != (h.Weight >= 0))
+                    throw new InvalidDataException("Invalid hulls.csv row: " + string.Join(",", c));
+                hulls.Add(h);
+            }
+            foreach (var c in Embedded.Csv("hull_places.csv"))
+            {
+                int number = HullNumber(c[0], "hull_places.csv"), kind = TraderKind.Choice(c[1], "kind", "lantern", "cargo", "fit", "range");
+                var h = hulls.First(x => x.Number == number);
+                var v = c.Skip(3).Where(x => x.Length > 0).Select(Number).ToArray();
+                if (v.Length != (kind == 2 ? 5 : kind == 3 ? 2 : 3) || (kind >= 2) != (c[2].Length > 0) || kind == 1 && h.Places.Any(p => p.Kind == "cargo"))
+                    throw new InvalidDataException("Invalid hull_places.csv row: " + string.Join(",", c));
+                h.Places.Add(new HullPlace { Kind = c[1], Name = c[2], V = v });
+            }
+        }
+        private static IEnumerable<PortRow> ReadPorts(string file, string pack)
+        {
+            foreach (var c in Embedded.Csv(file))
+            {
+                var row = new PortRow { Port = int.Parse(c[0]), Name = c[1], Tier = Id(c[2]), Region = Id(c[3]), Account = Id(c[4]), Island = Id(c[5]), Pack = pack,
+                    Flags = c[6].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), Mod = c[7], X = Measured(c[8]), Z = Measured(c[9]), Radius = Measured(c[10]) };
+                string problem = ModRowProblem(row) ?? PortProblem(row);
+                if (problem != null) throw new InvalidDataException(file + ": port " + row.Port + " " + problem);
+                yield return row;
+            }
+        }
+        internal static string ModRowProblem(PortRow row)
+        {
+            if (row.ModRun && ((row.Pack == null) != row.Vanilla || string.IsNullOrEmpty(row.Mod) || string.IsNullOrEmpty(row.Name) || row.Region < 0))
+                return "is flagged modrun without its mod's GUID, a name or a region, or with the vanilla flag where it doesn't belong (a main row needs it, a pack's row runs without it)";
+            if ((!float.IsNaN(row.X) || !float.IsNaN(row.Z) || !float.IsNaN(row.Radius)) && (row.Pack == null || float.IsNaN(row.X) || float.IsNaN(row.Z) || !row.Placed))
+                return "gives a place that is not a pack row's x, z and a radius above 0";
+            return null;
+        }
+        internal const int MaxTier = 4, OfficeRoutes = 5;
+        internal static readonly string[] PortFlags = { "vanilla", "modrun", "capital", "hub", "lagoon", "rough", "nonetwork", "nodemand", "nodestination", "nomission", "noaward", "nolookup", "noshare" };
+        internal static string PortProblem(PortRow row)
+        {
+            foreach (string flag in row.Flags)
+                if (Array.IndexOf(PortFlags, flag) < 0) return "has the flag \"" + flag + "\", which EconomyOverhaul doesn't know (it knows " + string.Join(", ", PortFlags) + ")";
+            if (row.Vanilla) return null;
+            if (row.Tier < 0 || row.Tier > MaxTier) return "has tier " + row.Tier + ", outside 0-" + MaxTier + ", the tiers with a price cap";
+            if (row.Region < 0 || row.Region >= PortRegions) return "has region " + row.Region + ", which the game doesn't have";
+            if (row.Account >= 0 && !regionTable.Any(r => r.Account == row.Account)) return "has account " + row.Account + ", which no regions.csv row has";
+            return null;
+        }
+        internal static string RouteProblem(IEnumerable<OfficeKindRow> kinds, IEnumerable<HullRow> rows)
+        {
+            var hull = rows.FirstOrDefault(h => kinds.Count(k => k.Hulls.Contains(h.Number)) > OfficeRoutes);
+            return hull == null ? null : "office_fleet.csv lets the hull " + hull.Key + " take more than " + OfficeRoutes + " kinds, more than the office's route list shows";
+        }
+        internal static string LagoonProblem(IEnumerable<PortRow> ports, IEnumerable<FleetDefinition> rows)
+        {
+            var homes = rows.Where(d => d.Ffl).Select(d => d.Home).ToList();
+            var port = ports.FirstOrDefault(p => p.Has("lagoon") && !homes.Contains(p.Region));
+            return port == null ? null : "port " + port.Port + " is flagged lagoon outside the lagoon traders' home region";
+        }
+        private static void ReadSupply(string file, IEnumerable<PortRow> ports, Dictionary<int, float[]> into)
+        {
+            foreach (var p in ports) if (!p.Vanilla) into.Add(p.Port, new float[GoodCount]);
+            var seen = new HashSet<long>();
+            foreach (var c in Embedded.Csv(file))
+            {
+                int port = int.Parse(c[0]), good = int.Parse(c[1]);
+                float value = Supply.ParseCoefficient(c[2]);
+                if (!into.TryGetValue(port, out var row) || !Priced(good) || !seen.Add((long)port << 32 | (uint)good) || float.IsNaN(value) || float.IsInfinity(value))
+                    throw new InvalidDataException("Invalid supply row in " + file + ": " + string.Join(",", c));
+                row[good] = value;
+            }
+        }
+    }
+
     [BepInPlugin(Guid, "EconomyOverhaul", Version)]
-    // EconomicRebalance is an older copy of this mod under its former name: if it is still installed, BepInEx skips this one instead of loading both.
     [BepInIncompatibility("DogEggz.EconomicRebalance")]
     [BepInDependency(TradeSaleCompatibility.DizzyGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(NandCommandCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.raddude.sailadex", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.DogEggz.postalexpansion", BepInDependency.DependencyFlags.SoftDependency)]
-    [BepInDependency("com.winter.customislandapi", BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(OfficeCarts.IslandApiGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.winter.betterports", BepInDependency.DependencyFlags.SoftDependency)]
-    // Loaded first when present, so a rented ship's shipyard limit can cover its extra buttons.
     [BepInDependency("com.nandbrew.shipyardexpansion", BepInDependency.DependencyFlags.SoftDependency)]
-    // Loaded first when present, so its plunder can be hooked (DangerousWatersCompatibility).
     [BepInDependency(DangerousWatersCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
-    // Loaded first when present, so its new-game start can wait for the economy (ScrambledSeasCompatibility).
     [BepInDependency(ScrambledSeasCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
-    // Loaded first when present, so its crew's sales and steward can be hooked (VirtualCrewCompatibility).
     [BepInDependency(VirtualCrewCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(CustomShipPaintCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.2.2";
+        public const string Version = "1.2.3";
+        internal const string Namespace = "EconomyOverhaul";
         internal static ManualLogSource Log;
         internal static Plugin Instance;
         private Harmony harmony;
@@ -55,8 +590,6 @@ namespace EconomyOverhaul
                 harmony = new Harmony(Guid);
                 harmony.PatchAll(typeof(Plugin).Assembly);
                 TradeSaleCompatibility.Install(harmony);
-                // as the other optional mods' hooks below: a failure costs only the NANDcommand hook, never the whole mod (a throw here would
-                // leave everything unpatched)
                 try { NandCommandCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("NANDcommand SetLevel compatibility unavailable: " + e.Message); }
                 RentalYard.PatchOtherYardButtons(harmony);
@@ -66,8 +599,12 @@ namespace EconomyOverhaul
                 catch (Exception e) { Logger.LogWarning("Scrambled Seas start compatibility unavailable: " + e.Message); }
                 try { VirtualCrewCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("Virtual Crew compatibility unavailable: " + e.Message); }
-                try { PostalBoardCompatibility.Install(harmony); }   // the mission board's order on Postal Expansion's list
+                try { PostalBoardCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("Postal Expansion board compatibility unavailable: " + e.Message); }
+                try { CustomShipPaintCompat.Install(harmony); }
+                catch (Exception e) { Logger.LogWarning("Custom Ship Paint compatibility unavailable: " + e.Message); }
+                try { OfficeCarts.FindModScenes(); }
+                catch (Exception e) { Logger.LogWarning("Custom Island API's island scenes unavailable: " + e.Message); }
                 Logger.LogInfo("EconomyOverhaul " + Version + " loaded; zero starting stock for new games, experimental port economy and capacity-based purchase floors.");
             }
             catch (Exception e)
@@ -80,20 +617,12 @@ namespace EconomyOverhaul
         }
         private void Update()
         {
-            WoodPlanks.Tick();
-            RentalSign.Poll();
-            OfficeSites.Poll();
-            if (!Startup.Running) BottleneckCompatibility.Poll();
-            if (Startup.IsPreparing) Startup.Pump(); else { World.Tick(); TradeBook.Watch(); }
-            Startup.SaveWhenReady();
-            World.SaveRetryTick();
-            VisibleTraders.Update();
+            foreach (var step in Lifecycle.Frame) step();
         }
         private void FixedUpdate() => VisibleTraders.FixedUpdate();
         private void OnGUI() { Startup.Draw(); World.DrawSaveWarning(); }
         private IEnumerator Start()
         {
-            // Native Awake order can leave UI dependencies unavailable until all scene Starts finish.
             yield return null; yield return null;
             if (EconomyUI.instance) TradeLoanUI.Attach(EconomyUI.instance);
             if (MissionListUI.instance) LedgerUI.Attach(MissionListUI.instance);
@@ -105,7 +634,6 @@ namespace EconomyOverhaul
     }
     internal static class Fields
     {
-        // Keyed by the type and the name, not a string joined from them: no string made per call (per-frame callers).
         private static readonly Dictionary<(Type, string), FieldInfo> cache = new Dictionary<(Type, string), FieldInfo>();
         public static FieldInfo Find(Type type, string name)
         {
@@ -115,7 +643,6 @@ namespace EconomyOverhaul
         }
         public static T Get<T>(object obj, string name) => (T)Find(obj.GetType(), name).GetValue(obj);
         public static void Set(object obj, string name, object value) => Find(obj.GetType(), name).SetValue(obj, value);
-        // The method looked up once per type and name, as Find caches fields (the same AccessTools result each call).
         private static readonly Dictionary<(Type, string), MethodInfo> methods = new Dictionary<(Type, string), MethodInfo>();
         public static object Call(object obj, string name, params object[] args)
         {
@@ -126,7 +653,6 @@ namespace EconomyOverhaul
     }
     internal static class Embedded
     {
-        // The rows of a CSV file in Data/ (embedded in the DLL), split at commas; with a header, its first line is skipped.
         internal static IEnumerable<string[]> Csv(string name, bool header = true)
         {
             using (var reader = new StreamReader(typeof(Embedded).Assembly.GetManifestResourceStream("EconomyOverhaul.Data." + name)))
@@ -135,12 +661,13 @@ namespace EconomyOverhaul
                 for (string line; (line = reader.ReadLine()) != null;) yield return line.Split(',');
             }
         }
+        internal static IEnumerable<string> Names(string prefix) => typeof(Embedded).Assembly.GetManifestResourceNames()
+            .Where(n => n.StartsWith("EconomyOverhaul.Data." + prefix, StringComparison.Ordinal)).Select(n => n.Substring("EconomyOverhaul.Data.".Length));
     }
     internal static class World
     {
         internal static SaveState State = new SaveState();
         internal static bool Ready, Loading, SaveBlocked;
-        // The game is being played in a world the mod has ready: nothing loading, the game not paused, saving not blocked.
         internal static bool Running => Ready && !Loading && !Startup.BlocksGameplay && !SaveBlocked && !GameState.currentlyLoading && Sun.sun && GameState.playing && !Sun.SunPaused();
         internal static readonly Dictionary<int, MarketState> Markets = new Dictionary<int, MarketState>();
         internal static readonly Dictionary<int, CargoState> Cargo = new Dictionary<int, CargoState>();
@@ -149,18 +676,18 @@ namespace EconomyOverhaul
         internal static IslandMarket Market(int port) => Port.ports != null && port >= 0 && port < Port.ports.Length && Port.ports[port] ? Port.ports[port].GetComponent<IslandMarket>() : null;
         internal static MarketState MarketData(int port)
         {
-            if (!Markets.TryGetValue(port, out MarketState s)) { s = new MarketState { port = port }; Markets.Add(port, s); State.markets.Add(s); }
+            if (!Markets.TryGetValue(port, out MarketState s)) { s = new MarketState { port = port }; if (Content.Managed(port)) { Markets.Add(port, s); State.markets.Add(s); } }
             return s;
         }
         internal static void Reset()
         {
-            Startup.Cancel();
-            TradeBook.Reset();
+            foreach (var step in Lifecycle.Reset) step();
+        }
+        internal static void Clear()
+        {
             Ready = false; Loading = false; SaveBlocked = false; SaveOffAdvice = ReloadAdvice; State = new SaveState();
             saveFailures = 0; retryAt = -1; keepLastGood = false; Quitting = false;
-            Fleet.BeginRegistrationGrace();
-            Markets.Clear(); Cargo.Clear(); Removed.Clear(); Missions.Reset(); Missions.DeliveredItems.Clear();
-            Tarps.Clear(); Uninstall.Reset(); VisibleTraders.Reset(); Bottomry.ForgetYards();
+            Markets.Clear(); Cargo.Clear(); Removed.Clear();
         }
         internal static void NewGame()
         {
@@ -169,11 +696,8 @@ namespace EconomyOverhaul
         internal static void Tick()
         {
             if (!Ready || Loading || Startup.BlocksGameplay || GameState.currentlyLoading || !Sun.sun || SaveBlocked) return;
-            Fx.AdvanceDay(GameState.day);
-            TradeBook.AdvanceDay(GameState.day);
-            // The rental first: a failed rent charge and a Bottomry day 11 on the same midnight make one move.
-            Rentals.AdvanceDay(GameState.day);
-            Bottomry.AdvanceDay(GameState.day);
+            Content.CheckGame();
+            foreach (var step in Lifecycle.Day) step(GameState.day);
             Economy.Configure();
             if (!GameState.playing || GameState.currentShipyard || (EconomyUI.instance && EconomyUI.instance.uiActive)) return;
             double dt = Time.deltaTime * Sun.sun.timescale / .008;
@@ -182,56 +706,34 @@ namespace EconomyOverhaul
             Fleet.Tick(dt);
         }
         internal static void Save() => Save(true);
-        // write false: everything but the writing, for the check before the game saves (CanSave). The writing (StateCodec.Encode, about 15 ms) is done
-        // once a save, in the game's SaveModData (SaveForGame).
         private static void Save(bool write)
         {
-            // After the uninstall button the save carries no data of the mod.
             if (Uninstall.Prepared) { GameState.modData.Remove(Plugin.Guid); return; }
             if (Startup.BlocksGameplay) throw new InvalidOperationException("Economy preparation is not complete; save deferred");
             if (!Ready || SaveBlocked) return;
-            foreach (var c in CargoCondition.Active) c.PrepareSave();
-            CargoRecords.Prune();
-            TradeBook.Collect();
-            var tarps = Tarps.Records(); State.tarps = tarps.Where(Tarps.FourSpots).ToList(); State.otherTarps = tarps.Where(t => !Tarps.FourSpots(t)).ToList();
+            foreach (var step in Lifecycle.Saving) step();
             State.savedHour = CalendarHour;
             StateCodec.Validate(State);
             if (write) GameState.modData[Plugin.Guid] = StateCodec.Encode(State);
         }
-        // The game's save (SaveLoadManager.DoSaveGame, through SaveModData at the end of the frame CanSave passed in): the state
-        // checked again and written. Should it fail there, the game's save is stopped before its file is made (the exception ends
-        // DoSaveGame; SaveSlots.PushBackups and the file come after SaveModData), so the last save stays as it was; the save is
-        // tried again as a failed check's is (SaveFailed; saving is never turned off for it), and the game's busy flag is cleared
-        // (the stopped coroutine never clears it, and every later save would be refused as "not ready").
         private static readonly System.Reflection.FieldInfo saveBusy = AccessTools.Field(typeof(SaveLoadManager), "busy");
         internal static void SaveForGame(SaveLoadManager manager)
         {
-            // the economy left as the last save wrote it (SaveFailed: the tries used up): the game saves with that
             if (keepLastGood) { keepLastGood = false; KeepLastGood(); return; }
-            // a save that succeeds ends any wait for a retry (a pending retry would save again, unasked)
             try { Save(true); saveFailures = 0; retryAt = -1; }
             catch (Exception e)
             {
-                // (preparation not done is a deferred save, not a damaged state: CanSave refuses it before, so only a save the
-                // guard did not see reaches here; stopped all the same)
                 if (manager) saveBusy?.SetValue(manager, false);
                 if (Startup.BlocksGameplay) throw;
-                if (SaveFailed(e, true, "while the game saved")) throw;   // this save stopped before its file; tried again soon
+                if (SaveFailed(e, true, "while the game saved")) throw;
                 KeepLastGood();
             }
         }
-        // The last good economy kept in the slot, dated to this save (StateCodec.Restamp): with the last save's hour, the next load would take the whole
-        // economy for stale and start it over. Should that fail, the slot stays as it was.
         private static void KeepLastGood()
         {
             try { if (GameState.modData != null && GameState.modData.TryGetValue(Plugin.Guid, out string slot)) GameState.modData[Plugin.Guid] = StateCodec.Restamp(slot, CalendarHour); }
             catch (Exception e) { Plugin.Log?.LogError("The economy of the last save could not be dated to this save; its next load may start the economy over. " + e); }
         }
-        // A save whose economy fails: (1) that save waits and is tried again 5 s later, up to 3 times; (2) then the game saves with the economy's last
-        // good data (the payload the last save wrote; the other mods' and the game's data as now) and the notice says so; the next save tries the economy
-        // again. Saving is never turned off for it (SaveBlocked is for a save whose economy could not be read at its load). A failure is a fault, not
-        // play (StateCodec.Validate: numbers out of range, a port the mod does not manage, a missing list), so each is logged.
-        // Returns whether this save is to wait.
         internal const int SaveRetries = 3;
         internal const float SaveRetryDelay = 5f;
         private static int saveFailures;
@@ -241,9 +743,6 @@ namespace EconomyOverhaul
         internal static bool SaveRetryPending => retryAt >= 0;
         internal const string SaveRetryNotice = "EconomyOverhaul could not save the economy; trying again in a few seconds.";
         internal const string LastGoodNotice = "EconomyOverhaul could not save the economy; the game was saved with the economy of your last save. See BepInEx log.";
-        // The menu's Quit (QuitSavePatch): the game saves and closes at once (StartMenu.ButtonClick: SaveGame, then Application.Quit), so a save left
-        // to wait for a retry would never be made. Then a failed economy goes straight to the last good one, as at the last try. Kept until a game
-        // starts or loads.
         internal static bool Quitting;
         internal static bool SaveWaits(int failures, bool quitting) => failures <= SaveRetries && !quitting;
         private static bool SaveFailed(Exception e, bool compressed, string when)
@@ -253,15 +752,14 @@ namespace EconomyOverhaul
             {
                 Plugin.Log?.LogError("Economic save failed " + when + " (try " + saveFailures + " of " + (SaveRetries + 1) + "); this save waits, tried again in " + SaveRetryDelay + " s. " + e);
                 retryAt = Time.realtimeSinceStartup + SaveRetryDelay; retryCompressed = compressed;
-                Loans.Notify(SaveRetryNotice);
+                Notice.Show(SaveRetryNotice);
                 return true;
             }
             Plugin.Log?.LogError("Economic save failed " + when + " (try " + saveFailures + " of " + (SaveRetries + 1) + "); the game saves with the economy of the last save. " + e);
             saveFailures = 0; retryAt = -1;
-            Loans.Notify(LastGoodNotice);
+            Notice.Show(LastGoodNotice);
             return false;
         }
-        // Each frame (Plugin.Update): a waiting save tried again once the game can save.
         internal static void SaveRetryTick()
         {
             if (retryAt < 0 || Time.realtimeSinceStartup < retryAt) return;
@@ -270,33 +768,26 @@ namespace EconomyOverhaul
             retryAt = -1;
             m.SaveGame(retryCompressed);
         }
-        // The game's own refusal in SaveLoadManager.SaveGame (a save running, the player in bed, not ready to save, at a shipyard):
-        // it saves nothing then, so the economy is not checked for it (ProtectSavePatch) and a waiting retry waits on (SaveRetryTick).
         internal static bool GameRefusesSave(SaveLoadManager m) =>
             !m || (saveBusy != null && (bool)saveBusy.GetValue(m)) || GameState.inBed || !SaveLoadManager.readyToSave || GameState.currentShipyard;
-        // What the player can do while saving is off: a save this version cannot read (one from an older version) never will,
-        // so start a new game; otherwise the last save was kept as it was, so reload it.
         private const string ReloadAdvice = "Reload your save", NewGameAdvice = "Start a new game";
+        private const string ReloadWarning = "EconomyOverhaul: saving is off. " + ReloadAdvice + "; see the BepInEx log.", NewGameWarning = "EconomyOverhaul: saving is off. " + NewGameAdvice + "; see the BepInEx log.";
         private static string SaveOffAdvice = ReloadAdvice;
         internal static string SaveOffNotice => "EconomyOverhaul save error. " + SaveOffAdvice + "; see BepInEx log.";
-        // Every save the game tries while saving is off (a save whose economy could not be read at its load) says so again; a
-        // failed check waits and is tried again, then saves with the last good economy (SaveFailed).
         internal static bool CanSave(bool compressed = true)
         {
-            if (SaveBlocked) { Loans.Notify(SaveOffNotice); return false; }
+            if (SaveBlocked) { Notice.Show(SaveOffNotice); return false; }
             if (Startup.BlocksGameplay) return false;
             if (!Ready) return true;
             try { Save(false); return true; }
             catch (Exception e)
             {
                 if (SaveFailed(e, compressed, "at the check before the game's save")) return false;
-                keepLastGood = true;   // the tries used up: the game saves now, its economy as the last save wrote it
+                keepLastGood = true;
                 return true;
             }
         }
         private static GUIStyle warningStyle;
-        // While saving is off, a line in the top-left corner says so (the notice at loading shows during the black screen;
-        // the corner keeps clear of the game's notifications at the top).
         internal static void DrawSaveWarning()
         {
             if (!SaveBlocked || !GameState.playing) return;
@@ -306,11 +797,11 @@ namespace EconomyOverhaul
                 warningStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 16, padding = new RectOffset(12, 12, 4, 4) };
                 warningStyle.normal.textColor = Color.black; warningStyle.normal.background = paper;
             }
-            GUI.Label(new Rect(10, 10, 640, 30), "EconomyOverhaul: saving is off. " + SaveOffAdvice + "; see the BepInEx log.", warningStyle);
+            GUI.Label(new Rect(10, 10, 640, 30), SaveOffAdvice == NewGameAdvice ? NewGameWarning : ReloadWarning, warningStyle);
         }
         internal static void Load()
         {
-            BottleneckCompatibility.Refresh();
+            Packs.Refresh();
             bool firstInstall = !GameState.modData.TryGetValue(Plugin.Guid, out string json);
             if (firstInstall)
             {
@@ -320,16 +811,13 @@ namespace EconomyOverhaul
             {
                 try
                 {
-                    // A save this version cannot read (a later version's, a damaged one) is kept: saving stays off to protect it.
-                    // Binary from state version 7, JSON for the released versions 4-6 (StateCodec.Decode).
                     State = StateCodec.Decode(json);
                 }
                 catch (Exception e)
                 {
                     SaveBlocked = true; SaveOffAdvice = NewGameAdvice; Ready = false; Plugin.Log.LogError("Economic save could not be restored; saving is blocked to protect the original data. " + e);
-                    Loans.Notify(SaveOffNotice); return;
+                    Notice.Show(SaveOffNotice); return;
                 }
-                // The game saved after this data without the mod (removed, played, put back): the data is from before, so the save starts as a first install.
                 if (Rules.StaleSave(State.savedHour, CalendarHour))
                 {
                     Plugin.Log.LogWarning("EconomyOverhaul data from hour " + State.savedHour.ToString("0.00") + " in a save of hour " + CalendarHour.ToString("0.00") +
@@ -347,81 +835,61 @@ namespace EconomyOverhaul
                 var m = Market(row.Port);
                 if (m) { Supply.Apply(m); Economy.EnsureKnownPrices(m); if (firstInstall) MarketData(row.Port); }
             }
-            // State version 5: a version-4 save (0.8.5-0.9.5) has the game's warehouses, bought in this mod's economy; each is migrated once (the game
-            // loaded them before this mod's data). A first install skips it: its stock and warehouses are cleared by the preparation below.
             if (!firstInstall && State.version < 5)
             {
                 foreach (var row in Supply.ManagedRows())
                 {
                     var m = Market(row.Port); var office = m ? m.GetComponent<IslandMissionOffice>() : null;
-                    // One port's failure is logged and the others go on: an exception here ends the game's LoadGame, and the save hangs on the loading screen.
-                    // That port's warehouse keeps its old goods; the warehouse cycle resizes it in play (Missions.Resize).
                     try { if (office) Missions.Migrate(m, office, MarketData(row.Port)); }
                     catch (Exception e) { Plugin.Log.LogError("Warehouse migration failed at port " + row.Port + "; its old warehouse is kept. " + e); }
                 }
                 Plugin.Log.LogInfo("Mission warehouses migrated to state version 5 (port capacity + 100, 80% filled).");
             }
-            // Every migration done (a version-4 or -5 save's reports joined at its read, StateCodec.Share; a version-6 save's table
-            // read, StateCodec.Untable; a version-4 save's warehouses above): written as the current version (binary) from now on.
             State.version = SaveState.Current;
-            Ready = true; Loading = false; Fx.Ensure(); Fx.Sync(); Fleet.BeginRegistrationGrace(); Economy.Configure(); TradeBook.Loaded(); Bottomry.Loaded(); Rentals.Loaded(); Tarps.Loaded(); Missions.Loaded();
-            OfficeFleet.Loaded();
-            // Refresh each market's own current quotes after a curve upgrade. Foreign
-            // reports and fleet-carried stock observations remain stale as before.
-            foreach (var row in Supply.ManagedRows()) { var market = Market(row.Port); if (market) Economy.Refresh(market); }
-            foreach (var c in new List<CargoCondition>(CargoCondition.Active)) c.Restore();
-            Loans.PurgeRemoved();
+            Ready = true; Loading = false;
+            foreach (var step in Lifecycle.Loaded) step();
             if (firstInstall)
             {
-                // Installed into a vanilla save: market stock and warehouses cleared, then the new game's preparation.
                 Startup.Begin(zeroStock: true);
                 Plugin.Log.LogInfo("First installation: market stock and warehouses cleared; the new game's preparation queued.");
                 return;
             }
-            Fleet.ReconcileNetworks(BottleneckCompatibility.Active);
+            Fleet.ReconcileNetworks();
             Plugin.Log.LogInfo("Restored EconomyOverhaul state; normal simulation speed, no startup rerun.");
         }
+        internal static void RefreshMarkets()
+        {
+            foreach (var row in Supply.ManagedRows()) { var market = Market(row.Port); if (market) Economy.Refresh(market); }
+        }
     }
-    // First of all prefixes: Scrambled Seas' prefix starts its own start routine (and skips the game's), which must find the
-    // preparation already begun to wait for it.
-    [HarmonyPatch(typeof(StartMenu), "StartNewGame")] internal static class NewGamePatch { [HarmonyPriority(Priority.First)] static void Prefix() => World.NewGame(); }
-    [HarmonyPatch(typeof(SaveLoadManager), "LoadGame")] internal static class BeginLoadPatch
+    internal static class NewGamePatch { internal static void Prefix() => World.NewGame(); }
+    internal static class BeginLoadPatch
     {
-        static void Prefix() { World.Reset(); World.Loading = true; GameState.modData.Remove(Plugin.Guid); }
-        static void Postfix() { World.Loading = false; }
+        internal static void Prefix() { World.Reset(); World.Loading = true; GameState.modData.Remove(Plugin.Guid); }
+        internal static void Postfix() { World.Loading = false; }
     }
     [HarmonyPatch(typeof(SaveLoadManager), "SaveModData")] internal static class SavePatch { static void Prefix(SaveLoadManager __instance) => World.SaveForGame(__instance); }
     [HarmonyPatch(typeof(SaveLoadManager), "LoadModData")] internal static class LoadPatch { static void Postfix() => World.Load(); }
-    // A save the game refuses itself is left to it, unchecked: else a refused save would count a failed try, set a retry or leave the last good
-    // economy to the next save.
     [HarmonyPatch(typeof(SaveLoadManager), "SaveGame")] internal static class ProtectSavePatch
     { static bool Prefix(SaveLoadManager __instance, bool compressed) => World.GameRefusesSave(__instance) || Startup.RequestSave(compressed); }
-    // The menu's Quit: its save is the last one (World.Quitting). After every other prefix, and only when the game's own click runs
-    // (Sailwind Player Model and New Beginnings skip it for their own buttons, Back and the region's confirm, never Quit).
     [HarmonyPatch(typeof(StartMenu), "ButtonClick", new[] { typeof(StartMenuButtonType) })] internal static class QuitSavePatch
     {
         [HarmonyPriority(Priority.Last)]
         static void Prefix(StartMenuButtonType button, bool __runOriginal) { if (__runOriginal && button == StartMenuButtonType.Quit) World.Quitting = true; }
     }
 
-    // ---- Settings ----
     internal static class Settings
     {
         internal static ConfigEntry<bool> WaterDamage, WaterDamageHint, CoverHint, TarpWear, CargoDamageHint, FragileCargo;
+        internal static ConfigEntry<string> TarpColour, TarpColourCode;
         internal static bool FragileEnabled => FragileCargo?.Value ?? true;
         internal static bool CoverHintEnabled => CoverHint?.Value ?? false;
         internal static bool CargoDamageHintEnabled => CargoDamageHint?.Value ?? true;
-        internal static ConfigEntry<KeyboardShortcut> BraceKey;   // a KeyboardShortcut: the configurator sets it by a key press
-        // The pole's and plank's size keys, KeyboardShortcuts as the brace key; read by RodKeys (Item.cs).
+        internal static ConfigEntry<KeyboardShortcut> BraceKey;
         internal static ConfigEntry<KeyboardShortcut> PoleLongerKey, PoleShorterKey, PoleThickerKey, PoleThinnerKey,
             PlankLongerKey, PlankShorterKey, PlankWiderKey, PlankNarrowerKey, PlankThickerKey, PlankThinnerKey;
-        // The held pole's or plank's weight on the line under the view (default off), read by PoleText (Item.cs).
         internal static ConfigEntry<bool> ShowRodWeight;
         internal static bool RodWeightShown => ShowRodWeight?.Value ?? false;
-        // Hull repair with wood planks: the hammering time a slider, 0-20 s uncaulked in 1 s steps (a caulked hull half), default 20 s; the
-        // planks needed by the fixing fee's equivalent or by a fixed percent of hull damage a plank (the caulking rules the same in both). The
-        // fixed percent is a slider, 0.5% to 10% in 0.5% steps, default 0.5%: its own hidden entry, drawn in this one. The enum keeps its name
-        // FixedHalfPercent: config files store it by name.
         internal enum PlankCount { FeeEquivalent, FixedHalfPercent }
         internal static ConfigEntry<int> HammerTime;
         internal static ConfigEntry<PlankCount> PlanksNeeded;
@@ -439,20 +907,16 @@ namespace EconomyOverhaul
             float now = (float)Rules.PlankRepairPercent(GUILayout.HorizontalSlider(was, (float)Rules.PlankRepairLeast, (float)Rules.PlankRepairMost, GUILayout.ExpandWidth(true)));
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
-            // moving the slider picks the fixed way too
             if (now != was) { PlankRepairPercent.Value = now; PlanksNeeded.Value = PlankCount.FixedHalfPercent; }
             else if (fix && !wasFixed) PlanksNeeded.Value = PlankCount.FixedHalfPercent;
             else if (fee && wasFixed) PlanksNeeded.Value = PlankCount.FeeEquivalent;
         }
-        // Water damage and drying speeds: water damage 0.25x, 0.5x, 0.75x or 1x (default); drying as water damage's (default), 1x, 1.5x, 2x,
-        // 2.5x or 3x; the multipliers: Rules.WaterDamageSpeeds, Rules.DryingSpeeds.
         internal enum WaterSpeed { Quarter, Half, ThreeQuarters, Normal }
         internal enum DryingSpeedChoice { AsWaterDamage, Normal, OneAndHalf, Double, TwoAndHalf, Triple }
         internal static ConfigEntry<WaterSpeed> WaterDamageSpeedOption;
         internal static ConfigEntry<DryingSpeedChoice> DryingSpeedOption;
         internal static double WaterDamageSpeed => Rules.WaterDamageSpeed(WaterDamageSpeedOption != null ? (int)WaterDamageSpeedOption.Value : 3);
         internal static double DryingSpeed => Rules.DryingSpeed(DryingSpeedOption != null ? (int)DryingSpeedOption.Value : 0, WaterDamageSpeed);
-        // Lantern drying: cargo near a lit lantern dries as if its cover were at most this, 20-90% in 1% steps (Rules.LanternCover).
         internal static ConfigEntry<int> LanternCoverOption;
         internal static int LanternCover => LanternCoverOption?.Value ?? Rules.LanternCoverDefault;
         private static readonly string[] WaterSpeedNames = { "0.25x", "0.5x", "0.75x", "1x" };
@@ -462,7 +926,6 @@ namespace EconomyOverhaul
             int was = (int)WaterDamageSpeedOption.Value, now = GUILayout.Toolbar(was, WaterSpeedNames, GUILayout.ExpandWidth(true));
             if (now != was) WaterDamageSpeedOption.Value = (WaterSpeed)now;
         }
-        // Six choices: "As water damage speed" is too long for a sixth of a row, so it has a row of its own over the five speeds.
         private static void DryingSpeedButtons(ConfigEntryBase entry)
         {
             int was = (int)DryingSpeedOption.Value;
@@ -475,100 +938,95 @@ namespace EconomyOverhaul
         }
         internal static bool WaterEnabled => WaterDamage?.Value ?? true;
         internal static bool TarpWearing => TarpWear?.Value ?? true;
-        private static bool tarpWearWas = true;   // the option's value before its last change
+        private static bool tarpWearWas = true;
         internal static bool WaterHintEnabled => WaterDamageHint?.Value ?? true;
-        // The blue look outline of cargo getting wetter (WetOutline), on by default.
         internal static ConfigEntry<bool> WetOutlineOption;
         internal static bool WetOutlineEnabled => WetOutlineOption?.Value ?? true;
-        // The yellow-orange look outline of cargo drying now (WetOutline), on by default.
         internal static ConfigEntry<bool> DryingOutlineOption;
         internal static bool DryingOutlineEnabled => DryingOutlineOption?.Value ?? true;
-        // Visible traders, on by default; off, the traders run the same, unseen.
         internal static ConfigEntry<bool> VisibleTraders;
         internal static bool VisibleTradersEnabled => VisibleTraders?.Value ?? true;
         internal static void Bind(ConfigFile config)
         {
             WaterDamage = config.Bind("Cargo", "Enable water damage", true,
-                "Enable cargo water damage, drying, wet appearance and condition-based value/reward reductions. When off, saved condition pauses and cargo has full condition value. Re-enabling resumes the saved condition.");
+                "Cargo gets wet and loses value. Off: damage pauses, cargo at full value.");
             WaterDamageHint = config.Bind("Cargo", "Show water damage percentage", true,
-                "Show remaining water condition (100% to 0%) below vulnerable cargo hints. Hidden when water damage is disabled. This setting only changes the hint, not damage or cargo value.");
-            // No "Mission reputation reward" entry: the mission category sets the factor; an older config file's line stays, unused.
+                "Show cargo's water condition (100% to 0%) in its hint.");
             WaterDamageSpeedOption = config.Bind("Cargo", "Water damage speed", WaterSpeed.Normal, new ConfigDescription(
-                "How fast cargo takes water damage, in water aboard, in the sea and in rain: 0.25x, 0.5x, 0.75x or 1x (the default). Where cargo gets wet stays the same. No effect while water damage is disabled.",
+                "How fast cargo takes water damage.",
                 null, new ConfigurationManagerAttributes { CustomDrawer = WaterSpeedButtons }));
             DryingSpeedOption = config.Bind("Cargo", "Drying speed", DryingSpeedChoice.AsWaterDamage, new ConfigDescription(
-                "How fast wet cargo dries: as the water damage speed (the default), or 1x, 1.5x, 2x, 2.5x or 3x. How far cargo dries back stays the same. No effect while water damage is disabled.",
+                "How fast wet cargo dries.",
                 null, new ConfigurationManagerAttributes { CustomDrawer = DryingSpeedButtons }));
             LanternCoverOption = config.Bind("Cargo", "Lantern drying as % covered", Rules.LanternCoverDefault, new ConfigDescription(
-                "Lantern drying speed same as how many % covered. Big Lantern will be this value -20%.",
+                "Near a lit lantern, cargo dries as if this % covered. Big lantern: 20% less.",
                 new AcceptableValueRange<int>(Rules.LanternCoverLeast, Rules.LanternCoverMost)));
             LanternCoverOption.SettingChanged += (s,e) => Lanterns.Changed();
             CoverHint = config.Bind("Cargo", "Show cover percentage", false,
-                "Show how much of vulnerable cargo's top is under cover (a deck, a roof or a canvas tarp), 0% to 100%, below its water damage line. Hidden when water damage is disabled. This setting only changes the hint.");
+                "Show how much of the cargo's top is covered, in its hint.");
             CoverHint.SettingChanged += (s,e) => { foreach(var c in CargoCondition.Active) c.RefreshHint(); };
             CargoDamageHint = config.Bind("Cargo", "Show cargo damage percentage", true,
-                "Show the damage of fragile cargo (gems, sculptures, marble, a fragile mission's tools), 0% intact to 100% ruined, below its other hint lines. This setting only changes the hint.");
+                "Show fragile cargo's damage (0% to 100%) in its hint.");
             CargoDamageHint.SettingChanged += (s,e) => { foreach(var c in CargoCondition.Active) c.RefreshHint(); };
             WetOutlineOption = config.Bind("Cargo", "Deep blue outline on wet cargo", true,
-                "When you look at cargo that is getting wetter right now (in water aboard or in the sea, or in rain with its top not fully covered), its outline is deep blue instead of the usual colour. Cargo that is already wet but out of the water and the rain shows the usual outline. Hidden when water damage is disabled.");
+                "Outline cargo deep blue while it is getting wet.");
             DryingOutlineOption = config.Bind("Cargo", "Yellow outline for drying cargo", true,
-                "When you look at wet cargo that is drying right now (in the open air or by a lit lantern), its outline is yellow instead of the usual colour, until it has dried as far as it can. Hidden when water damage is disabled.");
-            // On by default; off stops fragile damage and the Fragile mission modifier.
+                "Outline cargo yellow while it is drying.");
             FragileCargo = config.Bind("Cargo", "Enable fragile cargo", true,
-                "Fragile cargo (gems, sculptures, marble, a fragile mission's tools) is damaged by hull impacts, and fragile missions pay x2 when delivered intact. When off, no mission is fragile: missions already taken lose their fragile x2 for good; saved damage pauses and cargo has full value. Re-enabling resumes the saved damage.");
+                "Hull impacts damage fragile cargo; fragile missions pay x2 if intact. Off: damage pauses, taken missions lose the x2.");
             FragileCargo.SettingChanged += (s,e) => { Missions.DropFragile(); foreach(var c in CargoCondition.Active) { c.RefreshHint(); c.RefreshAppearance(); } };
-            BraceKey = config.Bind("Wood pole", "Brace key", new KeyboardShortcut(KeyCode.H),
-                "While holding a wood pole, this key braces it (held at your side, pointing forward: with the pick-up key held (the left mouse by default) it pushes boats, docks or the sea bed) or holds it loosely again.");
-            KeyboardShortcut Key(KeyCode k) => new KeyboardShortcut(k);
-            PoleLongerKey = config.Bind("Wood pole", "Longer key", Key(KeyCode.Q), "While holding a wood pole, or pointing at one attached and not nailed, this key makes it 0.1 m longer (held: it keeps lengthening). Held with the mouse wheel, the game's rotate key leans the pole instead.");
-            PoleShorterKey = config.Bind("Wood pole", "Shorter key", Key(KeyCode.E), "While holding a wood pole, or pointing at one attached and not nailed, this key makes it 0.1 m shorter (held: it keeps shortening).");
-            PoleThickerKey = config.Bind("Wood pole", "Thicker key", Key(KeyCode.O), "While holding a wood pole, or pointing at one attached and not nailed, this key makes its diameter 0.2x bigger (up to 10x).");
-            PoleThinnerKey = config.Bind("Wood pole", "Thinner key", Key(KeyCode.L), "While holding a wood pole, or pointing at one attached and not nailed, this key makes its diameter 0.2x smaller (down to 1x).");
-            PlankLongerKey = config.Bind("Wood plank", "Longer key", Key(KeyCode.Q), "While holding a wood plank in placement mode, or pointing at one attached by one end and not nailed, this key makes it 0.1 m longer (held: it keeps lengthening).");
-            PlankShorterKey = config.Bind("Wood plank", "Shorter key", Key(KeyCode.E), "While holding a wood plank in placement mode, or pointing at one attached by one end and not nailed, this key makes it 0.1 m shorter (held: it keeps shortening).");
-            PlankWiderKey = config.Bind("Wood plank", "Wider key", Key(KeyCode.O), "While holding a wood plank in placement mode, or pointing at one attached by one end and not nailed, this key makes it wider, to the next 0.05 m (up to 1 m).");
-            PlankNarrowerKey = config.Bind("Wood plank", "Narrower key", Key(KeyCode.L), "While holding a wood plank in placement mode, or pointing at one attached by one end and not nailed, this key makes it narrower, to the next 0.05 m (down to 0.05 m).");
-            PlankThickerKey = config.Bind("Wood plank", "Thicker key", Key(KeyCode.I), "While holding a wood plank in placement mode, or pointing at one attached by one end and not nailed, this key makes it thicker, to the next 0.05 m (up to 1 m).");
-            PlankThinnerKey = config.Bind("Wood plank", "Thinner key", Key(KeyCode.K), "While holding a wood plank in placement mode, or pointing at one attached by one end and not nailed, this key makes it thinner, to the next 0.05 m (down to the standard 45 mm).");
-            // Default off: when on, the held plank's or pole's weight shows on the line under the view too.
+            ConfigEntry<KeyboardShortcut> Key(string section, string key, KeyCode code, string shown, int order, string tip) =>
+                config.Bind(section, key, new KeyboardShortcut(code), new ConfigDescription(tip, null, new ConfigurationManagerAttributes { DispName = shown, Order = order }));
+            BraceKey = Key("Wood pole", "Brace key", KeyCode.H, "Brace key", 6, "Brace a held pole; with the pick-up key it pushes boats, docks or the sea bed.");
+            PoleLongerKey = Key("Wood pole", "Longer key", KeyCode.Q, "Increase length", 5, "Lengthen a held or attached (not nailed) pole by 0.1 m. With the mouse wheel: lean it.");
+            PoleShorterKey = Key("Wood pole", "Shorter key", KeyCode.E, "Decrease length", 4, "Shorten a held or attached (not nailed) pole by 0.1 m.");
+            PoleThickerKey = Key("Wood pole", "Thicker key", KeyCode.O, "Increase thickness", 3, "Thicken a held or attached (not nailed) pole.");
+            PoleThinnerKey = Key("Wood pole", "Thinner key", KeyCode.L, "Decrease thickness", 2, "Thin a held or attached (not nailed) pole.");
+            PlankLongerKey = Key("Wood plank", "Longer key", KeyCode.Q, "Increase length", 6, "Lengthen a plank being placed or attached (not nailed) by 0.1 m.");
+            PlankShorterKey = Key("Wood plank", "Shorter key", KeyCode.E, "Decrease length", 5, "Shorten a plank being placed or attached (not nailed) by 0.1 m.");
+            PlankWiderKey = Key("Wood plank", "Wider key", KeyCode.O, "Increase width", 4, "Widen a plank being placed or attached (not nailed) by 0.05 m.");
+            PlankNarrowerKey = Key("Wood plank", "Narrower key", KeyCode.L, "Decrease width", 3, "Narrow a plank being placed or attached (not nailed) by 0.05 m.");
+            PlankThickerKey = Key("Wood plank", "Thicker key", KeyCode.I, "Increase thickness", 2, "Thicken a plank being placed or attached (not nailed) by 0.05 m.");
+            PlankThinnerKey = Key("Wood plank", "Thinner key", KeyCode.K, "Decrease thickness", 1, "Thin a plank being placed or attached (not nailed) by 0.05 m.");
             ShowRodWeight = config.Bind("Wood pole", "Show pole and plank weight", false,
-                "While holding a wood pole or plank, the line under the view (its size) also shows its weight in lb.");
+                "Show a held pole's or plank's weight.");
             HammerTime = config.Bind("Wood plank", "Hammering time", 20, new ConfigDescription(
-                "Seconds of hammering for one wood plank to repair a damaged hull (0: at once). Half this when the hull is caulked with oakum.",
+                "Seconds to hammer in one plank. Halved on a caulked hull.",
                 new AcceptableValueRange<int>(0, 20)));
             PlanksNeeded = config.Bind("Wood plank", "Planks needed", PlankCount.FeeEquivalent, new ConfigDescription(
-                "Fixing fee equivalent: the planks a ship needs for 1% of its hull cost about what the shipyard charges to repair it (more planks for a bigger, dearer ship). Fixed per plank: every plank repairs the slider's share of any ship's hull, 0.5% to 10% in 0.5% steps (0.5% by default: 2 planks for 1%).",
+                "Planks per 1% of hull: as the shipyard's fee, or a fixed % per plank.",
                 null, new ConfigurationManagerAttributes { CustomDrawer = PlankCountButtons }));
             PlankRepairPercent = config.Bind("Wood plank", "Hull repaired per plank", .5f, new ConfigDescription(
-                "With \"Planks needed\" on Fixed per plank: the share of a ship's hull one plank repairs, 0.5% to 10% in 0.5% steps. Set with the slider under \"Planks needed\".",
+                "Hull % one plank repairs on Fixed.",
                 new AcceptableValueRange<float>((float)Rules.PlankRepairLeast, (float)Rules.PlankRepairMost), new ConfigurationManagerAttributes { Browsable = false }));
-            // "Braced pole hand force" and "Braced pole collision" have no entries (a braced pole has no collision); a config file from 0.9.5
-            // keeps their lines, unused.
             TarpWear = config.Bind("Canvas", "Tarp wearing", true,
-                "Tied canvas tarps lose 10 health a game day and tear at 0. When off, every tarp's health, colour and holes stay as they are. Turning it back on continues wearing from there.");
+                "Tied tarps lose 10 health a day and tear at 0. Off: wear pauses.");
             WaterDamage.SettingChanged += (s,e) => { foreach(var c in CargoCondition.Active) c.RefreshSettings(); };
             WaterDamageHint.SettingChanged += (s,e) => { foreach(var c in CargoCondition.Active) c.RefreshHint(); };
-            // Each tarp's health so far, worn as the option was, becomes its start from now.
-            TarpWear.SettingChanged += (s,e) => { tarpWearWas = Tarps.Rebase(tarpWearWas); };
+            TarpWear.SettingChanged += (s,e) => { tarpWearWas = TarpCloth.Rebase(tarpWearWas); };
             tarpWearWas = TarpWear.Value;
+            TarpColour = config.Bind("Canvas", "Tarp colour", Rules.TarpDefault, new ConfigDescription(
+                "Color new tarps are tied in. R on a tarp's knot gives it this color, then the next.",
+                null, new ConfigurationManagerAttributes { DispName = "Tarp color", CustomDrawer = TarpColours.Draw }));
+            TarpColourCode = config.Bind("Canvas", "Tarp colour code", "#FFFFFF", new ConfigDescription(
+                "Custom Color as #RRGGBB.",
+                null, new ConfigurationManagerAttributes { DispName = "Tarp color code", Browsable = false }));
+            TarpColours.ReadOld();
             VisibleTraders = config.Bind("Traders", "Visible traders", true,
-                "Draw the trader fleet's ships on the sea within 3 km of you: sailing their lanes, lying at their ports' berths and anchorages, a lantern on each mast at night, their main cargo on deck. When off, the traders sail unseen as before; the trade is the same either way.");
+                "Show trader ships within 3 km. Off: they trade unseen.");
             VisibleTraders.SettingChanged += (s,e) => EconomyOverhaul.VisibleTraders.SettingChanged();
-            // A button, not a setting: its stored value is never used.
             config.Bind("Uninstall", "Prepare to uninstall", "", new ConfigDescription(
-                "Before removing the mod from a running game: ends a ship rental and charges open loans, removes every item of the mod (wood planks and their bundles, canvas packs and tarps, wood poles and their bundles) and stops the mod. Then save, quit and remove the mod. Click twice to confirm.",
+                "Removes the mod's items, ends a rental, charges open loans. Then save, quit and remove the mod. Click twice.",
                 null, new ConfigurationManagerAttributes { CustomDrawer = Uninstall.Draw, HideDefaultButton = true }));
         }
     }
 
-    // ---- Notifications ----
-    // The game shows a notification as one text over a parchment of fixed size and never wraps it (about 33 characters of
-    // its font fill the parchment's width). Each line of the mod's messages is wrapped at word gaps to 92% of that width,
-    // measured in the text's own font and units.
-    internal static class NoticeText
+    internal static class Notice
     {
         internal const float Fill = .92f;
         private static float width;
+        internal static void Show(string text) { if (NotificationUi.instance) NotificationUi.instance.ShowNotification(Wrap(text)); }
+        internal static void ShowFor(string text, float seconds) { if (NotificationUi.instance) NotificationUi.instance.ShowNotification(Wrap(text), seconds); }
         internal static string Wrap(string text)
         {
             var ui = NotificationUi.instance; var mesh = ui ? Fields.Get<TextMesh>(ui, "text") : null;
@@ -577,7 +1035,6 @@ namespace EconomyOverhaul
             if (width <= 0) return text;
             return string.Join("\n", text.Split('\n').Select(line => WrapLine(mesh, line)).ToArray());
         }
-        // A line's width in the text's own units (before its scale).
         internal static float Measure(TextMesh mesh, string line)
         {
             mesh.font.RequestCharactersInTexture(line, mesh.fontSize, mesh.fontStyle); float w = 0;
@@ -595,8 +1052,6 @@ namespace EconomyOverhaul
             if (current.Length > 0) lines.Add(current);
             return string.Join("\n", lines.ToArray());
         }
-        // The parchment's width in the text's units: its mesh width and the text's unit, both scaled up to their shared parent
-        // (the shown parchment's own scale runs from 0 to 1, so neither is read in world units).
         internal static float BoxWidth(NotificationUi ui, TextMesh mesh)
         {
             var box = Fields.Get<GameObject>(ui, "UI"); if (!box) return 0;
@@ -607,34 +1062,342 @@ namespace EconomyOverhaul
             float unit = Scale(mesh.transform, box.transform);
             return parchment && unit > 0 ? best / unit : 0;
         }
-        // x scale from t up to (not including) root.
         private static float Scale(Transform t, Transform root) { float s = 1; for (; t && t != root; t = t.parent) s *= Mathf.Abs(t.localScale.x); return s; }
     }
 
-    // ---- Rules ----
-    // Pure rules: shared by runtime and boundary/transaction tests.
-    public static partial class Rules
+    internal static class GameText
     {
-        public static double Clamp(double x, double lo, double hi) => Math.Max(lo, Math.Min(hi, x));
-        public static int Round(double x) => checked((int)Math.Round(x, MidpointRounding.ToEven));
-        // The mod's data is stale when the game saved after it without the mod: the hour stored with the data differs from the save's own.
-        // 0: a save from before the hour was stored, never stale.
-        public static bool StaleSave(double savedHour, double gameHour) => savedHour > 0 && Math.Abs(savedHour - gameHour) > .01;
-        // The mod's own items (wood plank bundle and plank, canvas pack, wood pole and pole bundle, wood pallet, the Cargo Damage Manual), removed by the uninstall.
-        public static bool ModItem(int prefabIndex) => prefabIndex >= 640 && prefabIndex <= 646;
+        internal static GameObject Bare(GameObject source, Transform parent, string name)
+        {
+            var copy = UnityEngine.Object.Instantiate(source, parent); copy.name = name;
+            foreach (var extra in copy.GetComponents<Component>()) if (!(extra is Transform) && !(extra is TextMesh) && !(extra is MeshRenderer)) UnityEngine.Object.DestroyImmediate(extra);
+            foreach (var child in copy.transform.Cast<Transform>().ToArray()) UnityEngine.Object.DestroyImmediate(child.gameObject);
+            return copy;
+        }
     }
 
-    // ---- Save state ----
-    // The JSON reader (DataContractJsonSerializer, the released JSON saves) refuses a save that lacks a field unless the field is [OptionalField];
-    // the binary one (BinaryFormatter, version 7) reads such a save and leaves the field 0 or null (measured on .NET Framework 4.8, not on the
-    // game's Mono). So a field added after 0.8.5 (the first public release) must be [OptionalField], and reads 0 or null when missing (no
-    // constructor runs; StateCodec.Finish fills the lists an older save lacks). StateCodec.Validate then refuses a save whose records are missing
-    // or out of range. The binary save names every class and field: never rename, retype or move one (to another namespace); a change that must
-    // happen needs a mapping in StateCodec.TypeBinder and a version step.
+    public sealed class LoanAction : GoPointerButton
+    {
+        internal Action action;
+        internal Material ownedMaterial;
+        internal Mesh ownedMesh;
+        internal void SetTint(Color tint)
+        {
+            if (ownedMaterial && ownedMaterial.HasProperty("_Color")) ownedMaterial.color = tint;
+        }
+        public override void OnActivate() { if (!unclickable) action?.Invoke(); }
+        private void OnDestroy() { if (ownedMaterial) Destroy(ownedMaterial); if (ownedMesh) Destroy(ownedMesh); }
+    }
+
+    internal static class BookUI
+    {
+        internal static readonly Color Ink = Color.black, Warning = Color.black;
+        private const float TextScale = .8f;
+        internal const float ClickLock = .5f;
+        internal static string RegionName(int r) => Content.Region(r)?.Name ?? "";
+        internal static float MeasureLine(TextMesh text, string value)
+        {
+            if (!text || !text.font) return float.PositiveInfinity;
+            text.font.RequestCharactersInTexture(value, text.fontSize, text.fontStyle);
+            var fit = text.GetComponent<LoanTextFit>(); float scale = fit ? fit.originalScale.x : text.transform.localScale.x;
+            float width = 0;
+            foreach (char character in value)
+                if (text.font.GetCharacterInfo(character, out var info, text.fontSize, text.fontStyle))
+                    width += info.advance * .1f * text.characterSize * scale;
+            return width;
+        }
+        internal static string Money(int amount, string currency) => amount.ToString("N0") + " " + currency;
+        internal static bool TryWalletAfterDebit(int before, int debit, out int after)
+        {
+            long candidate = (long)before - debit;
+            if (candidate < int.MinValue || candidate > int.MaxValue) { after = before; return false; }
+            after = (int)candidate; return true;
+        }
+        internal static Vector3 Position(float x, float y, float depth = .022f) => new Vector3(-x, depth, -y);
+        internal static TextMesh Text(Transform parent, Font font, string text, float x, float y, float size,
+            float width = 0, TextAnchor anchor = TextAnchor.LowerLeft, Color? color = null,
+            TextMesh nativeStyle = null, bool keepNativeSize = false)
+        {
+            var go = new GameObject("Respondentia text"); go.layer = parent.gameObject.layer; go.transform.SetParent(parent, false);
+            go.transform.localPosition = Position(x, y);
+            go.transform.localRotation = nativeStyle
+                ? Quaternion.Inverse(parent.rotation) * nativeStyle.transform.rotation
+                : Quaternion.LookRotation(Vector3.down, Vector3.back);
+            var parentScale = parent.lossyScale;
+            var nativeScale = nativeStyle ? nativeStyle.transform.lossyScale : Vector3.zero;
+            go.transform.localScale = nativeStyle && keepNativeSize
+                ? new Vector3(nativeScale.x / Mathf.Max(parentScale.x, .0001f), nativeScale.y / Mathf.Max(parentScale.y, .0001f), nativeScale.z / Mathf.Max(parentScale.z, .0001f))
+                : Vector3.one * (size * TextScale / 6.4f);
+            var t = go.AddComponent<TextMesh>(); t.font = nativeStyle ? nativeStyle.font : font;
+            t.fontSize = nativeStyle ? nativeStyle.fontSize : 64; t.characterSize = nativeStyle ? nativeStyle.characterSize : 1;
+            t.fontStyle = nativeStyle ? nativeStyle.fontStyle : FontStyle.Normal;
+            t.anchor = nativeStyle ? nativeStyle.anchor : anchor;
+            t.alignment = nativeStyle ? nativeStyle.alignment : anchor == TextAnchor.LowerRight ? TextAlignment.Right : anchor == TextAnchor.MiddleCenter ? TextAlignment.Center : TextAlignment.Left;
+            t.color = color ?? Ink; t.richText = false; t.lineSpacing = nativeStyle ? nativeStyle.lineSpacing : .58f; t.text = text;
+            go.GetComponent<MeshRenderer>().sharedMaterial = t.font.material;
+            if (width > 0) { var fit = go.AddComponent<LoanTextFit>(); fit.maxWidth = width; fit.originalScale = go.transform.localScale; }
+            return t;
+        }
+        internal static LoanAction Button(Transform parent, MeshRenderer native, Font font, string label,
+            float x, float y, float width, float height, Action action, Color tint, out TextMesh text, bool useNativeLabelStyle = false)
+        {
+            var go = new GameObject("Respondentia " + label); go.layer = native.gameObject.layer; go.transform.SetParent(parent, false);
+            var mesh = native.GetComponent<MeshFilter>().sharedMesh;
+            var material = new Material(native.sharedMaterial); if (material.HasProperty("_Color")) material.color = tint;
+            Vector3 targetCenter = Position(x, y, .012f);
+            LoanAction button;
+            if (useNativeLabelStyle)
+            {
+                Vector3 sourceCenter = parent.InverseTransformPoint(native.transform.TransformPoint(mesh.bounds.center));
+                targetCenter.y = sourceCenter.y;
+                go.transform.localPosition = parent.InverseTransformPoint(native.transform.position) + targetCenter - sourceCenter;
+                go.transform.localRotation = Quaternion.Inverse(parent.rotation) * native.transform.rotation;
+                var parentScale = parent.lossyScale; var sourceScale = native.transform.lossyScale;
+                go.transform.localScale = new Vector3(sourceScale.x / Mathf.Max(parentScale.x, .0001f),
+                    sourceScale.y / Mathf.Max(parentScale.y, .0001f), sourceScale.z / Mathf.Max(parentScale.z, .0001f));
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                go.AddComponent<MeshRenderer>().sharedMaterial = material;
+                var nativeCollider = native.GetComponent<BoxCollider>();
+                var collider = go.AddComponent<BoxCollider>();
+                if (nativeCollider) { collider.center = nativeCollider.center; collider.size = nativeCollider.size; collider.isTrigger = nativeCollider.isTrigger; }
+                else { collider.center = mesh.bounds.center; collider.size = mesh.bounds.size; }
+                button = go.AddComponent<LoanAction>();
+            }
+            else
+            {
+                var frame = native.transform.parent.parent.parent;
+                var rotation = Quaternion.Inverse(frame.rotation) * native.transform.rotation;
+                var raw = mesh.bounds; var bounds = new Bounds(rotation * raw.center, Vector3.zero);
+                for (int i = 0; i < 8; i++) bounds.Encapsulate(rotation * (raw.center + Vector3.Scale(raw.extents,
+                    new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1))));
+                go.transform.localPosition = targetCenter;
+                go.transform.localScale = new Vector3(width / bounds.size.x, .006f / Mathf.Max(bounds.size.y, .001f), height / bounds.size.z);
+                var surface = new GameObject(label + " bookmark"); surface.layer = go.layer; surface.transform.SetParent(go.transform, false);
+                surface.transform.localPosition = -bounds.center; surface.transform.localRotation = rotation;
+                surface.AddComponent<MeshFilter>().sharedMesh = mesh;
+                surface.AddComponent<MeshRenderer>().sharedMaterial = material;
+                var collider = surface.AddComponent<BoxCollider>(); collider.center = raw.center; collider.size = raw.size;
+                button = surface.AddComponent<LoanAction>();
+            }
+            button.action = action; button.ownedMaterial = material; button.lookText = label;
+            var nativeText = useNativeLabelStyle ? native.GetComponentInChildren<TextMesh>(true) : null;
+            text = Text(parent, font, label, x, y, .019f, width * .94f, TextAnchor.MiddleCenter, null, nativeText, useNativeLabelStyle);
+            if (nativeText)
+            {
+                var frameBounds = InFrameBounds(native, parent);
+                Vector3 nativeTextPosition = parent.InverseTransformPoint(nativeText.transform.position);
+                Vector3 relativeLabel = nativeTextPosition - frameBounds.center;
+                text.transform.localPosition = targetCenter + relativeLabel;
+            }
+            return button;
+        }
+        internal static Bounds InFrameBounds(MeshRenderer renderer, Transform frame)
+        {
+            var mesh = renderer.GetComponent<MeshFilter>().sharedMesh;
+            var raw = mesh.bounds;
+            var bounds = new Bounds(frame.InverseTransformPoint(renderer.transform.TransformPoint(raw.center)), Vector3.zero);
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = raw.center + Vector3.Scale(raw.extents, new Vector3(
+                    (i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                bounds.Encapsulate(frame.InverseTransformPoint(renderer.transform.TransformPoint(corner)));
+            }
+            return bounds;
+        }
+    }
+
+    public sealed class LoanTextFit : MonoBehaviour
+    {
+        internal float maxWidth; internal Vector3 originalScale;
+        private string last; private float lastWidth = float.NaN; private TextMesh text;
+        private void LateUpdate()
+        {
+            if (!text) text = GetComponent<TextMesh>();
+            if (last == text.text && lastWidth == maxWidth) return; last = text.text; lastWidth = maxWidth;
+            transform.localScale = originalScale;
+            text.font.RequestCharactersInTexture(text.text, text.fontSize, text.fontStyle);
+            float widest = 0, current = 0;
+            foreach (char c in text.text)
+            {
+                if (c == '\n') { widest = Mathf.Max(widest, current); current = 0; }
+                else if (text.font.GetCharacterInfo(c, out var info, text.fontSize, text.fontStyle)) current += info.advance * .1f * text.characterSize * originalScale.x;
+            }
+            widest = Mathf.Max(widest, current);
+            if (widest > maxWidth) transform.localScale = originalScale * (maxWidth / widest);
+        }
+    }
+
+    internal static class BookLog
+    {
+        private static readonly Dictionary<string, float> last = new Dictionary<string, float>();
+        internal static void Error(string where, Exception e)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (last.TryGetValue(where, out float at) && now - at < 60) return;
+            last[where] = now;
+            Plugin.Log?.LogError("Trade book error while " + where + ": " + e);
+        }
+    }
+
+    public sealed class BlackBookText : MonoBehaviour
+    {
+        private Material material;
+        private TextMesh text;
+        internal static void Apply(TextMesh text)
+        { text.color=Color.black; if(!text.GetComponent<BlackBookText>())text.gameObject.AddComponent<BlackBookText>().Build(text); }
+        private void Build(TextMesh value)
+        {
+            text=value; var shader=Shader.Find("GUI/Text Shader");
+            material=new Material(text.font.material);if(shader)material.shader=shader;
+            text.GetComponent<Renderer>().sharedMaterial=material;
+            Font.textureRebuilt+=Refresh;
+        }
+        private void Refresh(Font font){if(text&&text.font==font&&material)material.mainTexture=font.material.mainTexture;}
+        private void OnDestroy(){Font.textureRebuilt-=Refresh;if(material)Destroy(material);}
+    }
+
+    internal sealed class LedgerOrnament : MonoBehaviour
+    {
+        private const float ReferenceScale = .00032f;
+        private const float HalfStroke = 2f * ReferenceScale;
+        private const float Depth = .022f;
+        private Mesh ownedMesh;
+        private Material ownedMaterial;
+
+        private void OnDestroy()
+        {
+            if (ownedMesh) Destroy(ownedMesh);
+            if (ownedMaterial) Destroy(ownedMaterial);
+        }
+
+        internal static void Create(Transform parent, string name, float left, float right, float centerY)
+        {
+            var curl = new List<Vector2> { new Vector2(91, 123) };
+            Bezier(curl, new Vector2(78, 123), new Vector2(69, 116), new Vector2(69, 105));
+            Bezier(curl, new Vector2(69, 98), new Vector2(74, 91), new Vector2(81, 91));
+            Bezier(curl, new Vector2(87, 91), new Vector2(93, 96), new Vector2(93, 102));
+            Bezier(curl, new Vector2(93, 107), new Vector2(89, 111), new Vector2(84, 111));
+
+            var vertices = new List<Vector3>();
+            var triangles = new List<int>();
+            foreach (float mirrorY in new[] { 1f, -1f })
+            {
+                var path = new List<Vector2>();
+                for (int i = curl.Count - 1; i >= 0; i--)
+                    path.Add(Map(curl[i], left, 1, centerY, mirrorY));
+                for (int i = 0; i < curl.Count; i++)
+                    path.Add(Map(curl[i], right, -1, centerY, mirrorY));
+                Stroke(path, vertices, triangles);
+            }
+
+            var mesh = new Mesh { name = name };
+            mesh.SetVertices(vertices); mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateBounds(); mesh.RecalculateNormals();
+            var go = new GameObject(name) { layer = parent.gameObject.layer };
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var material = new Material(Shader.Find("Unlit/Color")) { color = Color.black };
+            go.AddComponent<MeshRenderer>().sharedMaterial = material;
+            var owner = go.AddComponent<LedgerOrnament>();
+            owner.ownedMesh = mesh; owner.ownedMaterial = material;
+        }
+
+        private static Vector2 Map(Vector2 point, float edgeX, float mirrorX, float centerY, float mirrorY)
+        {
+            return new Vector2(edgeX + mirrorX * (point.x - 67) * ReferenceScale,
+                centerY + mirrorY * (129.5f - point.y) * ReferenceScale);
+        }
+
+        private static void Bezier(List<Vector2> points, Vector2 p1, Vector2 p2, Vector2 p3)
+        {
+            Vector2 p0 = points[points.Count - 1];
+            for (int step = 1; step <= 24; step++)
+            {
+                float t = step / 24f, u = 1f - t;
+                points.Add(u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3);
+            }
+        }
+
+        private static void Stroke(List<Vector2> path, List<Vector3> vertices, List<int> triangles)
+        {
+            int first = vertices.Count;
+            for (int i = 0; i < path.Count; i++)
+            {
+                Vector2 tangent = (path[Mathf.Min(i + 1, path.Count - 1)] - path[Mathf.Max(0, i - 1)]).normalized;
+                Vector2 offset = new Vector2(-tangent.y, tangent.x) * HalfStroke;
+                vertices.Add(Position(path[i] + offset)); vertices.Add(Position(path[i] - offset));
+                if (i == 0) continue;
+                int a = first + (i - 1) * 2;
+                DoubleSidedTriangle(triangles, a, a + 1, a + 2);
+                DoubleSidedTriangle(triangles, a + 1, a + 3, a + 2);
+            }
+            RoundCap(path[0], vertices, triangles);
+            RoundCap(path[path.Count - 1], vertices, triangles);
+        }
+
+        private static void RoundCap(Vector2 center, List<Vector3> vertices, List<int> triangles)
+        {
+            int first = vertices.Count; vertices.Add(Position(center));
+            const int steps = 16;
+            for (int i = 0; i < steps; i++)
+            {
+                float angle = i * Mathf.PI * 2f / steps;
+                vertices.Add(Position(center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * HalfStroke));
+            }
+            for (int i = 0; i < steps; i++) DoubleSidedTriangle(triangles, first, first + i + 1, first + (i + 1) % steps + 1);
+        }
+
+        private static Vector3 Position(Vector2 point) => BookUI.Position(point.x, point.y, Depth);
+
+        private static void DoubleSidedTriangle(List<int> triangles, int a, int b, int c)
+        {
+            triangles.Add(a); triangles.Add(b); triangles.Add(c);
+            triangles.Add(c); triangles.Add(b); triangles.Add(a);
+        }
+    }
+
+    internal static class OfficeUiParts
+    {
+        private static GameObject stash;
+        internal static GameObject Clone(GameObject source, Transform parent, bool worldPose)
+        {
+            if (!stash) { stash = new GameObject("trade office UI stash"); stash.SetActive(false); UnityEngine.Object.DontDestroyOnLoad(stash); }
+            var copy = UnityEngine.Object.Instantiate(source, stash.transform, worldPose);
+            foreach (var c in copy.GetComponentsInChildren<Component>(true))
+                if (c is GoPointerButton && !(c is LoanAction) || c is cakeslice.Outline) UnityEngine.Object.DestroyImmediate(c);
+            copy.transform.SetParent(parent, worldPose);
+            copy.SetActive(true);
+            return copy;
+        }
+        internal static Transform Find(Transform root, string name) => root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == name);
+        internal static Transform FindStart(Transform root, string start) => root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name.StartsWith(start, StringComparison.Ordinal));
+        internal static LoanAction Action(GameObject go, Action action, string look)
+        {
+            var a = go.GetComponent<LoanAction>() ?? go.AddComponent<LoanAction>(); a.action = action; a.lookText = look; return a;
+        }
+#pragma warning disable SW014
+        internal static Font FontOf(Component root, string name, Font fallback) =>
+            root.GetComponentsInChildren<TextMesh>(true).Select(t => t.font).FirstOrDefault(f => f && f.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+            ?? Resources.FindObjectsOfTypeAll<Font>().FirstOrDefault(f => f && f.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0) ?? fallback;
+#pragma warning restore SW014
+        internal static void Click() { if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUIClickSound(); }
+        internal static void Take() { MouseLook.ToggleMouseLookAndCursor(false); Refs.SetPlayerControl(false); }
+        internal static void Give() { MouseLook.ToggleMouseLookAndCursor(true); Refs.SetPlayerControl(true); }
+        internal static string ShortCoin(int c) => Content.Coin(c);
+        internal static string Wrap(TextMesh tm, string text, float width)
+        {
+            var result = new System.Text.StringBuilder(); string line = "";
+            foreach (var word in (text ?? "").Split(' '))
+            {
+                string next = line.Length == 0 ? word : line + " " + word;
+                if (line.Length > 0 && BookUI.MeasureLine(tm, next) > width) { result.Append(line).Append('\n'); line = word; } else line = next;
+            }
+            return result.Append(line).ToString();
+        }
+    }
+
     [Serializable] public sealed class SaveState
     {
-        // 7: the slot is binary; 6: each price report written once; 5: the warehouses migrated. A version-4, -5 or -6 save (JSON) is read and
-        // migrated (StateCodec.Read joins or untables its reports, World.Load its warehouses); 1.0.0 and older refuse a version-7 save.
         internal const int Current = 7;
         public int version = Current;
         public int chronosReputation;
@@ -644,73 +1407,43 @@ namespace EconomyOverhaul
         public List<BoatState> fleet = new List<BoatState>();
         public List<CargoState> cargo = new List<CargoState>();
         public List<MissionState> missions = new List<MissionState>();
-        public double[] fractionalPenalty = new double[4];
+        public double[] fractionalPenalty = new double[Content.RegionCount];
         public List<int> removedCargo = new List<int>();
-        // Loans: the calendar hour until which no loan of either kind may be taken after a sinking, Bottomry loans, pledges
-        // a lender took (until bought back), and the regions a Bottomry default closed while its currency is below 0.
         public double loanPauseUntil;
         public List<BottomryLoan> bottomry = new List<BottomryLoan>();
         public int bottomryNextId;
         public List<SeizedPledge> seized = new List<SeizedPledge>();
         public List<DefaultBlock> defaults = new List<DefaultBlock>();
-        // Pledges whose loans were cancelled by a sinking or forgiven by a bankruptcy: never pledged again. The last day processed.
         public List<int> burned = new List<int>();
         public int bottomryDay;
-        // Ship rental: the running rental, and the ships that sank rented and pledged: never for rent again.
         public RentalState rental;
         public List<int> unrentable = new List<int>();
-        // Ships to move onto their berth once it is free and the player is away (Pledges.SendHomeLater).
         public List<int> homeLater = new List<int>();
-        // Trade-book layer: price snapshots shared by port entries, boat routes and the player's list.
         public List<BookSnapshot> bookSnapshots = new List<BookSnapshot>();
         public int bookNextId;
-        // The player's frozen price list: snapshot ids, newest per port.
         public List<int> playerBook = new List<int>();
-        // Last game day whose midnight report update ran (set when new-game preparation finishes).
         public int reportDay;
-        // Canvas tarps (after 0.8.5): optional, so a 0.8.5 save without it loads (read back as none).
         [System.Runtime.Serialization.OptionalField] public List<TarpState> tarps = new List<TarpState>();
-        // Tarps of 3 spots or 5 and more: apart from `tarps`, which an older mod checks for four spots each (it refuses the whole save on any other);
-        // an older mod skips this list.
         [System.Runtime.Serialization.OptionalField] public List<TarpState> otherTarps = new List<TarpState>();
-        // The calendar hour the save was written at: optional, 0 in older saves (no stale check).
         [System.Runtime.Serialization.OptionalField] public double savedHour;
-        // Dynamic demand events: optional, none in older saves (5 made at the first midnight).
         [System.Runtime.Serialization.OptionalField] public DemandState demand;
-        // Version 6: the distinct price reports, which the markets' and traders' report lists point into by number
-        // (MarketState.reportIds and incomingIds, BoatState.reportIds). Only in the JSON copy (StateCodec.Write); null in memory and
-        // in the binary save (the formatter keeps shared reports shared by itself).
         [System.Runtime.Serialization.OptionalField] public List<ReportState> reportTable;
-        // The loan tutorials seen: optional, false in older saves, so each shows once there too.
         [System.Runtime.Serialization.OptionalField] public bool tutorialRespondentia;
         [System.Runtime.Serialization.OptionalField] public bool tutorialBottomry;
-        // The trade offices: optional, none in older saves; made when the first house becomes an office.
         [System.Runtime.Serialization.OptionalField] public OfficeState office;
-        // The trade offices' fleet: the player's own traders, apart from the 53 (an older build skips the list instead of refusing the whole
-        // economy); null until the first ship joins.
         [System.Runtime.Serialization.OptionalField] public List<BoatState> playerFleet;
-        // The trade book's printed receipts' details (TradeReceipts), newest first, at most 12: optional, none in older saves (their receipts drawn as
-        // the game draws them).
         [System.Runtime.Serialization.OptionalField] public List<ReceiptState> receipts = new List<ReceiptState>();
         internal SaveState Copy() => (SaveState)MemberwiseClone();
     }
 
     internal static class StateCodec
     {
-        // Unity 2019 JsonUtility omits nested plugin-defined record lists. Use the
-        // game's .NET serializer and verify the complete graph on the actual player.
         private static DataContractJsonSerializer Serializer() => new DataContractJsonSerializer(typeof(SaveState),
             new DataContractJsonSerializerSettings { MaxItemsInObjectGraph = int.MaxValue });
 
-        // State version 7: the game's slot holds BinaryPrefix and the Base64 of BinaryFormatter, the formatter the game writes its own save with. In
-        // the game's Mono it writes in 15-18 ms against the JSON's 99-110 and reads in 17-24 ms against 364-1,201. It keeps shared objects shared by
-        // itself, so the live state is written as it is (no report table). Write and Read stay JSON: they read the released saves (versions 4-6), and
-        // the tests and the QA build and compare states as JSON text.
         internal const string BinaryPrefix = "EOB7:";
         private static System.Runtime.Serialization.Formatters.Binary.BinaryFormatter Formatter() =>
             new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter { Binder = TypeBinder.Instance };
-        // The buffer made at the last save's size and an eighth more (1 MB at a session's first: saves are about 1 MB), not grown by doubling from
-        // empty: less garbage made in the save's frame, where a collection costs about 30 ms. The slot is the same text.
         private static int lastEncoded = 1 << 20;
         internal static string Encode(SaveState state)
         {
@@ -721,8 +1454,6 @@ namespace EconomyOverhaul
                 return BinaryPrefix + Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length);
             }
         }
-        // The one entry point for the game's slot: binary from version 7 on, anything else the JSON of a released save (Read). A
-        // damaged slot (cut short, a bad character, a class the binder cannot find) throws, and World.Load keeps the save untouched.
         internal static SaveState Decode(string slot)
         {
             if (slot == null || !slot.StartsWith(BinaryPrefix, StringComparison.Ordinal)) return Read(slot);
@@ -732,10 +1463,6 @@ namespace EconomyOverhaul
             if (result.version < 7) throw new InvalidDataException("Economic binary save of state version " + result.version);
             return Finish(result);
         }
-        // The last good slot a failed save keeps (World.KeepLastGood), dated to that save: the same economy with the save's hour,
-        // written as the current version. With its own older hour the next load took it for data the game had saved past without
-        // the mod (Rules.StaleSave) and started the economy over as a first installation. A slot without an hour (0, from before
-        // the hour was stored) is never stale: returned as it is.
         internal static string Restamp(string slot, double hour)
         {
             var state = Decode(slot);
@@ -743,21 +1470,12 @@ namespace EconomyOverhaul
             state.savedHour = hour; state.version = SaveState.Current;
             return Encode(state);
         }
-        // For inspection only (the QA and scratchpad tools; no setting in the game): a slot as JSON text, a binary slot read and written with Write,
-        // a JSON slot as it is.
         internal static string SlotJson(string slot) => slot != null && slot.StartsWith(BinaryPrefix, StringComparison.Ordinal) ? Write(Decode(slot)) : slot;
-        // BinaryFormatter names each class with its assembly's full name, the version included, and the version changes with each release
-        // (EconomyOverhaul.csproj): every mention of this mod's assembly, also inside a generic type's arguments (a List<MarketState> names
-        // MarketState with its assembly), is read as the assembly running now, whatever its version. The other assembly named is mscorlib, the one
-        // running. Nothing is loaded or looked up from a save's names: only the types the state's own fields can hold are bound, any other name
-        // refuses the save.
         internal sealed class TypeBinder : System.Runtime.Serialization.SerializationBinder
         {
             internal static readonly TypeBinder Instance = new TypeBinder();
             private static readonly Assembly Own = typeof(SaveState).Assembly, Core = typeof(object).Assembly;
             private static readonly string OwnName = Own.GetName().Name, CoreName = Core.GetName().Name;
-            // SaveState and every type its fields hold, through arrays and generic arguments: this mod's saved classes, List<>, the
-            // arrays and plain values (a type BinaryFormatter writes without asking the binder is not needed here).
             internal static readonly HashSet<Type> Allowed = Graph(typeof(SaveState));
             private readonly Dictionary<string, Type> found = new Dictionary<string, Type>();
             public override Type BindToType(string assemblyName, string typeName)
@@ -792,18 +1510,12 @@ namespace EconomyOverhaul
 
         internal static string Write(SaveState state)
         {
-            // Only a migrated state (World.Load sets the version after its migrations): a version-4 state written as 6 would skip
-            // its warehouse migration at the next load.
             if (state == null || state.version != SaveState.Current) throw new InvalidDataException("Economic state of version " + state?.version + " is not migrated to " + SaveState.Current);
             using (var stream = new MemoryStream()) { Serializer().WriteObject(stream, Tabled(state)); return Encoding.UTF8.GetString(stream.ToArray()); }
         }
-        // Version 6: a report is made once and passed on by reference (a market's own and incoming lists, the traders'), but the serializer writes
-        // each reference in full (2,805 reports for 510 distinct, 3.6 MB of 4.8). The written copy holds each report once in reportTable, numbered in
-        // the order first met, and every list as numbers into it; the live state is not changed (shallow copies of the state, the markets and the
-        // traders).
         private static SaveState Tabled(SaveState state)
         {
-            var table = new List<ReportState>(); var numbers = new Dictionary<ReportState, int>();   // ReportState has no Equals: by reference
+            var table = new List<ReportState>(); var numbers = new Dictionary<ReportState, int>();
             int[] Numbers(List<ReportState> reports)
             {
                 if (reports == null) return null;
@@ -829,9 +1541,6 @@ namespace EconomyOverhaul
             }).ToList();
             return copy;
         }
-        // A version-6 save: every list's numbers turned back into the table's reports, shared again as before the save. A table
-        // missing or holding a damaged report, or a number outside it, refuses the save; a list without numbers is left null
-        // (Validate refuses a market's or trader's missing reports; a market's incoming may be null, as in play).
         private static void Untable(SaveState s)
         {
             var table = s.reportTable;
@@ -851,9 +1560,6 @@ namespace EconomyOverhaul
             if (s.fleet != null) foreach (var b in s.fleet) if (b != null) { b.reports = Reports(b.reportIds); b.reportIds = null; }
             s.reportTable = null;
         }
-        // The migration of a version-4 or -5 save (0.8.5-0.10.8): it wrote every reference to a report in full, and its read made each a separate
-        // object (2,805 for 510). A report never changes once made (Economy.CaptureReport), so copies equal in every field are one report: each list's
-        // copies are joined into one shared object, as in play before that save, and the next save writes each once.
         private static void Share(SaveState s)
         {
             var shared = new Dictionary<ReportState, ReportState>(SameReport.Instance); int total = 0;
@@ -867,7 +1573,6 @@ namespace EconomyOverhaul
             foreach (var b in s.fleet) Join(b.reports);
             Plugin.Log?.LogInfo("Economic save of state version " + s.version + ": its " + total + " price reports joined into " + shared.Count + " shared ones (written as version " + SaveState.Current + " from the next save).");
         }
-        // Equal in every field (after Validate: no report or array is null).
         private sealed class SameReport : IEqualityComparer<ReportState>
         {
             internal static readonly SameReport Instance = new SameReport();
@@ -880,89 +1585,81 @@ namespace EconomyOverhaul
         {
             SaveState result;
             using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(json))) result = (SaveState)Serializer().ReadObject(stream);
-            // JSON of version 6 (1.0.0's slot) and 7 (Write's text) holds the report table.
             if (result?.version >= 6) Untable(result);
             return Finish(result);
         }
-        // After the read, JSON or binary alike: the lists an older save lacks, the check, an older save's copies of the reports
-        // joined, the fleet table.
         private static SaveState Finish(SaveState result)
         {
-            if (result != null && result.tarps == null) result.tarps = new List<TarpState>();   // a 0.8.5 save
-            if (result != null && result.otherTarps == null) result.otherTarps = new List<TarpState>();   // an older save
-            if (result != null) result.receipts = TradeReceipts.Clean(result.receipts);   // none in an older save; a damaged record dropped, not the save
-            // Demand data from a build before the tavern (stage 3) has no heard list: an empty one, not a refused save.
+            Content.Grow(result, Content.Rates(), Content.FloatingCurrencies, Content.GameGoods());
+            if (result != null && result.tarps == null) result.tarps = new List<TarpState>();
+            if (result != null && result.otherTarps == null) result.otherTarps = new List<TarpState>();
+            if (result != null) result.receipts = TradeReceipts.Clean(result.receipts);
             if (result?.demand != null && result.demand.heard == null) result.demand.heard = new List<int>();
-            // A fleet short of the table (an older save, from before a trader was added) gets its new traders before the check.
+            var dropped = Fleet.DropAbsent(result);
+            if (dropped.Count > 0) Plugin.Log?.LogInfo("Economic save with " + (result.fleet.Count + dropped.Count) + " traders: " + dropped.Count + " dropped, their pack's mod not loaded (" + string.Join(", ", dropped.Select(b => b.group + " of " + b.home + ", id " + b.id).ToArray()) + ").");
             int added = Fleet.TopUp(result);
             if (added > 0) Plugin.Log?.LogInfo("Economic save with " + (result.fleet.Count - added) + " traders: " + added + " added (" + string.Join(", ", result.fleet.Skip(result.fleet.Count - added).Select(b => b.group + " of " + b.home + " at port " + b.origin).ToArray()) + ").");
             Validate(result);
             if (result.version < 6) Share(result);
-            // Every report's values are the same numbers (Economy.SharedValues): a save written before they were shared gets one array, as a new game's reports hold.
             float[] values = null;
             void OneValues(List<ReportState> reports) { if (reports != null) foreach (var r in reports) { if (values == null) values = r.values; else if (!ReferenceEquals(r.values, values) && r.values.SequenceEqual(values)) r.values = values; } }
             foreach (var m in result.markets) { OneValues(m.reports); OneValues(m.incoming); }
             foreach (var b in result.fleet) OneValues(b.reports);
-            // Every trader sails at its group's speed in the fleet table, also in a game saved before the table changed, and waits its group's wait in
-            // port; a trip or a wait under way keeps its time left. Its hold takes the table's units when the table holds more, never fewer: fewer than
-            // the goods aboard would make the save refused, and a Chronos trader of an old game keeps its 150.
             foreach (var b in result.fleet) { var d = FleetDefinitions.Current.FirstOrDefault(x => x.Matches(b)); if (d != null) { b.speed = d.Speed; b.wait = d.Wait; b.units = Math.Max(b.units, d.Units); } }
             return result;
         }
         private static bool Finite(double n) => !double.IsNaN(n) && !double.IsInfinity(n);
-        private static bool PortId(int id) => id == BottleneckCompatibility.PortId || id >= 0 && id < 34 && id != 7 && id != 8;
+        private static bool PortId(int id) => Content.Saved(id);
+        private static bool Snapshot(BookSnapshot x) => x != null && PortId(x.port) && Finite(x.seen) && x.buy != null && x.buy.Length >= Content.GoodCount && x.sell != null && x.sell.Length >= Content.GoodCount;
         private static bool Report(ReportState r) => r != null && PortId(r.port) && r.cap > 0 && Finite(r.cap) &&
-            r.supply?.Length == 65 && r.values?.Length == 65 && r.buy?.Length == 65 && r.sell?.Length == 65 &&
+            r.supply?.Length >= Content.GoodCount && r.values?.Length >= Content.GoodCount && r.buy?.Length >= Content.GoodCount && r.sell?.Length >= Content.GoodCount &&
             r.supply.All(x => Finite(x)) && r.values.All(x => Finite(x));
         internal static bool ValidDeparture(DepartureState d) => d != null && d.boat >= 0 && PortId(d.origin) && PortId(d.destination) &&
-            d.goods != null && d.goods.Length <= 200 && d.goods.All(g => g > 0 && g < 65 && g != 45 && g != 51) &&
+            d.goods != null && d.goods.Length <= 200 && d.goods.All(Rules.TradedGood) &&
             Finite(d.departure) && Finite(d.arrival) && d.arrival >= d.departure && Finite(d.calendarHour) &&
             (d.group == null || FleetDefinitions.KnownGroup(d.group));
         internal static void Validate(SaveState s)
         {
             bool valid = s != null && s.version >= 4 && s.version <= SaveState.Current && s.chronosReputation >= 0 && s.chronosReputation <= Reputations.Cap && s.markets != null && s.fleet != null && s.cargo != null && s.missions != null &&
-                s.fractionalPenalty?.Length == 4 && s.removedCargo != null &&
+                s.fractionalPenalty?.Length >= Content.RegionCount && s.removedCargo != null &&
                 Finite(s.trafficTime) && s.fractionalPenalty.All(x => Finite(x) && x >= 0 && x < 1) && Finite(s.savedHour) && s.savedHour >= 0 &&
                 Finite(s.loanPauseUntil) && s.bottomry != null && s.seized != null && s.bottomryNextId >= 0 &&
                 s.bottomry.All(Bottomry.Valid) && s.bottomry.Select(b => b.id).Distinct().Count() == s.bottomry.Count &&
                 s.seized.All(p => p != null && p.pledge > 0) && s.seized.Select(p => p.pledge).Distinct().Count() == s.seized.Count &&
-                s.defaults != null && s.defaults.All(d => d != null && d.region >= 0 && d.region < 4 && d.currency >= 0 && d.currency < 4) &&
+                s.defaults != null && s.defaults.All(d => d != null && Rules.RegionIndex(d.region) && Rules.RegionIndex(d.currency)) &&
                 s.burned != null && s.burned.All(i => i > 0) && s.bottomryDay >= 0 &&
-                (s.rental == null || s.rental.ship > 0 && s.rental.region >= 0 && s.rental.region < 4 && s.rental.currency >= 0 && s.rental.currency < 4 &&
+                (s.rental == null || s.rental.ship > 0 && Rules.RegionIndex(s.rental.region) && Rules.RegionIndex(s.rental.currency) &&
                     s.rental.charges >= 0 && s.rental.deposit >= 0 && s.rental.daily > 0 && s.rental.startDay >= 0 && s.rental.lastDay >= s.rental.startDay) &&
                 s.unrentable != null && s.unrentable.All(i => i > 0) && s.homeLater != null && s.homeLater.All(i => i > 0);
             if (!valid) throw new InvalidDataException("Incomplete or unsupported economic save");
             if (s.fx != null) Fx.Validate(s.fx);
-            // A report is one object shared by many lists (about 2,800 references to 500 reports): each checked once, its other references passed. A bad
-            // report fails every list holding it.
-            var seen = new HashSet<ReportState>();   // ReportState has no Equals: by reference
+            var seen = new HashSet<ReportState>();
             bool Checked(ReportState r) => r != null && (seen.Contains(r) || Report(r) && seen.Add(r));
             foreach (var market in s.markets)
                 if (market?.lastDeparture != null && (!ValidDeparture(market.lastDeparture) || market.lastDeparture.origin != market.port))
                 { Plugin.Log?.LogWarning("Discarded invalid historical departure report at port " + market.port); market.lastDeparture = null; }
             valid = s.markets.All(m => m != null && PortId(m.port) && Finite(m.bonus) && m.bonus >= 0 && Finite(m.timer) && Finite(m.warehouseTimer) &&
                 m.reports != null && m.reports.All(Checked)) && s.markets.Select(m => m.port).Distinct().Count() == s.markets.Count;
-            valid &= s.cargo.All(c => c != null && c.id > 0 && c.good >= 1 && c.good <= 64 && c.good != 45 && Finite(c.health) && c.health >= 0 && c.health <= 100 && Finite(c.impact) && c.impact >= 0 && c.impact <= 100 &&
-                Finite(c.fxPressure) && c.fxPressure >= 0 && (c.fxPressure == 0 || c.fxCurrency >= 0 && c.fxCurrency < 3) &&
+            valid &= s.cargo.All(c => c != null && c.id > 0 && Rules.CargoGood(c.good) && Finite(c.health) && c.health >= 0 && c.health <= 100 && Finite(c.impact) && c.impact >= 0 && c.impact <= 100 &&
+                Finite(c.fxPressure) && c.fxPressure >= 0 && (c.fxPressure == 0 || FxRules.Floats(c.fxCurrency)) &&
                 (c.stainHistory == null || c.stainHistory.Length == CargoStainHistory.Bytes) &&
-                (!c.loan || c.region >= 0 && c.region < 4 && c.principal > 0 && c.interest >= 0 &&
+                (!c.loan || Rules.RegionIndex(c.region) && c.principal > 0 && c.interest >= 0 &&
                 Finite(c.rate) && c.rate >= 0 && c.rate <= 1 && Finite(c.reservation) && c.reservation > 0)) && s.cargo.Select(c => c.id).Distinct().Count() == s.cargo.Count;
             valid &= s.fleet.Count == FleetDefinitions.Total && s.fleet.All(b => b != null && PortId(b.origin) && (b.destination == -1 || PortId(b.destination)) &&
-                b.units > 0 && b.units <= (b.group == "chronos" ? 150 : 120) && b.weight > 0 && b.speed > 0 && Finite(b.speed) && Finite(b.wait) && Finite(b.remaining) && Finite(b.trip) &&
+                b.units > 0 && FleetDefinitions.Kind(b.group) is TraderKind kind && b.units <= kind.MaxUnits && b.weight > 0 && b.speed > 0 && Finite(b.speed) && Finite(b.wait) && Finite(b.remaining) && Finite(b.trip) &&
                 b.network != null && b.network.Length > 0 && b.network.All(PortId) && b.goods != null && b.goods.Length <= b.units &&
-                b.goods.All(g => g > 0 && g < 65 && g != 45 && g != 51) && b.reports != null && b.reports.All(Checked) && b.lane >= 0 && b.lane < 16 &&
+                b.goods.All(Rules.TradedGood) && b.reports != null && b.reports.All(Checked) && b.lane >= 0 && b.lane < Rules.LaneLimit &&
                 FleetDefinitions.KnownGroup(b.group)) && s.fleet.Select(b => b.id).Distinct().Count() == s.fleet.Count;
             valid &= s.missions.All(m => m != null && PortId(m.origin) && PortId(m.destination) && m.creditedDeliveries >= 0 &&
                 m.category >= (int)MissionCategory.None && m.category <= (int)MissionCategory.Luxury && m.modifiers >= 0 && m.modifiers <= 15);
-            // Daily reports and trade book.
-            bool Entry(BookEntry e) => e != null && PortId(e.port) && Finite(e.seen) && (FleetDefinitions.KnownGroup(e.group) || e.group == "small2" || e.group == "small3" || e.group == "heavy2");
+            bool Entry(BookEntry e) => e != null && PortId(e.port) && Finite(e.seen) && FleetDefinitions.KnownBookGroup(e.group);
             valid &= s.markets.All(m => (m.incoming == null || m.incoming.All(Checked)) &&
                 (m.book == null || m.book.All(Entry)) && (m.bookIncoming == null || m.bookIncoming.All(Entry)) &&
                 (m.released == null || m.released.Count <= 128));
-            valid &= s.bookSnapshots == null || s.bookSnapshots.All(x => x != null && PortId(x.port) && Finite(x.seen) && x.buy != null && x.buy.Length >= 65 && x.sell != null && x.sell.Length >= 65) &&
+            valid &= s.bookSnapshots == null || s.bookSnapshots.All(Snapshot) &&
                 s.bookSnapshots.Select(x => x.id).Distinct().Count() == s.bookSnapshots.Count && s.bookSnapshots.All(x => x.id > 0 && x.id <= s.bookNextId);
             valid &= s.fleet.All(b => b.book == null || b.book.Count <= 128) && (s.playerBook == null || s.playerBook.Count <= 128);
-            valid &= s.tarps != null && s.tarps.All(t => Tarps.ValidRecord(t) && Tarps.FourSpots(t)) && (s.otherTarps == null || s.otherTarps.All(Tarps.ValidRecord));
+            valid &= s.tarps != null && s.tarps.All(t => TarpRecords.ValidRecord(t) && TarpRecords.FourSpots(t)) && (s.otherTarps == null || s.otherTarps.All(TarpRecords.ValidRecord));
             valid &= s.demand == null || s.demand.events != null && s.demand.pickedGoods != null && s.demand.pickedPorts != null && s.demand.heard != null &&
                 s.demand.events.All(e => e != null && PortId(e.demand) && PortId(e.producer) && Rules.DemandGood(e.good) && Finite(e.amount) && Finite(e.added));
             if (!valid) throw new InvalidDataException("Economic save records failed integrity checks");
@@ -984,20 +1681,13 @@ namespace EconomyOverhaul
         }
         internal static void Prune()
         {
-            // Only explicit permanent removals establish absence. Unknown old records,
-            // cached/stored items and temporary load teardown are deliberately retained.
             foreach (var c in World.State.cargo.Where(c => World.Removed.Contains(c.id) && !c.loan).ToArray())
             { World.State.cargo.Remove(c); World.Cargo.Remove(c.id); }
         }
-        // A destroyed item's record retires unless the item comes back. One the game caches far off (save parent -2) respawns from its ship's cached
-        // items; so does one aboard a ship that sank (-3) that the game cached, but cargo it lost in the sinking (BoatLocalItems.CacheItemsOnSinking)
-        // is destroyed at the recovery and never comes back: its record retires.
         internal static bool Retires(int parent, bool comesBack) => parent != -2 && (parent != -3 || !comesBack);
-        // A copy of this item waits in a ship's cached items, or another live item has its id (the cached copy already respawned).
-        // The game destroys a sunk ship's items at the recovery's black screen, before its cached items respawn.
         internal static bool ComesBack(SaveablePrefab save)
         {
-            var manager = SaveLoadManager.instance; if (!manager) return true;   // not known: kept, as before
+            var manager = SaveLoadManager.instance; if (!manager) return true;
             int id = save.instanceId;
             foreach (var obj in manager.GetCurrentObjects())
             {
@@ -1008,31 +1698,22 @@ namespace EconomyOverhaul
             return false;
         }
     }
-    // The record goes only when the destroy really ran: another mod's prefix may refuse it and the item stays (New Beginnings keeps its starter
-    // items through the game's 600 m clean-up while its start is armed). The postfix reads __runOriginal, which holds every prefix's answer
-    // whatever their order; the parent is read in the prefix, before ExitBoat sets it to -1.
-    [HarmonyPatch(typeof(ShipItem), "DestroyItem")]
     internal static class RetireCargoRecordPatch
     {
-        static void Prefix(ShipItem __instance, out int __state)
+        internal static void Prefix(ShipItem __instance, out int __state)
         {
             __state = 0;
             if (!World.Ready || World.Loading || GameState.currentlyLoading || World.SaveBlocked) return;
             var save = __instance.GetComponent<SaveablePrefab>(); if (!save) return;
             int parent = save.GetParentObject();
-            // the search only for a sunk item that has a record
             bool comesBack = parent == -3 && World.Cargo.ContainsKey(save.instanceId) && CargoRecords.ComesBack(save);
             if (CargoRecords.Retires(parent, comesBack)) __state = save.instanceId;
         }
-        static void Postfix(int __state, bool __runOriginal) { if (__runOriginal) CargoRecords.Destroyed(__state); }
+        internal static void Postfix(int __state, bool __runOriginal) { if (__runOriginal) CargoRecords.Destroyed(__state); }
     }
 
-    // ---- Startup ----
-    // All native economy calls stay on the main thread. Rendering time never advances
-    // this clock; yielding between route candidates cannot create simulation debt.
     internal static class Startup
     {
-        // Preparation prioritizes loading speed; normal gameplay retains its own budgets.
         internal const double FrameBudgetMs = 250;
         internal const int MaxBatchSteps = 16384;
         private static IEnumerator job;
@@ -1068,7 +1749,6 @@ namespace EconomyOverhaul
             horizon = SimulationClock.MarketInterval(.72f) * SimulationClock.WarmupCycles;
             Preheated = Combined = Arrivals = Batches = 0;
             CpuMs = PeakBatchMs = PeakStepMs = 0;
-            // Reserve a seed, then isolate the job from random calls made by other frames.
             int seed = UnityEngine.Random.Range(1, int.MaxValue);
             var outer = UnityEngine.Random.state;
             UnityEngine.Random.InitState(seed); random = UnityEngine.Random.state;
@@ -1128,9 +1808,7 @@ namespace EconomyOverhaul
 
         private static IEnumerator Simulate(bool zeroStock)
         {
-            // Optional island registration has had five real seconds to settle. Freeze
-            // the managed-port set until this startup run completes.
-            BottleneckCompatibility.Refresh();
+            Packs.Refresh();
             Running = true; World.Ready = true; Economy.Configure();
             var ports = new List<MarketEvent>();
             foreach (var row in Supply.ManagedRows())
@@ -1139,15 +1817,13 @@ namespace EconomyOverhaul
                 Supply.Apply(m);
                 if (zeroStock)
                 {
-                    m.currentSupply = new float[m.production.Length];
+                    if (!Rules.ModStock(row.Port)) m.currentSupply = new float[m.production.Length];
                     Economy.EnsureKnownPrices(m, clear: true);
                     var office = m.GetComponent<IslandMissionOffice>();
                     if (office) Missions.Prefill(m, office, World.MarketData(row.Port));
                 }
                 var s = World.MarketData(row.Port);
                 s.reports.Clear();
-                // Loaded vanilla reports describe the old snapshot, not future startup
-                // history. Re-date them together so chronological replacements work.
                 int historyDay = (int)Math.Floor(CalendarHour / 24);
                 foreach (var report in m.knownPrices) if (report != null) report.day = historyDay;
                 Economy.Refresh(m);
@@ -1159,12 +1835,13 @@ namespace EconomyOverhaul
             if (ports.Count == 0) throw new InvalidOperationException("No managed markets registered for startup");
             for (int cycle = 0; cycle < SimulationClock.PreheatCycles; cycle++)
             {
+#pragma warning disable SW058
                 Progress = $"Preparing economy: preheat {cycle + 1} / {SimulationClock.PreheatCycles}";
+#pragma warning restore SW058
                 foreach (var p in ports) { Economy.Cycle(p.market); yield return null; }
                 Preheated = cycle + 1;
             }
             Progress = "Preparing economy: preparing traders";
-            // Traders plan with their port's report: every port starts knowing every port's opening prices.
             foreach (var p in ports)
                 foreach (var q in ports)
                 {
@@ -1177,7 +1854,6 @@ namespace EconomyOverhaul
             double startTraffic = World.State.trafficTime;
             while (true)
             {
-                // Stable ties: production, warehouse, boat; ports and boats retain ID order.
                 double nextTime = double.PositiveInfinity;
                 MarketEvent nextMarket = null; BoatState nextBoat = null; bool warehouse = false;
                 foreach (var p in ports)
@@ -1187,11 +1863,11 @@ namespace EconomyOverhaul
                     if (!p.state.blocked && p.warehouse < nextTime)
                     { nextTime = p.warehouse; nextMarket = p; warehouse = true; }
                 foreach (var boat in World.State.fleet)
-                    if (now + boat.remaining < nextTime)
+                    if (now + boat.remaining < nextTime && !Fleet.LaidUp(boat))
                     { nextTime = now + boat.remaining; nextBoat = boat; }
                 double target = Math.Min(nextTime, horizon);
                 double elapsed = Math.Max(0, target - now);
-                foreach (var boat in World.State.fleet) boat.remaining = Math.Max(0, boat.remaining - elapsed);
+                foreach (var boat in World.State.fleet) if (!Fleet.LaidUp(boat)) boat.remaining = Math.Max(0, boat.remaining - elapsed);
                 now = target; World.State.trafficTime = startTraffic + now;
                 if (nextTime > horizon) break;
                 if (nextBoat != null)
@@ -1214,9 +1890,13 @@ namespace EconomyOverhaul
                     if (wasBlocked) nextMarket.warehouse = now + SimulationClock.WarehouseInterval;
                     nextMarket.cycles++;
                     nextMarket.production = (nextMarket.cycles + 1) * nextMarket.interval;
-                    Combined = ports.Min(p => p.cycles);
+                    int least = int.MaxValue;
+                    for (int k = 0; k < ports.Count; k++) if (ports[k].cycles < least) least = ports[k].cycles;
+                    Combined = least;
                 }
+#pragma warning disable SW058
                 Progress = $"Preparing economy: combined warmup {Combined} / {SimulationClock.WarmupCycles}";
+#pragma warning restore SW058
                 yield return null;
             }
             foreach (var p in ports)
@@ -1224,10 +1904,7 @@ namespace EconomyOverhaul
                 p.state.timer = Math.Max(0, p.production - horizon) * .008 * 100;
                 p.state.warehouseTimer = (p.state.blocked ? SimulationClock.WarehouseInterval : Math.Max(0, p.warehouse - horizon)) * .008 * 125;
             }
-            // The final production event can refill a previously blocked warehouse.
-            // Its single pending allocation has run; no historical event queue survives.
             Fx.ResetInitial();
-            // Daily report updates start from the game's current day; the new game's 5 demand events.
             World.State.reportDay = GameState.day;
             Demand.Midnight(GameState.day);
         }
@@ -1238,7 +1915,6 @@ namespace EconomyOverhaul
             try
             {
                 StateCodec.Validate(World.State);
-                // Never off here: a start routine that ran meanwhile (another mod's copy of the game's) has begun play.
                 if (!GameState.playing) GameState.playing = restorePlaying;
                 else if (!restorePlaying) Plugin.Log?.LogInfo("Play began during the economy preparation; it stays on.");
                 if (restoreControl) Refs.SetPlayerControl(true);
@@ -1274,7 +1950,6 @@ namespace EconomyOverhaul
                 {
                     while (BlocksGameplay && run == generation) yield return null;
                     if (run != generation || !native.MoveNext()) yield break;
-                    // LoadGameAnimation can start preparation inside MoveNext.
                     run = generation;
                     while (BlocksGameplay && run == generation) yield return null;
                     if (run != generation) yield break;
@@ -1283,9 +1958,6 @@ namespace EconomyOverhaul
             }
             finally { (native as IDisposable)?.Dispose(); }
         }
-        // Scrambled Seas' start routine runs on time: it moves the player to the start in the frame it scrambles the map, as without this mod (held
-        // until the economy is ready, on a widened map the player starts in the ocean). Only the step after the disclaimer's F, which begins play,
-        // waits for the preparation; a restarted preparation never drops the routine (that would leave the player at the menu).
         internal static IEnumerator StartOnTime(IEnumerator native, StartMenu menu)
         {
             try
@@ -1316,10 +1988,8 @@ namespace EconomyOverhaul
     internal static class PrepareLoadPatch { static void Postfix(ref IEnumerator __result) => __result = Startup.Gate(__result); }
     [HarmonyPatch(typeof(Sun), "SunPaused")]
     internal static class PrepareClockPatch { static void Postfix(ref bool __result) { if (Startup.BlocksGameplay) __result = true; } }
-    [HarmonyPatch(typeof(EconomyUI), "OpenUI")]
-    internal static class PrepareTradePatch { static bool Prefix() => !Startup.BlocksGameplay; }
-    [HarmonyPatch(typeof(MissionListUI), "EnablePortMissionUI")]
-    internal static class PrepareMissionsPatch { static bool Prefix() => !Startup.BlocksGameplay; }
+    internal static class PrepareTradePatch { internal static bool Prefix() => !Startup.BlocksGameplay; }
+    internal static class PrepareMissionsPatch { internal static bool Prefix() => !Startup.BlocksGameplay; }
 
     internal static class SimulationClock
     {
@@ -1327,6 +1997,7 @@ namespace EconomyOverhaul
         internal const float NormalSpeed = .0003f;
         internal static double MarketInterval(float duration) => duration / (double)NormalSpeed / (.008 * 100);
         internal static double WarehouseInterval => .1 / NormalSpeed / (.008 * 125);
+#pragma warning disable SW020
         internal static int Advance(ref double remaining, double elapsed, double interval, int budget, Action cycle, Func<bool> blocked = null)
         {
             remaining -= elapsed;
@@ -1336,10 +2007,8 @@ namespace EconomyOverhaul
                 remaining += interval;
                 cycle(); count++;
             }
-            return count; // Any negative remainder is saved backlog, not discarded time.
+            return count;
         }
-        // The same, the cycle's state passed in: the markets' and the warehouses' clocks advance every frame, and their lambdas then capture nothing,
-        // so no closure or delegate is made each time.
         internal static int Advance<T>(ref double remaining, double elapsed, double interval, int budget, T state, Action<T> cycle, Func<T, bool> blocked = null)
         {
             remaining -= elapsed;
@@ -1351,13 +2020,15 @@ namespace EconomyOverhaul
             }
             return count;
         }
+#pragma warning restore SW020
     }
 
-    // ---- Compatibility ----
-    // ---- Uninstall ----
-    // The configurator's "Prepare to uninstall": the rental and loans settled, the mod's items and tarps removed, the mod
-    // stopped. The next save then holds no data of the mod and no market stock, known prices or warehouses, which the game's
-    // load skips: loaded without the mod, the game keeps the markets it preheated at the start menu and empty warehouses.
+    internal static class Clock
+    {
+        internal static float Now => Time.time;
+        internal static float Real => Time.realtimeSinceStartup;
+    }
+
     internal static class Uninstall
     {
         internal static bool Prepared { get; private set; }
@@ -1367,7 +2038,6 @@ namespace EconomyOverhaul
             !GameState.playing || GameState.currentlyLoading || !World.Ready && !World.SaveBlocked ? "Load a game first" :
             Startup.BlocksGameplay ? "Wait until the economy preparation is done" :
             ForcedMove.Busy ? "Wait until the ship move is done" : null;
-        // The configurator's button: two clicks within 5 seconds.
         internal static void Draw(ConfigEntryBase entry)
         {
             if (Prepared) { GUILayout.Label("Done: save, quit, then remove the mod."); return; }
@@ -1381,29 +2051,22 @@ namespace EconomyOverhaul
         internal static int Run()
         {
             if (Prepared || Refusal() != null) return -1;
-            // Settled automatically: the rental ends as a forced end does; each loan is charged in full.
-            Rentals.EndForUninstall();
-            foreach (var c in World.State.cargo.Where(c => c.loan).ToList()) Loans.Collect(c);
-            foreach (var l in World.State.bottomry.ToList()) { World.State.bottomry.Remove(l); Bottomry.Charge(l, Bottomry.Owed(l)); }
-            Tarps.Clear();
-            // The trade offices: each region's treasury into the wallet, the office's objects gone.
-            int treasury = Office.Uninstall();
-            if (treasury > 0) Plugin.Log.LogInfo("Prepared to uninstall: " + treasury + " coins of the trade offices' treasuries paid into the wallet.");
-            int removed = RemoveItems();
-            // Shop stalls stop offering them (each slot is the mod's own object).
+            foreach (var step in Lifecycle.Uninstall) step();
+            Prepared = true; World.Ready = false; World.SaveBlocked = false;
+            Plugin.Log.LogInfo("Prepared to uninstall: " + itemsRemoved + " items of the mod removed; the next save holds no data of the mod.");
+            Notice.Show("EconomyOverhaul removed from this game (" + itemsRemoved + " items). Save, quit, then remove the mod.");
+            return itemsRemoved;
+        }
+        private static int itemsRemoved;
+        internal static void RemoveAll()
+        {
+            itemsRemoved = RemoveItems();
             foreach (var s in Resources.FindObjectsOfTypeAll<ShopItemSpawner>())
             {
                 var p = s && s.gameObject.scene.IsValid() && s.itemPrefab ? s.itemPrefab.GetComponent<SaveablePrefab>() : null;
                 if (p && Rules.ModItem(p.prefabIndex)) UnityEngine.Object.Destroy(s.gameObject);
             }
-            Missions.Reset();
-            Prepared = true; World.Ready = false; World.SaveBlocked = false;
-            Plugin.Log.LogInfo("Prepared to uninstall: " + removed + " items of the mod removed; the next save holds no data of the mod.");
-            Loans.Notify("EconomyOverhaul removed from this game (" + removed + " items). Save, quit, then remove the mod.");
-            return removed;
         }
-        // Every item 640-646 (Rules.ModItem): the live ones (held, in the inventory, in crates, aboard, ashore, shop stock) and the save records
-        // a far ship keeps instead of live items. The game's load would fail on any of them without the mod.
         internal static int RemoveItems()
         {
             var manager = SaveLoadManager.instance; int removed = 0;
@@ -1424,19 +2087,14 @@ namespace EconomyOverhaul
             }
             return removed;
         }
-        // What the save writes for each port (UninstallSavePatch): null once prepared, which the game's load skips.
         internal static float[] SavedSupply(IslandMarket m) => Prepared ? null : m.currentSupply;
         internal static PriceReport[] SavedPrices(IslandMarket m) => Prepared ? null : m.knownPrices;
         internal static int[] SavedWarehouse(IslandMissionOffice o) => Prepared ? null : o.GetData();
     }
-    // The configurator (BepInEx Configuration Manager) reads an entry's options from a tag of this name.
-    internal sealed class ConfigurationManagerAttributes { public Action<ConfigEntryBase> CustomDrawer; public bool? HideDefaultButton; public bool? Browsable; }
-    // The game's save reads each port's market stock, known prices and warehouse through Uninstall (the coroutine builds and
-    // writes the save in one frame, so nothing needs restoring).
-    [HarmonyPatch] internal static class UninstallSavePatch
+    internal sealed class ConfigurationManagerAttributes { public Action<ConfigEntryBase> CustomDrawer; public bool? HideDefaultButton; public bool? Browsable; public string DispName; public int? Order; }
+    internal static class UninstallSavePatch
     {
-        static MethodBase TargetMethod() => AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(SaveLoadManager), "DoSaveGame"));
-        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
             var supply = AccessTools.Field(typeof(IslandMarket), "currentSupply"); var prices = AccessTools.Field(typeof(IslandMarket), "knownPrices");
             var warehouse = AccessTools.Method(typeof(IslandMissionOffice), "GetData");
@@ -1452,42 +2110,57 @@ namespace EconomyOverhaul
         }
     }
 
-    internal static class BottleneckCompatibility
+    internal static class Packs
     {
-        internal const int PortId = 67;
-        private const string PortName = "Bottleneck Is.";
-        private static bool initialized, active;
-        private static Port registeredPort;
-        private static IslandMarket registeredMarket;
-        private static IslandMarket nativeMarket;
-        private static float[] nativeProduction;
-        private static float nativeCap, nativeCycle, nativePurchaseLimit;
+        private sealed class Slot
+        {
+            internal ContentPack Pack;
+            internal PortRow Row;
+            internal Port Port, Found;
+            internal IslandMarket Market, FoundMarket, Native;
+            internal float[] Production;
+            internal float Cap, Cycle, Limit;
+            internal bool Away;
+        }
+        private static Slot[] slots;
+        private static List<ContentPack> on = new List<ContentPack>();
+        private static bool initialized;
         private static float nextPoll;
-        internal static bool Active => active;
+        private static Slot[] Slots
+        {
+            get
+            {
+                if (slots != null) return slots;
+                Content.Load();
+                return slots = Content.Packs.SelectMany(pack => pack.Ports.Select(row => new Slot { Pack = pack, Row = row })).ToArray();
+            }
+        }
 
         internal static void Refresh()
         {
             if (Startup.Running) return;
-            Port foundPort = null; IslandMarket foundMarket = null;
-            if (Port.ports != null && Port.ports.Length > PortId)
+            var all = Slots;
+            bool changed = !initialized;
+            foreach (var s in all)
             {
-                var candidate = Port.ports[PortId];
-                if (candidate && candidate.portIndex == PortId && candidate.region == (PortRegion)1 &&
-                    string.Equals(candidate.GetPortName(), PortName, StringComparison.OrdinalIgnoreCase))
-                {
-                    var market = candidate.GetComponent<IslandMarket>();
-                    if (market && market.GetPortIndex() == PortId && market.production != null && market.production.Length >= 65)
-                    { foundPort = candidate; foundMarket = market; }
-                }
+                s.FoundMarket = Find(s, out s.Found);
+                if (s.Found != s.Port || s.FoundMarket != s.Market) changed = true;
             }
-            bool nowActive = foundPort && foundMarket;
-            bool changed = !initialized || nowActive != active || foundPort != registeredPort || foundMarket != registeredMarket;
+            foreach (var pack in Content.Packs) if (Complete(pack) != on.Contains(pack)) changed = true;
             if (changed)
             {
-                if (nativeMarket && nativeMarket != foundMarket) RestoreNativeMarket();
-                if (nowActive && (nativeMarket != foundMarket || nativeProduction == null)) CaptureNativeMarket(foundMarket);
-                active = nowActive; registeredPort = foundPort; registeredMarket = foundMarket; initialized = true;
-                Supply.SetBottleneckEnabled(active);
+                var now = Content.Packs.Where(Complete).ToList();
+                foreach (var s in all)
+                {
+                    var target = now.Contains(s.Pack) ? s.FoundMarket : null;
+                    if (s.Native && s.Native != target) Restore(s);
+                    if (target && (s.Native != target || s.Production == null)) Capture(s, target);
+                    s.Port = s.Found; s.Market = s.FoundMarket;
+                }
+                on = now; initialized = true;
+                var live = new Dictionary<int, float[]>();
+                foreach (var s in all) if (on.Contains(s.Pack) && s.Production != null) live[s.Row.Port] = s.Production;
+                foreach (string line in Supply.SetPacks(on, live)) Plugin.Log.LogInfo(line);
                 if (Port.ports != null)
                     foreach (var port in Port.ports)
                     {
@@ -1499,15 +2172,16 @@ namespace EconomyOverhaul
                             if (Supply.Contains(market.GetPortIndex())) Economy.EnsureKnownPrices(market);
                         }
                     }
-                if (!active) RestoreNativeMarket();
+                foreach (var s in all) if (!on.Contains(s.Pack)) Restore(s);
                 if (World.Ready)
                 {
-                    if (active)
+                    foreach (var s in all)
                     {
-                        var market = World.Market(PortId);
-                        if (market) { World.MarketData(PortId); Economy.Refresh(market); }
+                        if (!on.Contains(s.Pack)) continue;
+                        var market = World.Market(s.Row.Port);
+                        if (market) { World.MarketData(s.Row.Port); Economy.Refresh(market); }
                     }
-                    Fleet.ReconcileNetworks(active);
+                    Fleet.ReconcileNetworks();
                 }
             }
             SyncEconomyUI(EconomyUI.instance);
@@ -1520,43 +2194,91 @@ namespace EconomyOverhaul
             Refresh();
         }
 
-        private static void CaptureNativeMarket(IslandMarket market)
+        private static IslandMarket Find(Slot s, out Port found)
         {
-            nativeMarket = market; nativeProduction = (float[])market.production.Clone();
-            nativeCap = market.goodsSoftCapOverride; nativeCycle = market.econCycleDuration;
-            nativePurchaseLimit = market.supplyPurchaseLimit;
+            found = null;
+            var row = s.Row;
+            if (Port.ports == null || row.Port >= Port.ports.Length || !string.IsNullOrEmpty(row.Mod) && !Content.ModOn(row)) return null;
+            var candidate = Port.ports[row.Port];
+            if (!candidate || !Content.Matches(row, candidate)) return null;
+            var market = candidate.GetComponent<IslandMarket>();
+            if (!market || market.GetPortIndex() != row.Port || market.production == null || market.production.Length < Content.GoodCount) return null;
+            if (row.Placed && !Home(s, candidate)) return null;
+            found = candidate;
+            return market;
         }
 
-        private static void RestoreNativeMarket()
+        private static bool Home(Slot s, Port port)
         {
-            if (nativeMarket && nativeProduction != null)
+            var row = s.Row;
+            var fom = FloatingOriginManager.instance;
+            var real = fom ? fom.ShiftingPosToRealPos(port.transform.position) : port.transform.position;
+            bool home = Rules.InPlace(real.x, real.z, row.X, row.Z, row.Radius);
+            if (home == s.Away)
             {
-                Array.Copy(nativeProduction, nativeMarket.production, Math.Min(nativeProduction.Length, nativeMarket.production.Length));
-                nativeMarket.goodsSoftCapOverride = nativeCap; nativeMarket.econCycleDuration = nativeCycle;
-                nativeMarket.supplyPurchaseLimit = nativePurchaseLimit;
+                s.Away = !home;
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                if (s.Away) Plugin.Log.LogInfo("EconomyOverhaul's pack " + row.Pack + " finds port " + row.Port + " " + row.Name + " at " + real.x.ToString("0", ci) + ", " + real.z.ToString("0", ci) +
+                    ", more than " + row.Radius.ToString("0", ci) + " m from its place " + row.X.ToString("0", ci) + ", " + row.Z.ToString("0", ci) + ": the pack stays off while the port lies elsewhere.");
             }
-            nativeMarket = null; nativeProduction = null;
+            return home;
+        }
+
+        private static bool Complete(ContentPack pack)
+        {
+            foreach (var s in Slots) if (s.Pack == pack && !s.FoundMarket) return false;
+            return true;
+        }
+
+        private static void Capture(Slot s, IslandMarket market)
+        {
+            s.Native = market; s.Production = (float[])market.production.Clone();
+            s.Cap = market.goodsSoftCapOverride; s.Cycle = market.econCycleDuration;
+            s.Limit = market.supplyPurchaseLimit;
+        }
+
+        private static void Restore(Slot s)
+        {
+            if (s.Native && s.Production != null)
+            {
+                Array.Copy(s.Production, s.Native.production, Math.Min(s.Production.Length, s.Native.production.Length));
+                s.Native.goodsSoftCapOverride = s.Cap; s.Native.econCycleDuration = s.Cycle;
+                s.Native.supplyPurchaseLimit = s.Limit;
+            }
+            s.Native = null; s.Production = null;
         }
 
         internal static void SyncEconomyUI(EconomyUI ui)
         {
             if (!ui) return;
             int[][] islands = Fields.Get<int[][]>(ui, "bookmarkIslands");
-            if (islands == null || islands.Length <= 1 || islands[1] == null) return;
-            int[] current = islands[1];
-            int occurrences = current.Count(port => port == PortId);
-            if (active && occurrences != 1)
-                islands[1] = current.Where(port => port != PortId).Concat(new[] { PortId }).ToArray();
-            else if (!active && occurrences > 0)
-                islands[1] = current.Where(port => port != PortId).ToArray();
-            Fields.Set(ui, "bookmarkIslands", islands);
+            if (islands != null && SyncTabs(islands, on)) Fields.Set(ui, "bookmarkIslands", islands);
+        }
+
+        internal static bool SyncTabs(int[][] islands, ICollection<ContentPack> live)
+        {
+            bool changed = false;
+            foreach (var s in Slots)
+            {
+                int tab = s.Row.Region, id = s.Row.Port;
+                if (tab < 0 || tab >= islands.Length || islands[tab] == null) continue;
+                int[] current = islands[tab];
+                int count = 0;
+                foreach (int p in current) if (p == id) count++;
+                bool isLive = live.Contains(s.Pack);
+                if (isLive ? count == 1 : count == 0) continue;
+                var kept = current.Where(p => p != id);
+                islands[tab] = (isLive ? kept.Concat(new[] { id }) : kept).ToArray();
+                changed = true;
+            }
+            return changed;
         }
     }
 
     [HarmonyPatch(typeof(EconomyUI), "InitializeRegionIslands")]
-    internal static class BottleneckEconomyTabsPatch
+    internal static class PackTabsPatch
     {
-        private static void Postfix(EconomyUI __instance) => BottleneckCompatibility.SyncEconomyUI(__instance);
+        private static void Postfix(EconomyUI __instance) => Packs.SyncEconomyUI(__instance);
     }
 
     internal static class TradeSaleCompatibility
@@ -1568,8 +2290,6 @@ namespace EconomyOverhaul
         internal static void Install(Harmony harmony)
         {
             if (suspended != null) return;
-            // (its own try: an exception here would stop the whole mod's start; and Dizzy loaded with its prefix not found is logged, since both sale
-            // prefixes then run)
             try
             {
                 var patch = Harmony.GetPatchInfo(Sale)?.Prefixes.FirstOrDefault(p =>
@@ -1583,9 +2303,6 @@ namespace EconomyOverhaul
                     return;
                 }
 
-                // HarmonyX can run both replacement prefixes even when one returns false.
-                // Ordering them cannot prevent duplicate sales or cancellation before repayment.
-                // Our sale handler already checks full cargo and settles the exact crate.
                 suspended = patch;
                 harmony.Unpatch(Sale, patch.PatchMethod);
                 Plugin.Log.LogInfo("Dizzy compatibility: EconomyOverhaul handles trade-book sales; only Dizzy's overlapping sale prefix is suspended.");
@@ -1611,8 +2328,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // Dangerous Waters (optional): a boarding party's plunder (Plunder.TakeCargo destroys each item it takes) counts the
-    // financed cargo it carries off as lost with a sinking (Loans.BeginPlunder / EndPlunder).
     internal static class DangerousWatersCompatibility
     {
         internal const string Guid = "com.roy.dangerouswaters";
@@ -1629,11 +2344,6 @@ namespace EconomyOverhaul
         private static void Begin() => Loans.BeginPlunder();
         private static Exception End(Exception __exception) { Loans.EndPlunder(); return __exception; }
     }
-    // Virtual Crew (optional). Its supercargo's sale (SupercargoTradeService.TrySellCargoAtPort) pays the price into the wallet itself and destroys
-    // the crate, which would close a financed crate's loan unpaid. Around it: the loan and the payment wallet noted first, the loan held open
-    // through the sale; sold (true), settled from the wallet's rise as the player's own sale settles it (Loans.SettleCrewSale); not sold, or
-    // thrown, nothing (the crate is still aboard, its loan open). During the sale its price (GetSellPrice) times the crate's condition
-    // (Rules.CrewSalePrice). Its steward draws no water from a financed barrel (IsStewardWaterSource: no).
     internal static class VirtualCrewCompatibility
     {
         internal const string Guid = "com.zorkinian.virtualcrew";
@@ -1645,7 +2355,9 @@ namespace EconomyOverhaul
             var trade = Find("SailwindVirtualCrew.SupercargoTradeService"); var manager = Find("SailwindVirtualCrew.VirtualCrewManager");
             if (trade == null && manager == null)
             {
+#pragma warning disable SW016
                 if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(Guid)) Plugin.Log?.LogWarning("Virtual Crew compatibility unavailable: its classes changed.");
+#pragma warning restore SW016
                 return;
             }
             var sell = trade == null ? null : AccessTools.Method(trade, "TrySellCargoAtPort", new[] { typeof(ShipItem), typeof(IslandMarket), typeof(int) });
@@ -1680,18 +2392,12 @@ namespace EconomyOverhaul
             }
             else
             {
-                // Before Virtual Crew's own postfixes (First), whichever of the two mods' prefixes ran first.
                 var clear = new HarmonyMethod(typeof(VirtualCrewCompatibility), nameof(ClearPending)) { priority = Priority.First };
                 harmony.Patch(AccessTools.Method(typeof(EconomyUI), "SellGood"), postfix: clear);
                 harmony.Patch(AccessTools.Method(typeof(EconomyUI), "BuyGood"), postfix: clear);
                 Plugin.Log?.LogInfo("Virtual Crew: its crew pay counts each crate the trade book buys or sells, at this mod's price.");
             }
         }
-        // Its crew pay. Virtual Crew takes the crew's share of a trade-book trade from its own patches on EconomyUI.BuyGood and SellGood, which this
-        // mod replaces (BulkBuyPatch, WarehouseSalePatch): on its own, its sale prefix guesses the warehouse's first full crate at the vanilla price
-        // and its postfix charges the share even for a sale this mod refused; its purchase record takes only the first crate of a bulk buy, at the
-        // vanilla price. So its pending trade is cleared (at the start of this mod's batch, and in a postfix run before its own), and each crate this
-        // mod really buys or sells is recorded with Virtual Crew at this mod's price (Traded).
         private static FieldInfo pendingSale, pendingPurchase; private static MethodInfo instance, recordSale, recordPurchase; private static bool payWarned;
         internal static void ClearPending()
         {
@@ -1699,10 +2405,6 @@ namespace EconomyOverhaul
             try { pendingSale.SetValue(null, null); pendingPurchase.SetValue(null, null); }
             catch (Exception e) { PayWarning(e); }
         }
-        // After a trade-book batch is committed (BulkTrade.Execute): each crate, at its MoneyQuote.Total (in the payment coin with the FX fee, as
-        // Virtual Crew's own prices; a financed crate at its whole price, a damaged one at its damaged price). A sale's crew share comes out of the
-        // wallet then, after the sale's payout, as after the game's own sale. Its records are by the crate's save id: a sold crate is still there
-        // until the frame ends (Unity's deferred Destroy).
         internal static void Traded(TradeBatch batch, List<Good> staged)
         {
             if (recordSale == null || batch == null || !batch.Valid) return;
@@ -1735,7 +2437,6 @@ namespace EconomyOverhaul
         private static void Price(ref int __result)
         {
             if (sale != null && sale.Item) __result = Rules.CrewSalePrice(__result, CargoCondition.Factor(sale.Item));
-            // Its own sale doesn't ask the market's IsGoodValid: a barrel out of the trade (opened ruined) fetches a shopkeeper's 25.
             if (sale != null && sale.Item && CargoCondition.OutOfTrade(sale.Item)) __result = Rules.OpenedBarrelPrice;
         }
         private static void Sold(bool __result)
@@ -1747,9 +2448,6 @@ namespace EconomyOverhaul
         private static Exception End(Exception __exception) { sale = null; Loans.HoldForCrewSale(null); return __exception; }
         private static void Water(ShipItemBottle bottle, ref bool __result) { if (__result && World.Ready && Loans.Find(bottle) != null) __result = false; }
     }
-    // Scrambled Seas (optional): with a scramble on, its StartNewGame prefix moves the world and runs its own copy of the
-    // game's start routine (MovePlayerToStartPos), skipping the game's. That copy runs on time and only its step that begins
-    // play waits for the economy preparation (Startup.StartOnTime); otherwise the player could start mid-preparation.
     internal static class ScrambledSeasCompatibility
     {
         internal const string Guid = "com.nandbrew.scrambledseas";
@@ -1758,7 +2456,9 @@ namespace EconomyOverhaul
             var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("ScrambledSeas.Patches+StartNewGamePatch", false)).FirstOrDefault(t => t != null);
             if (type == null)
             {
+#pragma warning disable SW016
                 if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(Guid)) Plugin.Log?.LogWarning("Scrambled Seas start compatibility unavailable: its start routine changed.");
+#pragma warning restore SW016
                 return;
             }
             var start = AccessTools.Method(type, "MovePlayerToStartPos");
@@ -1797,8 +2497,274 @@ namespace EconomyOverhaul
                 if (EconomyUI.instance && EconomyUI.instance.uiActive) EconomyUI.instance.RefreshPage();
                 message = "Set Chronos to level " + level + " (" + World.State.chronosReputation + " reputation).";
             }
-            Plugin.Log?.LogInfo(message); Loans.Notify(message);
+            Plugin.Log?.LogInfo(message); Notice.Show(message);
             return false;
+        }
+    }
+    internal static class Lifecycle
+    {
+        internal static readonly Action[] Reset =
+        {
+            Startup.Cancel, TradeBook.Reset, World.Clear, Fleet.BeginRegistrationGrace, Missions.Reset, () => Missions.DeliveredItems.Clear(),
+            TarpRecords.Clear, global::EconomyOverhaul.Uninstall.Reset, VisibleTraders.Reset, Bottomry.ForgetYards
+        };
+        internal static readonly Action[] Loaded =
+        {
+            () => Fx.Ensure(), Fx.Sync, Fleet.BeginRegistrationGrace, Economy.Configure, TradeBook.Loaded, Bottomry.Loaded, Rentals.Loaded, TarpRecords.Loaded,
+            Missions.Loaded, OfficeFleet.Loaded, World.RefreshMarkets, () => { foreach (var c in new List<CargoCondition>(CargoCondition.Active)) c.Restore(); },
+            Loans.PurgeRemoved
+        };
+        internal static readonly Action[] Saving =
+        {
+            () => { foreach (var c in CargoCondition.Active) c.PrepareSave(); }, CargoRecords.Prune, TradeBook.Collect,
+            () => { var tarps = TarpRecords.Records(); World.State.tarps = tarps.Where(TarpRecords.FourSpots).ToList(); World.State.otherTarps = tarps.Where(t => !TarpRecords.FourSpots(t)).ToList(); }
+        };
+        internal static readonly Action<int>[] Day = { Fx.AdvanceDay, TradeBook.AdvanceDay, Rentals.AdvanceDay, Bottomry.AdvanceDay };
+        internal static readonly Action<int>[] ReportDay = { Demand.Midnight, Office.Midnight };
+        internal static readonly Action[] Frame =
+        {
+            WoodPlanks.Tick, RentalSign.Poll, OfficeSites.Poll, () => { if (!Startup.Running) Packs.Poll(); },
+            () => { if (Startup.IsPreparing) Startup.Pump(); else { World.Tick(); TradeBook.Watch(); } }, Startup.SaveWhenReady, World.SaveRetryTick, VisibleTraders.Update
+        };
+        internal static readonly Action[] Uninstall =
+        {
+            Rentals.EndForUninstall, () => { foreach (var c in World.State.cargo.Where(c => c.loan).ToList()) Loans.Collect(c); },
+            () => { foreach (var l in World.State.bottomry.ToList()) { World.State.bottomry.Remove(l); Bottomry.Charge(l, Bottomry.Owed(l)); } },
+            TarpRecords.Clear, () => { int treasury = Office.Uninstall(); if (treasury > 0) Plugin.Log.LogInfo("Prepared to uninstall: " + treasury + " coins of the trade offices' treasuries paid into the wallet."); },
+            global::EconomyOverhaul.Uninstall.RemoveAll, Missions.Reset
+        };
+    }
+    internal static class Hooks
+    {
+        internal static void Failed(Exception e, string handler) => Plugin.Log?.LogError("Error while running patch " + handler + ": " + e);
+        [HarmonyPatch(typeof(CrateSealUI), "ShowUI")] internal static class CrateSealUIShowUI
+        {
+            static void Prefix() => UnbundleCratePatch.Prefix();
+            static void Postfix(CrateSealUI __instance, ShipItemCrate crate) => SealPromptPatch.Postfix(__instance, crate);
+        }
+        [HarmonyPatch(typeof(CurrencyExchangeUI), "OpenUI")] internal static class CurrencyExchangeUIOpenUI
+        {
+            static void Postfix(CurrencyExchangeUI __instance)
+            {
+                FxBoothOpenPatch.Postfix(__instance); FxQuantityOpenPatch.Postfix(__instance);
+                BottomryPageOpenPatch.Postfix(__instance); OfficeTreasuryOpenPatch.Postfix(__instance);
+            }
+        }
+        [HarmonyPatch(typeof(CurrencyExchangeUI), "UpdateTexts")] internal static class CurrencyExchangeUIUpdateTexts
+        {
+            static void Postfix(CurrencyExchangeUI __instance) => FxBoothTextPatch.Postfix(__instance);
+            [HarmonyPostfix, HarmonyPriority(Priority.Last)] static void PostfixLast(CurrencyExchangeUI __instance) => BottomryPageTextPatch.Postfix(__instance);
+        }
+        [HarmonyPatch(typeof(CurrencyExchangeUIButton), "OnActivate")] internal static class CurrencyExchangeUIButtonOnActivate
+        {
+            [HarmonyPrefix, HarmonyPriority(Priority.First)]
+            static bool PrefixFirst(CurrencyExchangeUIButton __instance)
+            {
+                bool run = BottomryPageClickPatch.Prefix(__instance);
+                OfficeTreasuryClickPatch.Prefix(__instance);
+                return run;
+            }
+            static bool Prefix(CurrencyExchangeUIButton __instance, out int? __state)
+            {
+                FxBoothLocationPatch.Prefix(__instance, out __state);
+                return FxQuantityClickPatch.Prefix(__instance);
+            }
+            static Exception Finalizer(Exception __exception, int? __state)
+            {
+                if (__exception == null) return OfficeTreasuryClickPatch.Finalizer(FxBoothLocationPatch.Finalizer(null, __state));
+                var e = __exception;
+                try { e = FxBoothLocationPatch.Finalizer(e, __state); } catch (Exception x) { Failed(x, nameof(FxBoothLocationPatch)); }
+                try { e = OfficeTreasuryClickPatch.Finalizer(e); } catch (Exception x) { Failed(x, nameof(OfficeTreasuryClickPatch)); }
+                return e;
+            }
+        }
+        [HarmonyPatch(typeof(EconomyUI), "CloseUI")] internal static class EconomyUICloseUI
+        {
+            static void Prefix() => TradeBookClosePatch.Prefix();
+            static void Postfix(EconomyUI __instance) { TradeBookClosePatch.Postfix(); TradeQuoteClosePatch.Postfix(__instance); OfficeBookClosePatch.Postfix(); }
+        }
+        [HarmonyPatch(typeof(EconomyUI), "OpenUI")] internal static class EconomyUIOpenUI
+        {
+            static bool Prefix(EconomyUI __instance)
+            {
+                CartSessionPatch.Prefix(__instance);
+                bool run = PrepareTradePatch.Prefix();
+                OfficeBookOpenPatch.Prefix();
+                return run;
+            }
+            [HarmonyPostfix, HarmonyPriority(Priority.First)] static void PostfixFirst(EconomyUI __instance) => TradeBookOpenPatch.Postfix(__instance);
+            static void Postfix(EconomyUI __instance) { FxChronosBookPatch.Postfix(__instance); TradeBookHealthPatch.Postfix(__instance); TradeQuoteOpenPatch.Postfix(__instance); }
+        }
+        [HarmonyPatch(typeof(GoPointerButton), "OnAltActivate", new[] { typeof(GoPointer) })] internal static class GoPointerButtonOnAltActivate
+        {
+            static bool Prefix(GoPointerButton __instance, GoPointer activatingPointer) => TarpTiePatch.Prefix(__instance, activatingPointer);
+            static void Postfix(GoPointerButton __instance, GoPointer activatingPointer) { UnbundlePatch.Postfix(__instance, activatingPointer); PalletItemSnapPatch.Postfix(__instance, activatingPointer); }
+        }
+        [HarmonyPatch(typeof(GoPointer), "DropItem")] internal static class GoPointerDropItem
+        {
+            internal struct State { internal bool brace; internal ShipItem cargo; }
+            static bool Prefix(GoPointer __instance, out State __state)
+            {
+                __state = default;
+                bool run = PoleBraceDropPatch.Prefix(__instance, out __state.brace);
+                CargoPlacementPatch.Prefix(__instance, out __state.cargo);
+                return run;
+            }
+            static void Postfix(State __state) { PoleBraceDropPatch.Postfix(__state.brace); CargoPlacementPatch.Postfix(__state.cargo); }
+        }
+        [HarmonyPatch(typeof(GoPointer), "LateUpdate")] internal static class GoPointerLateUpdate
+        {
+            static void Prefix(GoPointer __instance) { PoleBracePointerPatch.Prefix(__instance); PoleLeanPointerPatch.Prefix(__instance); RodUnblockedDropPatch.Prefix(__instance); }
+            [HarmonyAfter(DeftHands.Guid)]
+            static void Postfix(GoPointer __instance)
+            {
+                PoleBracePointerPatch.Postfix(); PoleKeysPatch.Postfix(__instance); PoleLeanPointerPatch.Postfix();
+                PalletPointerPatch.Postfix(__instance); TarpAimPatch.Postfix(__instance);
+            }
+            static Exception Finalizer(Exception __exception) => PoleBracePointerPatch.Finalizer(__exception);
+        }
+        [HarmonyPatch(typeof(GoPointer), "PickUpItem")] internal static class GoPointerPickUpItem
+        {
+            static void Prefix(PickupableItem item) => CoverPickupPatch.Prefix(item);
+            [HarmonyAfter(DeftHands.Guid)] static void Postfix(GoPointer __instance, PickupableItem item) { PoleDeftPickupPatch.Postfix(item); PackHoldPatch.Postfix(__instance, item); }
+        }
+        [HarmonyPatch(typeof(ItemRigidbody), "FixedUpdate")] internal static class ItemRigidbodyFixedUpdate
+        {
+            static bool Prefix(ItemRigidbody __instance) => PoleBraceStepPatch.Prefix(__instance);
+            static void Postfix(ItemRigidbody __instance) { PoleCarryStepPatch.Postfix(__instance); PalletCarryStepPatch.Postfix(__instance); }
+            static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) => CleanupDebtPatch.Transpiler(instructions);
+        }
+        [HarmonyPatch(typeof(LookUI), "ShowLookText")] internal static class LookUIShowLookText
+        {
+            static void Postfix(LookUI __instance, GoPointerButton button, TextMesh ___controlsText, TextMesh ___hintText)
+            {
+                PlankLookUIPatch.Postfix(__instance, button, ___controlsText, ___hintText);
+                RodPointedHintPatch.Postfix(__instance, button);
+                NailedCargoControlsPatch.Postfix(__instance, button, ___controlsText);
+                TarpKnotHint.Postfix(__instance, button, ___controlsText);
+            }
+            [HarmonyPostfix, HarmonyPriority(Priority.Last)] static void PostfixLast(LookUI __instance, GoPointerButton button) => ClerkLookTextPatch.Postfix(__instance, button);
+        }
+        [HarmonyPatch(typeof(MissionListUI), "EnablePortMissionUI")] internal static class MissionListUIEnablePortMissionUI
+        {
+            static bool Prefix() => PrepareMissionsPatch.Prefix();
+            static void Postfix(MissionListUI __instance, PortDude dude) { PortCapacityOpenPatch.Postfix(__instance, dude); BoardOpenPatch.Postfix(__instance); LedgerOfficePatch.Postfix(__instance); }
+        }
+        [HarmonyPatch(typeof(PortDude), "ActivateMissionListUI")] internal static class PortDudeActivateMissionListUI
+        {
+            [HarmonyBefore("com.nandbrew.missionrework")] static void Prefix(PortDude __instance, bool openEconomyUI) => OfficeOpenPatch.Prefix(__instance, openEconomyUI);
+            static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod) => PortReputationQueriesPatch.Transpiler(instructions, __originalMethod);
+        }
+        [HarmonyPatch(typeof(PrefabsDirectory), "Start")] internal static class PrefabsDirectoryStart
+        {
+            static void Prefix(PrefabsDirectory __instance) { PlankRegistrationPatch.Prefix(__instance); CargoManualRegistrationPatch.Prefix(__instance); }
+        }
+        [HarmonyPatch] internal static class SaveLoadManagerDoSaveGame
+        {
+            internal struct State { internal bool book; internal List<SaveableObject> seized; }
+            static MethodBase TargetMethod() => AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(SaveLoadManager), "DoSaveGame"));
+            static void Prefix(out State __state)
+            {
+                __state = default;
+                TradeBookSavePatch.Prefix(out __state.book);
+                SeizedSavePatch.Prefix(out __state.seized);
+            }
+            static Exception Finalizer(Exception __exception, State __state)
+            {
+                if (__exception == null) return SeizedSavePatch.Finalizer(TradeBookSavePatch.Finalizer(null, __state.book), __state.seized);
+                var e = __exception;
+                try { e = TradeBookSavePatch.Finalizer(e, __state.book); } catch (Exception x) { Failed(x, nameof(TradeBookSavePatch)); }
+                try { e = SeizedSavePatch.Finalizer(e, __state.seized); } catch (Exception x) { Failed(x, nameof(SeizedSavePatch)); }
+                return e;
+            }
+            static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) => UninstallSavePatch.Transpiler(instructions);
+        }
+        [HarmonyPatch(typeof(SaveLoadManager), "LoadGame")] internal static class SaveLoadManagerLoadGame
+        {
+            [HarmonyPrefix, HarmonyPriority(Priority.First)] static void PrefixFirst() => TraderTemplatesLoadPatch.Prefix();
+            static void Prefix() => BeginLoadPatch.Prefix();
+            static void Postfix() => BeginLoadPatch.Postfix();
+        }
+        [HarmonyPatch(typeof(SaveablePrefab), "Load")] internal static class SaveablePrefabLoad
+        {
+            static void Prefix(SavePrefabData data) => OfficeCartLoadPatch.Prefix(data);
+            static void Postfix(SaveablePrefab __instance) { PlankLoadPatch.Postfix(__instance); CargoLoadPatch.Postfix(__instance); }
+        }
+        [HarmonyPatch(typeof(ShipItem), "DestroyItem")] internal static class ShipItemDestroyItem
+        {
+            internal struct State { internal int record, fallback; }
+            static void Prefix(ShipItem __instance, out State __state)
+            {
+                __state = default;
+                RetireCargoRecordPatch.Prefix(__instance, out __state.record);
+                RemovalFallbackPatch.Prefix(__instance, out __state.fallback);
+                CoverRemovePatch.Prefix(__instance);
+            }
+            [HarmonyPrefix, HarmonyPriority(Priority.Last)]
+            static void PrefixLast(ShipItem __instance, bool __runOriginal) { PoleRemovePatch.Prefix(__instance, __runOriginal); PalletRemovePatch.Prefix(__instance, __runOriginal); }
+            [HarmonyPostfix, HarmonyPriority(Priority.First)]
+            static void PostfixFirst(ShipItem __instance, State __state, bool __runOriginal) => RemovalFallbackPatch.Postfix(__instance, __state.fallback, __runOriginal);
+            static void Postfix(State __state, bool __runOriginal) => RetireCargoRecordPatch.Postfix(__state.record, __runOriginal);
+        }
+        [HarmonyPatch(typeof(ShipItemHammer), "OnAltActivate", new Type[0])] internal static class ShipItemHammerOnAltActivate
+        {
+            [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyBefore("com.dizzy.sailwind.nudge")]
+            static void PrefixFirst(ShipItemHammer __instance, out ShipItem __state) => TarpUnnailPatch.Prefix(__instance, out __state);
+            static bool Prefix(ShipItemHammer __instance, bool __runOriginal) => PlankHammerPatch.Prefix(__instance, __runOriginal);
+            static void Postfix(ShipItem __state) => TarpUnnailPatch.Postfix(__state);
+        }
+        [HarmonyPatch(typeof(ShipItem), "OnPickup")] internal static class ShipItemOnPickup
+        {
+            static void Prefix(ShipItem __instance) { PolePickupPatch.Prefix(__instance); PalletPickupPatch.Prefix(__instance); }
+            static void Postfix(ShipItem __instance) { PlankPickupPatch.Postfix(__instance); PolePickupPatch.Postfix(__instance); CargoPickupPatch.Postfix(__instance); }
+        }
+        [HarmonyPatch(typeof(Shipyard), "DischargeShip")] internal static class ShipyardDischargeShip
+        {
+            static void Prefix(Shipyard __instance, out GameObject __state) => WharfYardReleasePatch.Prefix(__instance, out __state);
+            static void Postfix(Shipyard __instance, GameObject __state, bool __runOriginal)
+            {
+                RentalYardDischargePatch.Postfix(__instance);
+                WharfYardReleasePatch.Postfix(__instance, __state, __runOriginal);
+            }
+        }
+        [HarmonyPatch(typeof(Shopkeeper), "GetPrice")] internal static class ShopkeeperGetPrice
+        {
+            static bool Prefix(Shopkeeper __instance, ShipItem item, ref int __result) => BulkDiscountPatch.Prefix(__instance, item, ref __result);
+            static void Postfix(ShipItem item, ref int __result) => OpenedCargoShopPatch.Postfix(item, ref __result);
+            static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod) => LocalRetailReputationPatch.Transpiler(instructions, __originalMethod);
+        }
+        [HarmonyPatch(typeof(StartMenu), "LateUpdate")] internal static class StartMenuLateUpdate
+        {
+            static bool Prefix(bool __runOriginal)
+            {
+                bool run = __runOriginal;
+                run &= RentalPanelEscapePatch.Prefix(run);
+                run &= OfficePanelEscapePatch.Prefix(run);
+                return run;
+            }
+        }
+        [HarmonyPatch(typeof(StartMenu), "StartNewGame")] internal static class StartMenuStartNewGame
+        {
+            [HarmonyPriority(Priority.First)] static void Prefix() { NewGamePatch.Prefix(); TraderTemplatesNewGamePatch.Prefix(); }
+        }
+        [HarmonyPatch(typeof(TavernRumorsDude), "Awake")] internal static class TavernRumorsDudeAwake
+        {
+            static void Postfix(TavernRumorsDude __instance) { LoanTutorialTemplatePatch.Postfix(__instance); TraderBubbleLookPatch.Postfix(__instance); }
+        }
+        [HarmonyPatch(typeof(TavernRumorsDude), "ClickDrinkButton")] internal static class TavernRumorsDudeClickDrinkButton
+        {
+            static void Prefix(ShipItemBottle ___currentDrink, out bool __state) { DemandAskPatch.Prefix(___currentDrink, out __state); RumorDrinkPatch.Prefix(___currentDrink); }
+            static void Postfix(TavernRumorsDude __instance, ShipItemBottle ___currentDrink, bool __state, bool __runOriginal) => DemandAskPatch.Postfix(__instance, ___currentDrink, __state, __runOriginal);
+            static Exception Finalizer(Exception __exception) => RumorDrinkPatch.Finalizer(__exception);
+        }
+        [HarmonyPatch(typeof(TavernRumorsDude), "OnTriggerEnter")] internal static class TavernRumorsDudeOnTriggerEnter
+        {
+            static void Prefix(ShipItemBottle ___currentDrink, out ShipItemBottle __state) => RumorRefusedDrinkPatch.Prefix(___currentDrink, out __state);
+            static void Postfix(TavernRumorsDude __instance, Collider other, ref ShipItemBottle ___currentDrink, ShipItemBottle __state)
+            {
+                DemandFoodPatch.Postfix(__instance, other);
+                RumorRefusedDrinkPatch.Postfix(__instance, ref ___currentDrink, __state);
+            }
         }
     }
 }

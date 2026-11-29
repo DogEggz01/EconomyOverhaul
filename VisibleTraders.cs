@@ -10,17 +10,9 @@ using Object = UnityEngine.Object;
 
 namespace EconomyOverhaul
 {
-    // ======== Visible traders ========
-
-    // ---- Rules ----
     public static partial class Rules
     {
-        // A trader is drawn within 3 km of the player, dropped beyond 3.2 km (a margin against blinking at the edge); within 1 km it also turns
-        // aside for ships ahead.
         public const double TraderShow = 3000, TraderHide = 3200, TraderNear = 1000;
-        // Which traders of one hull are drawn, from those within range: a drawn one keeps its copy while it is in the player's sight; free copies
-        // go to the nearest, wherever they are; once a drawn one is out of sight a nearer one may take its copy, but only if that one's own place
-        // is out of sight too (nothing pops in where the player looks).
         public static bool[] PickDrawn(IList<double> distance, IList<bool> drawn, IList<bool> inSight, int pool)
         {
             int n = distance.Count, drawnIn = 0, drawnAll = 0; var keep = new bool[n];
@@ -31,30 +23,22 @@ namespace EconomyOverhaul
                 if (slots == 0) break;
                 if (drawn[i]) { keep[i] = true; slots--; }
                 else if (free > 0) { keep[i] = true; slots--; free--; }
-                else if (!inSight[i]) { keep[i] = true; slots--; }   // takes the copy of a farther drawn one out of sight
+                else if (!inSight[i]) { keep[i] = true; slots--; }
             }
             return keep;
         }
-        // Copies made at the start, per sail plan: the stock Dhow 5 (Al'Ankh's eighth small local sails it too), the stock Cog and Kakam 4 each,
-        // the stock Sanbuq, Brig and Junk 2 each, the Baghlah and Jong 1; the four small plans 2 each, Al'Ankh's medium plan 2 (its two medium
-        // locals), every other plan 1 (the two heavies share theirs); 46 in all.
         public static int TraderPool(string key)
         {
             if (key == null) return 0;
-            if (key.StartsWith(StockKey)) { int.TryParse(key.Substring(StockKey.Length), out int hull); return hull == 10 ? 5 : HullClass(hull) == 0 ? 4 : HullClass(hull) == 2 ? 1 : 2; }
-            return key.StartsWith("small-") || key == "ffl-small" || key == "medium-alankh" ? 2 : 1;
+            if (key.StartsWith(StockKey)) { int.TryParse(key.Substring(StockKey.Length), out int hull); return HullData.Pool(hull); }
+            return Content.PlanPool(key);
         }
-        // A copy's key: its plan, else its hull's stock rig.
         public const string StockKey = "stock-";
+        public const int LaneLimit = 16;
         public static string TraderKey(string plan, int hull) => plan ?? StockKey + hull;
-        // Each hull's lantern, its region's own (as BetterNPCBoats has them): the Al'Ankh hulls (Dhow, Sanbuq, Baghlah) 110 lantern A, the
-        // Aestrin ones (Cog, Brig) 114 lantern M, the Emerald ones (Kakam, Junk, Jong) 111 lantern E yellow.
-        public static int TraderLantern(int hull) => hull == 40 || hull == 50 ? 114 : hull == 70 || hull == 80 || hull == 90 ? 111 : 110;
-        // By trader: the Happy Bay trader keeps 111 lantern E yellow on its Brig; the FFL-Emerald shuttle, the FFL small pair and the third
-        // independent Junk 134 lantern E blu; the rest their hull's.
-        public static int TraderLantern(string plan, int hull) => plan == "happy" ? 111 : plan == "shuttle" || plan == "ffl-small" || plan == "indep-junk-3" ? 134 : TraderLantern(hull);
-        // The helmsmen's outfits: each outfit's style is its material, the game's NPC AlAnkh, NPC East (Emerald), NPC Medi (Aestrin), NPC East
-        // Swamp (Fire Fish Lagoon), NPC Senna, NPC Generic.
+        public static int TraderLantern(int hull) => HullData.LanternItem(hull);
+        public static int TraderLantern(string plan, int hull) { int own = TraderRigs.Lantern(plan); return own >= 0 ? own : TraderLantern(hull); }
+        public static IEnumerable<int> TraderLanterns() => HullData.Hulls.Select(TraderLantern).Concat(TraderRigs.Lanterns()).Distinct();
         public const int OutfitAlAnkh = 0, OutfitEmerald = 1, OutfitAestrin = 2, OutfitLagoon = 3, OutfitSenna = 4, OutfitGeneric = 5;
         public static readonly string[] OutfitNames = { "Al'Ankh", "Emerald", "Aestrin", "Lagoon", "Senna", "generic" };
         public static int OutfitKind(string material)
@@ -63,7 +47,6 @@ namespace EconomyOverhaul
             bool Has(string s) => material.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0;
             return Has("AlAnkh") ? OutfitAlAnkh : Has("East Swamp") ? OutfitLagoon : Has("East") ? OutfitEmerald : Has("Medi") ? OutfitAestrin : Has("Senna") ? OutfitSenna : Has("Generic") ? OutfitGeneric : -1;
         }
-        // An outfit's style: the one most of its worn parts' materials have (-1 when none is known).
         public static int OutfitKind(IEnumerable<string> partMaterials)
         {
             var counts = new int[6];
@@ -71,17 +54,11 @@ namespace EconomyOverhaul
             int best = -1; for (int k = 0; k < counts.Length; k++) if (counts[k] > 0 && (best < 0 || counts[k] > counts[best])) best = k;
             return best;
         }
-        // The style a trader's helmsman wears: its home region's (0 Al'Ankh, 1 Emerald, 2 Aestrin); the Fire Fish Lagoon small pair
-        // the Lagoon's; the Chronos traders Aestrin's; the Happy Bay trader Emerald's; an independent any (-1: picked at random).
         public static int HelmsmanStyle(string group, int home, bool ffl)
         {
-            if (group == "independent") return -1;
-            if (group == "chronos") return OutfitAestrin;
-            if (group == "happy") return OutfitEmerald;
-            if (group == "small" && ffl) return OutfitLagoon;
-            return home >= 0 && home < 3 ? home : -1;
+            var d = TraderEntry.FleetDefinitions.Look(group, home, ffl);
+            return d == null ? -1 : Array.IndexOf(OutfitNames, d.OutfitName);
         }
-        // A line in two rows of even width (TraderBubble.Layout): the break between words that makes the wider row narrowest.
         public static string EvenRows(string line, Func<string, float> width)
         {
             var words = line.Split(' ');
@@ -95,7 +72,6 @@ namespace EconomyOverhaul
             }
             return best;
         }
-        // A trader's bubble line: any but its last, roll in [0, 1).
         public static int PickLine(int count, int last, double roll)
         {
             if (count <= 0) return -1;
@@ -103,10 +79,6 @@ namespace EconomyOverhaul
             int k = Math.Max(0, Math.Min(count - 2, (int)(roll * (count - 1))));
             return k >= last ? k + 1 : k;
         }
-        // The outfit a trader drawn now wears, by its index in `kinds` (each outfit's style); `worn`: the outfits the other drawn traders wear
-        // (no two drawn at once wear the same). Its style's not worn; else a generic one not worn, so it still looks different from the others;
-        // else any not worn; only with every outfit worn, any. An independent: any not worn, else any. roll in [0, 1) picks among them; -1 when
-        // there is no outfit.
         public static int PickOutfit(int style, IList<int> kinds, ICollection<int> worn, double roll)
         {
             var all = Enumerable.Range(0, kinds.Count).ToList();
@@ -118,110 +90,51 @@ namespace EconomyOverhaul
             if (pool.Count == 0) return -1;
             return pool[Math.Max(0, Math.Min(pool.Count - 1, (int)(roll * pool.Count)))];
         }
-        // Which traders carry the captured sail plans: the Happy Bay trader, the shuttle, each region's medium locals (Al'Ankh's two share
-        // theirs), the two heavies (one plan), the FFL small pair (one plan), the 6th and 7th by id of each region's small locals (smallPlace 5
-        // and 6 from the first: Al'Ankh's eighth, the highest id in a new game and on a save it was added to, sails the stock rig), the Chronos
-        // trader of Fort Aestrin and the nine independents, three plans a hull by their rank. null: the hull's stock rig.
-        public static readonly string[] RegionNames = { "alankh", "emerald", "aestrin" };
-        public static string TraderPlan(string group, int home, bool ffl, int independentRank, int smallPlace)
+        public static readonly string[] RegionNames = Content.Lanes();
+        public static string TraderPlan(string group, int home, bool ffl, int place)
         {
-            string region = home >= 0 && home < 3 ? RegionNames[home] : null;
-            switch (group)
-            {
-                case "small": return ffl ? "ffl-small" : region != null && (smallPlace == 5 || smallPlace == 6) ? "small-" + region : null;
-                case "medium": return region != null ? "medium-" + region : null;
-                case "heavy": case "happy": case "shuttle": return group;
-                case "chronos": return home == 15 ? "chronos-brig" : null;
-                case "independent": return independentRank >= 0 && independentRank < 9 ? "indep-" + (independentRank / 3 == 0 ? "sanbuq" : independentRank / 3 == 1 ? "junk" : "brig") + "-" + (independentRank % 3 + 1) : null;
-                default: return null;
-            }
+            var d = TraderEntry.FleetDefinitions.Look(group, home, ffl);
+            if (d == null || d.Plans.Length == 0) return null;
+            if (d.Plans.Length == 1) return d.Plans[0];
+            return place >= 0 && place < d.Plans.Length ? d.Plans[place] : null;
         }
-        // In a storm's rain: within the storm's radius plus the share of the region's storm range where the game turns the weather to rain
-        // (WeatherStorms.ApplyStorm, rainBorder 0.33 in the scene).
         public const double StormRainBorder = .33;
         public static bool InStormRain(double distance, double radius, double range, double border = StormRainBorder) => distance <= radius + border * Math.Max(0, range);
-        // How fast a drawn trader's tilt and height follow the water (seconds to ease): under way 0.25 s and the height at once; at a berth or
-        // anchored damped by hull size: the tilt over 1, 1.5 or 2 s (small, medium, large), the height over 1 s.
         public static double TiltEase(int hullClass, bool held) => !held ? .25 : hullClass == 0 ? 1 : hullClass == 1 ? 1.5 : 2;
         public static double HeightEase(bool held) => held ? 1 : 0;
-        // How much lower a drawn trader rides with its cargo, by the game's own rule for a loaded ship: Crest's BoatProbes push up
-        // 1000 x g x depth x the hull's force multiplier, and BoatMass adds each item's ShipItem.mass to the ship, so a load sinks it
-        // mass / (1000 x force multiplier). HullData.Draft is the empty ship's waterline, so this comes off it. No cap (a full regional
-        // Sanbuq sits 0.91 m and a Junk 1.11 m lower). Eased over CargoSinkEase real seconds, so a trader loading or selling at a berth
-        // settles or rises slowly.
         public const double CargoSinkEase = 10;
         public static double CargoSink(double mass, double forceMultiplier) =>
             mass > 0 && forceMultiplier > 0 ? mass / (1000 * forceMultiplier) : 0;
-        // A drawn trader's wait in port counts from when it is moored or anchored: until then its wait timer is held. Out of sight the wait runs
-        // from the approach point.
         public static bool WaitHeld(bool waitingInPort, bool atItsPlace) => waitingInPort && !atItsPlace;
-        // A drawn trader's sails trimmed by the wind it feels. Angles in degrees; awa the apparent wind's angle off the bow, 0 dead ahead to 180
-        // dead astern. Fore-and-aft sails (lateens, gaffs, junk sails) and jibs out to leeward by half the awa, at least the angle the game lets
-        // the sail be sheeted in to (a fore-and-aft sail to the centreline, a jib 16), at most 80 (past the sail's own range where that is smaller).
         public const double TrimMost = 80;
         public static double TrimOut(double awa, double sheetedIn) => Clamp(Math.Abs(awa) / 2, sheetedIn, TrimMost);
-        // The game's square junk sails (prefabs 27-29, 100-103: square sails to the game, a SquareAngleMaster's yard) trimmed as fore-and-aft
-        // sails on the traders: the yard turned 90 degrees from squared to lie along the centreline, eased out by TrimOut, sheeted in to 0 like
-        // the other fore-and-aft sails, posed past its range like the others, never furled at sea.
         public static bool JunkSquare(int prefab) => prefab >= 27 && prefab <= 29 || prefab >= 100 && prefab <= 103;
-        // The push onto a sail's own face, as a share of the game's push (WindCloth: the wind x 0.25 x unroll x shadow): the part that fills a
-        // sail the wind meets at `attack` degrees (its sine), at least 0.3.
         public const double PushLeast = .3;
         public static double PushShare(double attack) => Math.Max(PushLeast, Math.Sin(Clamp(attack, -90, 90) * Math.PI / 180));
-        // Goosewing with the awa at 170-190 degrees, at sea only, with a buffer so that small wind changes don't keep flipping the sails over: on
-        // once the awa has stayed 170 or more for 7 s, off once it has stayed under 165 for 7 s; heldFor: how long GooseTurns has held.
         public const double TrimHold = 7, GooseOn = 170, GooseOff = 165;
         public static bool GooseTurns(bool on, double awa) => on ? Math.Abs(awa) < GooseOff : Math.Abs(awa) >= GooseOn;
         public static bool GooseHeld(bool on, double awa, double heldFor, bool atSea) => atSea && (GooseTurns(on, awa) && heldFor >= TrimHold ? !on : on);
-        // In the split: the fore-and-aft sails and jibs alternate by their order from aft (0 the aftmost, the jibs the foremost), the
-        // aftmost on the side the sails were on, the next on the other, and so on.
         public static int GooseSide(int order, int side) => order % 2 == 0 ? side : -side;
-        // Square sails: the yard braced to leeward until the wind meets it at 16 degrees (full force by the game's rule,
-        // Sail.UpdateWindForceOnSail), 0 (squared) to 70; the wind meets it at the awa + the brace - 90; set from an awa of 36.
         public const double BraceMost = 70, SquareSetAt = 36, SquareFurlUnder = 33;
-        // A trader whose every sail is a square sail (the plan small-emerald, a Kakam with one square sail): braced to 80 at most, set at sea and
-        // on the harbour legs whatever the awa, and waiting at the approach point, so it never sails upwind with bare masts; furled at a berth or
-        // the anchorage like every trader (SailsOut).
         public const double AllSquareBraceMost = 80;
         public static double SquareBraceMost(bool allSquare) => allSquare ? AllSquareBraceMost : BraceMost;
         public static double SquareBrace(double awa, bool allSquare = false) => Clamp(106 - Math.Abs(awa), 0, SquareBraceMost(allSquare));
         public static double SquareAttack(double awa, double brace) => Math.Abs(awa) + brace - 90;
-        // At sea a square sail sets once the awa has stayed 36 or more for 7 s and furls once it has stayed under 33 for 7 s; off the sea
-        // (the harbour legs) it lies furled; leaving, at the approach point it sets at once if the awa is 36 or more there.
         public static bool SquareTurns(bool set, double awa) => set ? Math.Abs(awa) < SquareFurlUnder : Math.Abs(awa) >= SquareSetAt;
         public static bool SquareSet(bool set, double awa, double heldFor, bool atSea) => atSea && (SquareTurns(set, awa) && heldFor >= TrimHold ? !set : set);
         public static bool SquareAtApproach(double awa) => Math.Abs(awa) >= SquareSetAt;
-        // allSquare: every sail of the trader a square sail (a junk square is a fore-and-aft sail here): its square sails never
-        // furled by the awa, at sea or on the harbour legs (AllSquareBraceMost); in port it furls them all with SailsOut
         public static bool SquareSet(bool set, double awa, double heldFor, bool atSea, bool allSquare) => allSquare || SquareSet(set, awa, heldFor, atSea);
         public static bool AllSquare(IEnumerable<int> kinds) => kinds.Any() && kinds.All(k => k == 3);
-        // A trader with a square sail and no jib-type sail (the game's staysail category: jibs, genoas, staysails) keeps its square sails set
-        // the whole harbour way whatever the awa, braced as at sea; at sea the awa rule; waiting, at a berth or the anchorage furled with the others.
         public static bool SquaresKept(IEnumerable<int> kinds) => kinds.Contains(3) && !kinds.Contains(2);
-        // Whether a trader's sails are out (VisibleTraders.Sails; the furl and set at FurlRate). underWay: sailing, or on a harbour leg not held;
-        // berthed: at a berth or the anchorage. Every trader sets them under way and furls them otherwise; one with square sails only keeps them
-        // set waiting too, and furls them at a berth or the anchorage.
         public static bool SailsOut(bool allSquare, bool underWay, bool berthed) => underWay || allSquare && !berthed;
-        // MoreSailwindSails' Fisherman sails (its Flying Sail, index 400, and Staysails Mk.A-C, 401-403; sailName "Fisherman's ..."): skinned
-        // cloths whose every bone its own scripts place each frame, which a trader copy doesn't keep, so drawn set they crumple. Refused for the
-        // trade fleet: OfficeFleetApi.SailRefusal, OfficeFleet.Add, and a fleet rig with one drawn on its hull's stock rig (TraderRigs.Check).
         public static bool FleetSailRefused(string sailName) => sailName != null && sailName.StartsWith("Fisherman's ", StringComparison.Ordinal);
-        // its refusal, as Shipwright and Transport shows it on its scroll (24 characters a line, 2 lines)
         public const string FleetSailRefusal = "Fisherman's sails can't\njoin the trade fleet.";
-        // The side a sail lies on, by the game's rule with a buffer. wind: the apparent wind's angle off the bow,
-        // + over the port side (the sails out to starboard: side +1), - over the starboard side; line: the angle the sail lies at
-        // sheeted in (0 a fore-and-aft sail, 16 a jib). It goes over once the wind has come 5 degrees or more onto its own side, past
-        // its line toward the bow and past dead astern toward the stern, and stayed so for 7 s (heldFor: how long SidePast has held).
         public const double SidePastBy = 5;
         public static bool SidePast(int side, double wind, double line) { double onItsSide = -side * wind; return side != 0 && onItsSide >= line + SidePastBy && onItsSide <= 180 - SidePastBy; }
         public static int SailSideHeld(int side, double wind, double line, double heldFor) => SidePast(side, wind, line) && heldFor >= TrimHold ? -side : side;
         public static int Leeward(double wind) => wind >= 0 ? 1 : -1;
-        // The speed rule while visible: its usual speed x its strength part x its course part. Strength: 0.75 at wind 7 to 1.25 at wind 21, in a
-        // straight line between, held at both ends (the game's own wind numbers, as Windicators' dial shows them: 1.0 at 14). Course, by the angle
-        // between its course and the way the wind blows (0 a dead run, 180 a head wind), in straight lines between: dead run 1.10, broad reach 1.20
-        // (the fastest), beam 1.00, close reach 0.86, head wind 0.80.
         public const double TraderWindLow = 7, TraderWindHigh = 21, TraderStrengthLow = .75, TraderStrengthHigh = 1.25;
-        private static readonly double[] TraderCourseFactor = { 1.10, 1.20, 1.00, .86, .80 };   // at 0, 45, 90, 135, 180 degrees
+        private static readonly double[] TraderCourseFactor = { 1.10, 1.20, 1.00, .86, .80 };
         public static double TraderStrength(double strength) =>
             TraderStrengthLow + (TraderStrengthHigh - TraderStrengthLow) * Clamp((strength - TraderWindLow) / (TraderWindHigh - TraderWindLow), 0, 1);
         public static double TraderCourse(double courseCos)
@@ -231,34 +144,26 @@ namespace EconomyOverhaul
             return TraderCourseFactor[i] + (TraderCourseFactor[i + 1] - TraderCourseFactor[i]) * (angle - 45 * i) / 45;
         }
         public static double TraderSpeed(double speed, double strength, double courseCos) => speed * TraderStrength(strength) * TraderCourse(courseCos);
-        // Out of sight a trader's place along its lanes is the share of its trip's time passed; in sight its place sets the timer, so the place
-        // carries over both ways.
         public static double TripPlace(double trip, double remaining, double length) => trip > 0 && length > 0 ? length * Clamp(1 - remaining / trip, 0, 1) : 0;
         public static double TripRemaining(double trip, double place, double length) => length > 0 ? trip * Clamp(1 - place / length, 0, 1) : 0;
-        // Each trader's hull. independentRank: the independent's place among the nine by id; each three a hull: Sanbuq, Junk, Brig (the regions'
-        // order, Al'Ankh, Emerald, Aestrin). The Happy Bay trader a Brig.
-        public static int TraderHull(string group, int home, int independentRank)
+        public static int TraderHull(string group, int home, int place)
         {
-            switch (group)
-            {
-                case "small": return home == 0 ? 10 : home == 2 ? 40 : 90;
-                case "medium": case "regional": return home == 0 ? 20 : home == 2 ? 50 : 80;
-                case "heavy": case "happy": return 50;
-                case "shuttle": return 80;
-                case "independent": return independentRank / 3 == 0 ? 20 : independentRank / 3 == 1 ? 80 : 50;
-                case "chronos": return home == 0 ? 30 : home == 9 ? 70 : 50;
-                default: return -1;
-            }
+            var d = TraderEntry.FleetDefinitions.Look(group, home, false) ?? TraderEntry.FleetDefinitions.Look(group, home, true);
+            if (d == null || d.Hulls.Length == 0) return -1;
+            return d.Hulls[Math.Max(0, Math.Min(d.Hulls.Length - 1, place))];
         }
-        // Berth sizes: 0 small (Dhow, Cog, Kakam), 1 medium (Sanbuq, Brig, Junk), 2 large (Baghlah, Jong).
-        public static int HullClass(int hull) => hull == 10 || hull == 40 || hull == 90 ? 0 : hull == 30 || hull == 70 ? 2 : 1;
+        public static int HullClass(int hull) => HullData.Class(hull);
+        public const double HullFar = 100, LanternHeight = 4.3;
+        public static double FloatHeight(double mass, double force, IList<double> y, IList<double> weight, double centreY, double scaleY)
+        {
+            double total = weight.Sum();
+            if (!(force > 0) || !(total > 0) || y.Count == 0 || y.Count != weight.Count) return double.NaN;
+            double Lift(double h) { double sum = 0; for (int i = 0; i < y.Count; i++) sum += weight[i] * Math.Max(0, -(h + scaleY * (y[i] + centreY))); return 1000 * force * sum / total; }
+            double lo = -60, hi = 60;
+            for (int i = 0; i < 80; i++) { double mid = (lo + hi) * .5; if (Lift(mid) > mass) lo = mid; else hi = mid; }
+            return (lo + hi) * .5;
+        }
         public static int BerthClass(string size) => size == "small" ? 0 : size == "large" ? 2 : 1;
-        // The Junk's deck cargo with its cabin, measured in the hull's frame: the cabin's hold floor 0.82-0.90 m from z -1.2 to 6.4, its front
-        // wall's inner face at z 6.62, the main mast at z 1.8, the roof running on to z 8.4 over the doorway's stairs (x +-0.6: 1.04 m at z 6.8,
-        // 1.28 at 7.2, 1.47 at 7.6, 1.69 at 8.0, 1.93 at 8.4, the front deck's height).
-        // A good that fits the front deck lies there (FrontDeckPlace); one that does not lies on the hold floor, its front out of the front wall
-        // into the doorway as far as half its height still shows over the stairs, so the player sees it, at most to the deck's edge (8.4), its
-        // back no nearer the stern than 2.1 m (clear of the mast).
         public const double CabinWall = 6.62, CabinBack = 2.1, CabinFloor = .87, CabinDoorEnd = 8.4;
         private static readonly double[] stairZ = { 6.62, 6.8, 7.2, 7.6, 8.0, 8.4 }, stairY = { .85, 1.04, 1.28, 1.47, 1.69, 1.93 };
         public static double StairsAt(double z)
@@ -268,7 +173,6 @@ namespace EconomyOverhaul
                 if (z <= stairZ[i]) return stairY[i - 1] + (stairY[i] - stairY[i - 1]) * (z - stairZ[i - 1]) / (stairZ[i] - stairZ[i - 1]);
             return stairY[stairY.Length - 1];
         }
-        // How far forward a good of that height standing on the hold floor may reach: where the stairs rise to half its height.
         public static double CabinFront(double height)
         {
             double limit = CabinFloor + height / 2;
@@ -278,11 +182,6 @@ namespace EconomyOverhaul
             return CabinDoorEnd;
         }
         public static double CabinCargoZ(double length, double height) => Math.Max(CabinFront(height) - length / 2, CabinBack + length / 2);
-        // The Junk's front deck, measured in the hull's frame (0.2 m deck cells, forward of the cabin roof's edge, where taking the cabin off
-        // changes nothing): flat at 1.93-2.04 m from the trapdoor grating's aft frame (cells at z 8.76 sloped) to the foremast (z 11.96,
-        // radius 0.24); each row's half-width of deck cells centred on the centreline (cell centres; the grating's one-cell slot at x 0.6
-        // counted as floor), rows from z 8.96. A good lies centred, its back at z 8.8, along the hull when it fits so, else across; every cell
-        // under it on the deck.
         public const double FrontDeckY = 1.93, FrontDeckBack = 8.8;
         private const double FrontDeckRow0 = 8.96, FrontDeckCell = .2;
         private static readonly double[] frontDeckHalf = { 1.8, 1.6, 1.8, 1.6, 1.6, 1.6, 1.4, 1.4, 1.4, 1.2, 1.2, 1.0, 1.0, .8 };
@@ -300,14 +199,8 @@ namespace EconomyOverhaul
             if (FrontDeckFits(along, across)) { turned = true; z = FrontDeckBack + across / 2; return true; }
             return false;
         }
-        // A hull fits a berth when its length and beam fit the berth's rectangle (5 cm to spare for rounding): every hull of a size fits the
-        // berths of that size (each size's rectangle holds its largest hull); a berth at a ship-for-sale spot where not every hull of its size
-        // fits has the rectangle of those that do (Gold Rock's and Dragon Cliffs' take no Brig, Crab Beach's no Cog). A small berth needs only
-        // its own region's small hull, as small hulls sail only in their region (FleetDefinition.Network): each small sale-spot berth holds it
-        // (Neverdin the Dhow, Siren Song the Cog, Crab Beach the Kakam), so no Cog ever comes to Crab Beach's.
         public static bool BerthFits(double berthLength, double berthBeam, double hullLength, double hullBeam) =>
             hullLength <= berthLength + .05 && hullBeam <= berthBeam + .05;
-        // A trader takes a free berth of the smallest size its hull fits, the lowest number among them; -1 when none is free (it anchors).
         public static int PickBerth(IList<int> classes, IList<bool> taken, int hullClass)
         {
             int best = -1;
@@ -318,57 +211,29 @@ namespace EconomyOverhaul
             }
             return best;
         }
-        // Each trader's own place across its lane, -0.9..0.9 of the lane's half-width, fixed by its id.
         public static double LaneShare(int id)
         {
             double f = (id * 0.6180339887498949 + .5) % 1.0;
             return (f * 2 - 1) * .9;
         }
-        // The game's ocean factor of the wind (Wind.SetNewWindTarget: 0 within 1.5 km of an island's centre, 1 at 4 km).
         public static double OceanLerp(double distance) => distance >= 999999 ? 0 : Clamp((distance - 1500) / 2500, 0, 1);
-        // How far the game lowers an island at a distance (IslandHorizon.ApplyNewHorizon): the trader beyond 1.5 km sinks the same.
         public static double HorizonDrop(double distance, double cameraHeight, double emerged = 1500)
         {
             double drop = distance * distance / (2 * 515662.0) - 2 * cameraHeight;
             drop *= Clamp((distance - emerged) / (emerged * 1.25), 0, 1);
             return Math.Max(drop, -20);
         }
-        // Lanterns lit from 16:30 to 7:30 local time, the game's street lights' hours (IslandStreetlightsManager), and in a storm's
-        // rain at any hour (InStormRain).
         public static bool LanternsLit(double localHour) => localHour > 16.5 || localHour < 7.5;
         public static bool LanternsLit(double localHour, bool inStorm) => inStorm || LanternsLit(localHour);
-        // A drawn trader is solid (its kinematic body pushes the player's ships with its own speed) only up to 15 m/s: its speed follows the
-        // game's clock (the speed rule times the traffic seconds of a frame), so a faster clock (sleeping, a test's 400 times) makes it a wall
-        // moving hundreds of metres a second, and one beside a player's ship stalls the game (thousands of the game's boat impacts, no frame
-        // finishing for minutes). The fastest real trader is 5.5 m/s (Chronos 4.37 x 1.25).
         public const double CopySolidSpeed = 15;
         public static bool CopySolid(double speed) => speed <= CopySolidSpeed;
-        // Under a fast clock (the game's sleep, x9; Sun.timescale, never Time.timeScale) a trader moves along its lanes by game time but the
-        // game's cloth, physics and animations run at real speed (left so, its sails would billow as in a gale and keep their own furling pace,
-        // and its hull fall behind its lane's turns). clock: the traders' seconds a real second (1 at the game's own speed, 9 asleep, 0 paused).
-        // - The sails' apparent wind from its speed through the water at the game's own pace: its velocity a real second over the
-        //   clock (none while paused).
         public static double SailingSpeed(double realSpeed, double clock) => clock > 0 ? realSpeed / clock : 0;
-        // - Unity's Cloth also pushes the cloth by its transform's own movement (worldVelocityScale, worldAccelerationScale): a copy
-        //   moving clock times as fast is scaled down by the clock, back to the cloth's own value at the game's speed.
         public static double ClothWorldScale(double original, double clock) => clock > 1 ? original / clock : original;
-        // - Its heading, its place across the lane, its furl and its sails' swing follow the traders' seconds (dt), so it turns as
-        //   much a metre and furls as much a traders' second at any clock: 8, 5 or 4 degrees a second plus a fifth (at the game's speed dt
-        //   equals the real frame), the furl 0.15 a second (the game's NPC boats).
         public static double TurnRate(int hullClass) => (hullClass == 0 ? 8 : hullClass == 1 ? 5 : 4) * 1.2;
         public const double FurlRate = .15;
-        // On a harbour leg a trader spreads across it by up to 20 m (none within 10 m of its berth, the full 20 from 50 m), but no further than
-        // the water there allows: its hull's side 3 m from the nearest rock or dock (the leg's room, measured on the lane map's 2 m charts,
-        // Data/lanes.txt's R records), so in a narrow channel it keeps near the middle.
         public const double LegSpread = 20, LegRoomSpare = 3;
         public static double LegHalfWidth(double fromBerth, double room, double beam) =>
             Math.Max(0, Math.Min(LegSpread * Clamp((fromBerth - 10) / 40, 0, 1), room - beam / 2 - LegRoomSpare));
-        // ---- The traders' harbour ways ----
-        // Room to turn a hull where it lies: the leg's room (its R record, to anything solid above -4 m) and the water each side (its W record
-        // at the hull's depth) both at least half the hull's diagonal (the circle it sweeps turning about its middle) + 3 m. Starting a harbour
-        // way where there is none, with its bow over 10 degrees off the way, it keeps the heading it lay at until it is that far along its way
-        // (or has room sooner: KeepHeading), then, with its bow over 90 degrees off the way, goes on stern first, at half its speed and at the
-        // way's middle, until there is room; there it turns where it lies.
         public const double SternwayShare = .5, SternFirstOver = 90, KeepHeadingOver = 10;
         public static double TurnNeed(double length, double beam) => Math.Sqrt(length * length + beam * beam) / 2 + LegRoomSpare;
         public static bool TurnRoom(double room, double left, double right, double length, double beam)
@@ -376,23 +241,11 @@ namespace EconomyOverhaul
             double need = TurnNeed(length, beam);
             return room >= need && left >= need && right >= need;
         }
-        // On a harbour way its speed, and its ease across the way, fall with its bow's angle off where it is aimed: full within 10 degrees,
-        // none beyond 60, so it turns where it lies and never moves across its way.
         public const double TurnFullUnder = 10, TurnStopOver = 60;
         public static double TurnSlow(double angle) => Clamp((TurnStopOver - Math.Abs(angle)) / (TurnStopOver - TurnFullUnder), 0, 1);
-        // At sea its half-width across the lane eased to none at the approach points, over its trip's last 300 m in and first 300 m out
-        // (the widest spread, 54 m, then closes at under half the place's own ease across: no lag into the harbour).
         public const double LaneEaseStretch = 300;
         public static double LaneEase(double fromEnd) => Clamp(fromEnd / LaneEaseStretch, 0, 1);
         public static double LaneEase(double along, double length) => LaneEase(Math.Min(along, length - along));
-        // Straight ends: the lane map draws a berth's ways straight from the berth, along its axis or square off its quay, to a turning place
-        // whose whole turn circle is clear. A berth way's segment touching its berth is its straight end where it is at least StraightMin m long
-        // and within StraightAxis degrees of the berth's axis or of square to it, and no longer than the lane map's search for its turning place
-        // (StraightMax: a whole way drawn as one straight line from its berth is not one); dx, dz: the segment from the berth; its length, 0 for
-        // none. On it the trader's bow aims along the berth (into it bow first along an axis straight end; else the berth's heading nearest its
-        // own, moving astern or sideways at SternwayShare), it stands turning until within StraightStopOver degrees of that aim (full speed
-        // within StraightFullUnder), and it spreads across its way only from 10 m past the straight end (PortEase from there). Without it a hull
-        // would leave the turning place up to 60 degrees off and sweep the dock beside its berth.
         public const double StraightMin = 5, StraightMax = 50.5, StraightAxis = 2, StraightFullUnder = 2, StraightStopOver = 6;
         public static double StraightEnd(double dx, double dz, double heading, out bool square)
         {
@@ -405,10 +258,6 @@ namespace EconomyOverhaul
             if (dev >= 90 - StraightAxis) { square = true; return len; }
             return 0;
         }
-        // At berths wedged between a dock's corner and the berths beside them, whose axis and square off the quay have no turning place, the
-        // lane map draws a berth's way as a straight slide in any direction to the nearest turning place whose whole circle is clear
-        // (Data/lanes.txt's SL records); its length (StraightMin to StraightMax, else 0: none), moved as a square straight end (the berth's
-        // heading kept, at SternwayShare).
         public static double SlideLength(double dx, double dz)
         {
             double len = Math.Sqrt(dx * dx + dz * dz);
@@ -416,16 +265,9 @@ namespace EconomyOverhaul
         }
         public static double StraightSlow(double angle) => Clamp((StraightStopOver - Math.Abs(angle)) / (StraightStopOver - StraightFullUnder), 0, 1);
 
-        // ---- The traders meeting the player's ships ----
-        // In port a trader eases into its place across a leg from its berth as LegHalfWidth does: none within 10 m, the whole from 50 m.
         public static double PortEase(double fromBerth) => Clamp((fromBerth - 10) / 40, 0, 1);
-        // In port a trader stops short of a player's ship blocking the rest of its way: full speed until 28 m from it, stopped 8 m short
-        // (gap: from its bow to where the ship blocks the way).
         public const double StopShort = 8, StopEase = 20;
         public static double InPortSpeed(double speed, double gap) => speed * Clamp((gap - StopShort) / StopEase, 0, 1);
-        // Getting round a player's ship lying in the way at one place: the trader keeps WayMargin from it and from the water's edge. The
-        // offsets its middle may take across the leg there (+ to starboard), as far as the water allows in port (not only its 20 m spread),
-        // eased from its berth (PortEase); the middle of the water where it is narrower than the beam and both margins.
         public const double WayMargin = 2;
         public static void PortOffsets(double fromBerth, double left, double right, double halfBeam, out double min, out double max)
         {
@@ -433,8 +275,6 @@ namespace EconomyOverhaul
             if (min > max) min = max = (right - left) / 2;
             double k = PortEase(fromBerth); min *= k; max *= k;
         }
-        // The offset within min..max nearest `at` that keeps WayMargin from a ship lying lo..hi across the way; NaN when none does
-        // (the way is blocked there).
         public static double PassOffset(double min, double max, double lo, double hi, double halfBeam, double at)
         {
             double a = lo - halfBeam - WayMargin, b = hi + halfBeam + WayMargin, best = double.NaN;
@@ -442,16 +282,9 @@ namespace EconomyOverhaul
             if (Math.Max(min, b) <= max) { double r = Clamp(at, Math.Max(min, b), max); if (double.IsNaN(best) || Math.Abs(r - at) < Math.Abs(best - at)) best = r; }
             return best;
         }
-        // Single file: where the water is narrower than both beams + 6 m (2 m between the hulls and 2 m to each side).
-        // A trader does not start into such a stretch while a player's ship is in it or within the trader's own length of either end.
         public const double SingleFileSpare = 6;
         public static bool SingleFile(double width, double beamA, double beamB) => width < beamA + beamB + SingleFileSpare;
-        // Keeping right in narrow water: where the water is under 40 m wide, its starboard side 2 m from the water's
-        // edge on its right (its port side at least 2 m from the left edge; the middle where both do not fit), eased from its berth.
         public const double KeepRightUnder = 40, KeepRightEdge = 2;
-        // (along its whole length: the edges read as each side's narrowest from half its length behind its middle to half its length and
-        // KeepRightAhead m ahead, so its place across eases back before the water narrows: LanePath.WidthOver; read at its middle alone, a
-        // long hull held to the right cuts a shore bending in)
         public const double KeepRightAhead = 20;
         public static bool KeepsRight(double left, double right) => left + right < KeepRightUnder;
         public static double KeepRight(double fromBerth, double left, double right, double beam)
@@ -460,53 +293,19 @@ namespace EconomyOverhaul
             if (least > o) o = (right - left) / 2;
             return o * PortEase(fromBerth);
         }
-        // Beside a player's ship: within 3 m of its hull, the trader's move loses its part toward that ship (unit
-        // toward it: tx, tz); along or away it may still move.
         public const double BesideGap = 3;
         public static void WithoutToward(ref double mx, ref double mz, double tx, double tz)
         {
             double d = mx * tx + mz * tz;
             if (d > 0) { mx -= d * tx; mz -= d * tz; }
         }
-        // Vector2.MoveTowards in double (a trader's place, VisibleTraders.Pose: far from the origin a float place moves only in steps): from
-        // (x, z) toward (tx, tz) by at most step, onto it when nearer.
         public static void StepToward(double x, double z, double tx, double tz, double step, out double rx, out double rz)
         {
             double dx = tx - x, dz = tz - z, d = Math.Sqrt(dx * dx + dz * dz);
             if (d <= step || d == 0) { rx = tx; rz = tz; return; }
             rx = x + dx / d * step; rz = z + dz / d * step;
         }
-        // Unused by Pose (it keeps a trader's place in double); kept for its test. A place kept as floats rounds x and z each its own way (in
-        // 3.9 mm steps 33-66 km from the world's origin; Sage Hills lies at x 42,900, z -41,800): a step with no part toward a ship can still go
-        // a little toward it, the same way every frame (lying still beside a ship, 0.8 and 1.6 m nearer in 30 s, under 2 mm a frame). From
-        // (fx, fz) to (px, pz): a coordinate rounded toward the ship (unit tx, tz) goes one float step back (rounding is at most half a step, so
-        // both back always do); false where it still goes toward it.
-        public static bool NoFloatToward(float fx, float fz, ref float px, ref float pz, double tx, double tz)
-        {
-            if (FloatToward(fx, fz, px, pz, tx, tz) <= 0) return true;
-            float bx = FloatBack(px, tx), bz = FloatBack(pz, tz);
-            if (FloatToward(fx, fz, bx, pz, tx, tz) <= 0) { px = bx; return true; }
-            if (FloatToward(fx, fz, px, bz, tx, tz) <= 0) { pz = bz; return true; }
-            if (FloatToward(fx, fz, bx, bz, tx, tz) <= 0) { px = bx; pz = bz; return true; }
-            return false;
-        }
-        private static double FloatToward(float fx, float fz, float px, float pz, double tx, double tz) => (double)(px - fx) * tx + (double)(pz - fz) * tz;
-        // one float step against t (0.75 of 2^-23 of the value rounds to the next float that way)
-        private static float FloatBack(float p, double t)
-        {
-            if (t == 0) return p;
-            double u = Math.Max(Math.Abs((double)p) * 8.940696716308594e-8, 1e-30);
-            return (float)(t > 0 ? p - u : p + u);
-        }
-        // An anchorage slot holds a player's ship when its hull lies within half the trader's length + 2 m of the slot.
         public static bool SlotHeld(double slotX, double slotZ, HullBox ship, double traderLength) => BoxDistance(ship, slotX, slotZ) <= traderLength / 2 + 2;
-        // The anchorage's places by hull size. Every hull lies bow into the wind; a place is its centre, x across the wind and y along it from the
-        // anchorage's centre (the frame turns with the wind, so places never meet as it turns). Each hull's corners within the circle (its radius +
-        // AnchorTolerance: the data's radius is rounded to 0.1 m), AnchorGap between hulls. A new hull takes, of the places beside every hull there
-        // and at the circle's edge, the one farthest across first (the circle's sides inward), then farthest along, left and aft first (of six
-        // orders, the one that holds the most hulls of mixed sizes). A hull alone: the 20.5 m circle holds 3 Brigs, 4 Sanbuqs, Junks or Cogs,
-        // 6 Kakams, 8 Dhows, 2 Baghlahs or Jongs; the 34.2 m one 8 Brigs, 12 Sanbuqs or Junks, 6 Baghlahs or Jongs. placed: {x, y, half length,
-        // half beam} of each hull holding a place; blocked: a place a player's ship holds. False when none is free.
         public const double AnchorGap = 4, AnchorTolerance = .1;
         public static bool AnchorPlace(double radius, IList<double[]> placed, double length, double beam, Func<double, double, bool> blocked, out double x, out double y)
         {
@@ -517,7 +316,6 @@ namespace EconomyOverhaul
                 xs.Add(p[0]); xs.Add(p[0] + p[3] + hb + AnchorGap); xs.Add(p[0] - p[3] - hb - AnchorGap);
                 ys.Add(p[1]); ys.Add(p[1] + p[2] + hl + AnchorGap); ys.Add(p[1] - p[2] - hl - AnchorGap); ys.Add(p[1] + p[2] - hl); ys.Add(p[1] - p[2] + hl);
             }
-            // the circle's edge: across for each row, then along for each column
             foreach (double v in ys.ToList()) { double s = r2 - (Math.Abs(v) + hl) * (Math.Abs(v) + hl); if (s > 0 && Math.Sqrt(s) >= hb) { xs.Add(Math.Sqrt(s) - hb); xs.Add(hb - Math.Sqrt(s)); } }
             foreach (double v in xs.ToList()) { double s = r2 - (Math.Abs(v) + hb) * (Math.Abs(v) + hb); if (s > 0 && Math.Sqrt(s) >= hl) { ys.Add(Math.Sqrt(s) - hl); ys.Add(hl - Math.Sqrt(s)); } }
             bool found = false; double bx = 0, by = 0, bw = 0;
@@ -535,8 +333,6 @@ namespace EconomyOverhaul
                 }
             x = bx; y = by; return found;
         }
-        // Whether a hull fits a given place: inside the circle (the same allowance) and AnchorGap from every hull in placed (a trader
-        // that shared a place takes it over only so: the place was found for its holder's hull).
         public static bool AnchorFits(double radius, IList<double[]> placed, double length, double beam, double x, double y)
         {
             double hl = length / 2, hb = beam / 2, r = radius + AnchorTolerance;
@@ -544,8 +340,6 @@ namespace EconomyOverhaul
             foreach (var p in placed) if (Math.Abs(x - p[0]) < hb + p[3] + AnchorGap - 1e-6 && Math.Abs(y - p[1]) < hl + p[2] + AnchorGap - 1e-6) return false;
             return true;
         }
-        // The berth a trader takes on its way in: PickBerth's rule among the berths with a clear way, by that berth's shorter clear way.
-        // ways[i]: berth i's first and second way's lengths, NaN where that way is blocked or missing. way: 1 or 2 (0 with no berth).
         public static int PickBerthWay(IList<int> classes, IList<bool> taken, int hullClass, IList<double[]> ways, out int way)
         {
             var t = new bool[classes.Count];
@@ -554,15 +348,11 @@ namespace EconomyOverhaul
             way = k >= 0 ? ShorterWay(ways[k]) : 0;
             return k;
         }
-        // The shorter of a place's clear ways: 1 or 2, 0 when neither is clear (NaN: blocked or none).
-        // A trade fleet ship that may take a wharf berth here (OfficeFleet.WharfBerth) takes it first: `first` (its index, -1 when the ship may
-        // not) while it is free with a clear way; else PickBerth's rule among the rest, as any trader.
         public static int PickBerthWayFirst(IList<int> classes, IList<bool> taken, int hullClass, IList<double[]> ways, int first, out int way)
         {
             if (first >= 0 && !taken[first] && ShorterWay(ways[first]) > 0) { way = ShorterWay(ways[first]); return first; }
             return PickBerthWay(classes, taken, hullClass, ways, out way);
         }
-        // The same where no way is looked at (a trader first drawn in port is put at its place).
         public static int PickBerthFirst(IList<int> classes, IList<bool> taken, int hullClass, int first) =>
             first >= 0 && !taken[first] ? first : PickBerth(classes, taken, hullClass);
         public static int ShorterWay(double[] lengths)
@@ -571,7 +361,6 @@ namespace EconomyOverhaul
             for (int w = 0; w < lengths.Length; w++) if (!double.IsNaN(lengths[w]) && (best == 0 || lengths[w] < lengths[best - 1])) best = w + 1;
             return best;
         }
-        // Boxes on the water (a ship by its whole hull): two overlap within `margin` of each other (separating axes).
         public static bool BoxesOverlap(HullBox p, HullBox q, double margin) =>
             !(Apart(p, q, p.Fx, p.Fz, margin) || Apart(p, q, p.Rx, p.Rz, margin) || Apart(p, q, q.Fx, q.Fz, margin) || Apart(p, q, q.Rx, q.Rz, margin));
         private static bool Apart(HullBox p, HullBox q, double x, double z, double margin)
@@ -580,23 +369,18 @@ namespace EconomyOverhaul
             double rq = q.A * Math.Abs(q.Fx * x + q.Fz * z) + q.B * Math.Abs(q.Rx * x + q.Rz * z);
             return Math.Abs((q.X - p.X) * x + (q.Z - p.Z) * z) > rp + rq + margin;
         }
-        // From a point to a box (0 inside it).
         public static double BoxDistance(HullBox h, double x, double z)
         {
             double dx = x - h.X, dz = z - h.Z;
             double u = Math.Max(0, Math.Abs(dx * h.Fx + dz * h.Fz) - h.A), v = Math.Max(0, Math.Abs(dx * h.Rx + dz * h.Rz) - h.B);
             return Math.Sqrt(u * u + v * v);
         }
-        // The nearest point of a box to (x, z) (the point itself inside it).
         public static void BoxNearest(HullBox h, double x, double z, out double nx, out double nz)
         {
             double dx = x - h.X, dz = z - h.Z;
             double u = Clamp(dx * h.Fx + dz * h.Fz, -h.A, h.A), v = Clamp(dx * h.Rx + dz * h.Rz, -h.B, h.B);
             nx = h.X + u * h.Fx + v * h.Rx; nz = h.Z + u * h.Fz + v * h.Rz;
         }
-        // The axis two boxes lie farthest apart along (of their sides' four directions), as a unit from p toward q, and that gap
-        // (negative where they overlap: the least overlap). Moving across it, p keeps that gap to q (the beside rule: the way from p's
-        // middle to q's nearest point lets a long hull slide round q's corner, nearer along its whole side).
         public static double BoxApart(HullBox p, HullBox q, out double tx, out double tz)
         {
             double best = double.NegativeInfinity; tx = 0; tz = 0;
@@ -611,17 +395,13 @@ namespace EconomyOverhaul
             }
             return best;
         }
-        // What a box takes across a way at one place: the part of it within `band` m along the way (direction dx, dz) of the point
-        // (px, pz), as offsets lo..hi across it (+ to starboard). False when none of it is there.
-        // Each edge of the box clipped to the band; its ends' offsets give the span (no allocation: it runs for every place along a
-        // leg a ship lies near).
         public static bool BoxAcross(HullBox h, double px, double pz, double dx, double dz, double band, out double lo, out double hi)
         {
             lo = double.PositiveInfinity; hi = double.NegativeInfinity;
             for (int i = 0; i < 4; i++)
             {
                 h.Corner(i, out double ax, out double az); h.Corner((i + 1) % 4, out double bx, out double bz);
-                double a0 = (ax - px) * dx + (az - pz) * dz, a1 = (ax - px) * dz - (az - pz) * dx;     // along, across (+ starboard)
+                double a0 = (ax - px) * dx + (az - pz) * dz, a1 = (ax - px) * dz - (az - pz) * dx;
                 double b0 = (bx - px) * dx + (bz - pz) * dz, b1 = (bx - px) * dz - (bz - pz) * dx;
                 double t0 = 0, t1 = 1;
                 if (Math.Abs(b0 - a0) < 1e-9) { if (Math.Abs(a0) > band) continue; }
@@ -636,14 +416,8 @@ namespace EconomyOverhaul
             }
             return lo <= hi;
         }
-        // A sail plan's lanterns on its own masts: the hull's lantern places were measured on the stock masts, 0.3-0.6 m off them, and would hang
-        // up to 8 m from any mast on a plan whose masts moved. Each measured place (x, y, z in the hull's frame) stays where a mast still stands
-        // within 1 m of it at its height; one whose mast is gone moves to the nearest mast left without a lantern, at its own height, 0.4 m off
-        // that mast's axis toward where it hung; a mast still without one gets one at the height of the lantern nearest along the hull, 0.4 m off
-        // its axis toward the hull's middle (a lantern on every mast); a place with no mast left is dropped.
-        // A mast: a point on its axis and the axis' direction, both in the hull's frame (x, y, z, dx, dy, dz).
         public const double LanternMastNear = 1.0, LanternMastOff = .4;
-        public static List<double[]> LanternsOnMasts(IList<double[]> places, IList<double[]> masts)
+        public static List<double[]> LanternsOnMasts(IList<double[]> places, IList<double[]> masts, double height = double.NaN)
         {
             double[] Axis(double[] m, double y) { double t = (y - m[1]) / m[4]; return new[] { m[0] + m[3] * t, y, m[2] + m[5] * t }; }
             double Across(double[] m, double[] p) { var a = Axis(m, p[1]); return Math.Sqrt((a[0] - p[0]) * (a[0] - p[0]) + (a[2] - p[2]) * (a[2] - p[2])); }
@@ -663,19 +437,15 @@ namespace EconomyOverhaul
             }
             for (int k = 0; k < masts.Count; k++)
             {
-                if (held[k] || places.Count == 0) continue;
+                if (held[k] || places.Count == 0 && double.IsNaN(height)) continue;
                 var from = result.Count > 0 ? result : places.ToList();
-                double y = from.OrderBy(p => Math.Abs(p[2] - Axis(masts[k], p[1])[2])).First()[1];
+                double y = from.Count > 0 ? from.OrderBy(p => Math.Abs(p[2] - Axis(masts[k], p[1])[2])).First()[1] : height;
                 var a = Axis(masts[k], y);
                 result.Add(new[] { a[0], y, a[2] + (a[2] > 0 ? -LanternMastOff : LanternMastOff) }); held[k] = true;
             }
             return result;
         }
-        // The good on a drawn trader's deck: the hold's most carried good; with the hold sold (the fleet sells it at the approach point,
-        // Fleet.Arrive) the last trip's good stays on deck on its way in, until it is moored or anchored; the deck is empty while it waits in port.
         public static int DeckGood(int mainGood, bool inPort, bool settled, int lastGood) => mainGood > 0 ? mainGood : inPort && !settled ? lastGood : 0;
-        // The most carried good (most units; a tie to the one loaded first), 0 for none.
-        // (one counting table kept and cleared, read by index: it runs for each drawn trader at every scan, and nothing in it calls out)
         private static readonly Dictionary<int, int> mainCount = new Dictionary<int, int>();
         public static int MainGood(IList<int> goods)
         {
@@ -685,7 +455,6 @@ namespace EconomyOverhaul
             for (int i = 0; i < goods.Count; i++) { int g = goods[i]; if (count[g] > most) { most = count[g]; best = g; } }
             return best;
         }
-        // The lane picked between two regions at a departure (one of the pair's two or three), fixed by the trader and the time.
         public static int PickLane(int id, double time, int choices)
         {
             if (choices <= 1) return 0;
@@ -698,8 +467,45 @@ namespace EconomyOverhaul
         }
     }
 
-    // A hull's box on the water, in real (unshifted) metres: its middle, its bow's direction (unit), half its length and half its beam (a
-    // player's ship by its whole hull, a trader's own, a berth's rectangle).
+    internal static class VisibleTraderEntry
+    {
+        internal static class LaneMap
+        {
+            internal static IReadOnlyDictionary<int, TraderHarbour> VanillaHarbours => global::EconomyOverhaul.LaneMap.VanillaHarbours;
+            internal static void SetStraights(TraderBerth b) => global::EconomyOverhaul.LaneMap.SetStraights(b);
+            internal static string GroupOf(int port) => global::EconomyOverhaul.LaneMap.GroupOf(port);
+            internal static string[] Groups => global::EconomyOverhaul.LaneMap.Groups;
+            internal static bool InLagoon(Vector2 p) => global::EconomyOverhaul.LaneMap.InLagoon(p);
+        }
+        internal static class TraderRigs
+        {
+            internal const int FirstModSail = global::EconomyOverhaul.TraderRigs.FirstModSail;
+            internal static List<RigPlan> Read(IEnumerable<string> lines) => global::EconomyOverhaul.TraderRigs.Read(lines);
+            internal static string ModSailLine(int index) => global::EconomyOverhaul.TraderRigs.ModSailLine(index);
+            internal const string ShipyardExpansionGuid = global::EconomyOverhaul.TraderRigs.ShipyardExpansionGuid;
+            internal static List<string> Missing(string rig) => global::EconomyOverhaul.TraderRigs.Missing(rig);
+            internal static bool ShipyardExpansionChanged(BoatCustomParts parts) => global::EconomyOverhaul.TraderRigs.ShipyardExpansionChanged(parts);
+            internal static float MastAdded(Mast m) => global::EconomyOverhaul.TraderRigs.MastAdded(m);
+        }
+        internal static class TraderOutfits
+        {
+            internal static global::System.Collections.Generic.IList<global::EconomyOverhaul.TraderOutfits.Outfit> Outfits => global::EconomyOverhaul.TraderOutfits.Outfits;
+            internal static bool DressWhole(Transform modelRoot, int outfit) => global::EconomyOverhaul.TraderOutfits.DressWhole(modelRoot, outfit);
+        }
+        internal static class FleetCompat
+        {
+            internal static Type TypeOf(string name) => global::EconomyOverhaul.FleetCompat.TypeOf(name);
+            internal static void SailShape(GameObject sail, out float angle, out bool flipped) => global::EconomyOverhaul.FleetCompat.SailShape(sail, out angle, out flipped);
+            internal static GameObject SailOf(BoatRefs refs, int mast, int k, int prefab) => global::EconomyOverhaul.FleetCompat.SailOf(refs, mast, k, prefab);
+            internal static string SailTexture(GameObject sail, int prefab) => global::EconomyOverhaul.FleetCompat.SailTexture(sail, prefab);
+        }
+        internal static class VisibleTraders
+        {
+            internal static void OnDepart(BoatState b, double time) => global::EconomyOverhaul.VisibleTraders.OnDepart(b, time);
+            internal static bool Clocked(BoatState b, double dt) => global::EconomyOverhaul.VisibleTraders.Clocked(b, dt);
+        }
+    }
+
     public sealed class HullBox
     {
         public readonly double X, Z, Fx, Fz, A, B;
@@ -708,9 +514,8 @@ namespace EconomyOverhaul
             double n = Math.Sqrt(fx * fx + fz * fz); if (n < 1e-9) { fx = 0; fz = 1; n = 1; }
             X = x; Z = z; Fx = fx / n; Fz = fz / n; A = halfLength; B = halfBeam;
         }
-        public double Rx => Fz;     // to starboard (the mod's Across)
+        public double Rx => Fz;
         public double Rz => -Fx;
-        // corner i (0 bow starboard, 1 bow port, 2 stern port, 3 stern starboard)
         public void Corner(int i, out double x, out double z)
         {
             double u = i < 2 ? A : -A, v = i == 0 || i == 3 ? B : -B;
@@ -718,8 +523,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // ---- Lane map ----
-    // A polyline in real (unshifted) x, z: places along it in metres.
     internal sealed class LanePath
     {
         internal readonly Vector2[] Points;
@@ -738,15 +541,11 @@ namespace EconomyOverhaul
         }
         internal Vector2 Start => Points[0];
         internal Vector2 End => Points[Points.Length - 1];
-        internal readonly Vector2 Min, Max;      // its bounds
+        internal readonly Vector2 Min, Max;
         internal LanePath Reversed() => new LanePath(Points.Reverse()) { room = room, roomStep = roomStep, roomFromEnd = !roomFromEnd, left = left, right = right, widthStep = widthStep, widthFromEnd = !widthFromEnd,
             StraightLength = StraightLength, StraightHeading = StraightHeading, StraightSquare = StraightSquare, StraightAtEnd = !StraightAtEnd };
-        // Scrambled Seas: a harbour way moved with its island, its room, water and straight-end records kept.
         internal LanePath Moved(Vector2 by) => new LanePath(Points.Select(p => p + by)) { room = room, roomStep = roomStep, roomFromEnd = roomFromEnd, left = left, right = right, widthStep = widthStep, widthFromEnd = widthFromEnd,
             StraightLength = StraightLength, StraightHeading = StraightHeading, StraightSquare = StraightSquare, StraightAtEnd = StraightAtEnd };
-        // The straight end (Rules.StraightEnd): its length (0: none), whether square off the quay, the berth's heading, and whether the berth is
-        // at the way's end (in-bound) or its start. Set from the berth (SetStraight: at load, and on a Scrambled Seas map for the joined ways);
-        // Reversed and Moved keep it.
         internal float StraightLength, StraightHeading;
         internal bool StraightSquare, StraightAtEnd;
         internal void SetStraight(TraderBerth b, bool atEnd, bool slide = false)
@@ -754,17 +553,14 @@ namespace EconomyOverhaul
             StraightLength = 0;
             if (b == null || Points.Length < 2) return;
             Vector2 near = atEnd ? Points[Points.Length - 1] : Points[0], next = atEnd ? Points[Points.Length - 2] : Points[1];
-            if ((near - b.Centre).sqrMagnitude > 1f) return;          // a way not touching its berth: none
+            if ((near - b.Centre).sqrMagnitude > 1f) return;
             double len = Rules.StraightEnd(next.x - near.x, next.y - near.y, b.Heading, out bool square);
-            if (len <= 0 && slide) { len = Rules.SlideLength(next.x - near.x, next.y - near.y); square = true; }   // the berth's slide (its SL record)
+            if (len <= 0 && slide) { len = Rules.SlideLength(next.x - near.x, next.y - near.y); square = true; }
             if (len <= 0) return;
             StraightLength = (float)len; StraightSquare = square; StraightHeading = b.Heading; StraightAtEnd = atEnd;
         }
-        // The straight end's way as sailed (toward the berth when the berth is at the way's end), and whether s lies on it
         internal Vector2 StraightDir => (StraightAtEnd ? Points[Points.Length - 1] - Points[Points.Length - 2] : Points[1] - Points[0]).normalized;
         internal bool OnStraight(float s) => StraightLength > 0 && (StraightAtEnd ? Length - s <= StraightLength + .001f : s <= StraightLength - .001f);
-        // Its part from s0 to s1 (s1 < s0: walked backwards), then the points of `more` (new water: wide), as one way; its room and
-        // water records sampled again along it in its own direction, the new part's as wide water.
         internal const float WideRoom = 999f;
         internal LanePath Part(float s0, float s1, IList<Vector2> more)
         {
@@ -787,14 +583,12 @@ namespace EconomyOverhaul
                 {
                     if (k * widthStep > kept) { l[k] = rr[k] = WideWater; continue; }
                     WidthAt(s0 + dir * k * widthStep, out float a, out float b);
-                    if (dir > 0) { l[k] = a; rr[k] = b; } else { l[k] = b; rr[k] = a; }   // walked backwards its sides swap
+                    if (dir > 0) { l[k] = a; rr[k] = b; } else { l[k] = b; rr[k] = a; }
                 }
                 p.SetWidth(widthStep, l, rr);
             }
             return p;
         }
-        // A harbour leg's water each side (Data/lanes.txt's W records, at its hull's depth): to its left and right every widthStep m from
-        // its first point as stored; on the reversed leg read from its end with the sides swapped. None: wide water (WideWater each side).
         private float[] left, right; private float widthStep; private bool widthFromEnd;
         internal const float WideWater = 60f;
         internal bool HasWidth => left != null;
@@ -806,7 +600,6 @@ namespace EconomyOverhaul
             float a = i + 1 < left.Length ? Mathf.Lerp(left[i], left[i + 1], t - i) : left[i], b = i + 1 < right.Length ? Mathf.Lerp(right[i], right[i + 1], t - i) : right[i];
             if (widthFromEnd) { l = b; r = a; } else { l = a; r = b; }
         }
-        // Each side's narrowest water from s0 to s1: the records between and both ends (linear between records, so the narrowest is at one of them).
         internal void WidthOver(float s0, float s1, out float l, out float r)
         {
             if (s1 < s0) { float t = s0; s0 = s1; s1 = t; }
@@ -820,14 +613,11 @@ namespace EconomyOverhaul
                 else { l = Mathf.Min(l, left[k]); r = Mathf.Min(r, right[k]); }
             }
         }
-        // Whether a box lies within `margin` of the leg's bounds (a cheap first look before the places along it).
         internal bool Near(HullBox h, float margin)
         {
             float reach = (float)(h.A + h.B) + margin;
             return h.X >= Min.x - reach && h.X <= Max.x + reach && h.Z >= Min.y - reach && h.Z <= Max.y + reach;
         }
-        // A harbour leg's room (Data/lanes.txt's R records): the distance from its middle to the nearest rock or dock every roomStep m
-        // from its first point as stored (kept the other way round on the reversed leg); none: room enough everywhere.
         private float[] room; private float roomStep; private bool roomFromEnd;
         internal void SetRoom(float step, float[] samples) { roomStep = step; room = samples; roomFromEnd = false; }
         internal float RoomAt(float s)
@@ -849,8 +639,6 @@ namespace EconomyOverhaul
             int i = Segment(s); float span = Along[i + 1] - Along[i];
             return span <= 0 ? Points[i] : Vector2.Lerp(Points[i], Points[i + 1], (s - Along[i]) / span);
         }
-        // At from an exact distance, the point worked out in double (a trader's aim on a lane over 1,000 km, where a float s and a float
-        // point both move in steps; VisibleTraders.Pose).
         internal void AtExact(double s, out double x, out double z)
         {
             if (s <= 0) { x = Points[0].x; z = Points[0].y; return; }
@@ -860,7 +648,6 @@ namespace EconomyOverhaul
             double t = Math.Max(0, Math.Min(1, (s - Along[i]) / span));
             x = Points[i].x + ((double)Points[i + 1].x - Points[i].x) * t; z = Points[i].y + ((double)Points[i + 1].y - Points[i].y) * t;
         }
-        // The way along it at s, smoothed over span metres each side (corners turned gradually).
         internal Vector2 Direction(float s, float span)
         {
             var a = At(s - span); var b = At(s + span);
@@ -875,21 +662,15 @@ namespace EconomyOverhaul
         internal int Port, Number, Class, Side;
         internal Vector2 Centre;
         internal float Heading, Length, Beam, WayOut;
-        internal LanePath Leg;   // from the berth to the port's approach point
+        internal LanePath Leg;
         private LanePath inLeg;
-        internal LanePath InLeg => inLeg ?? (inLeg = Leg.Reversed());   // from the approach point to the berth
-        // its second way (Data/lanes.txt's S records), from the berth to the approach point; null where it has none
+        internal LanePath InLeg => inLeg ?? (inLeg = Leg.Reversed());
         internal LanePath Second;
         private LanePath secondIn;
-        // its direct way from the port's anchorage (way 3; Data/lanes.txt's D records), from the anchorage's centre to the berth; null where it
-        // has none (only in-bound: out of a berth a trader leaves by its first or second way)
         internal LanePath Direct;
         internal LanePath Out(int way) => way == 2 ? Second : Leg;
         internal LanePath In(int way) => way == 3 ? Direct : way == 2 ? (Second == null ? null : secondIn ?? (secondIn = Second.Reversed())) : InLeg;
-        // a trade office's wharf berth (Data/lanes.txt's F record): only a ship OfficeFleet.WharfBerth allows takes it, never an NPC trader
         internal bool FleetOnly;
-        // Data/lanes.txt's SL records: bit 1, 2, 4 for way 1, 2, 3, whose segment at the berth is a straight slide to its turning place in any
-        // direction (Rules.SlideLength; LaneMap.SetStraights)
         internal int Slides;
     }
     internal sealed class TraderHarbour
@@ -899,27 +680,17 @@ namespace EconomyOverhaul
         internal readonly List<TraderBerth> Berths = new List<TraderBerth>();
         internal Vector2 Anchorage;
         internal float AnchorRadius;
-        internal LanePath AnchorLeg;   // from the approach point to the anchorage's centre
-        internal LanePath AnchorSecond;   // its second way, the same way round (null: none)
+        internal LanePath AnchorLeg;
+        internal LanePath AnchorSecond;
         private LanePath anchorOut, anchorOut2;
         internal LanePath AnchorIn(int way) => way == 2 ? AnchorSecond : AnchorLeg;
         internal LanePath AnchorOut(int way) => way == 2 ? (AnchorSecond == null ? null : anchorOut2 ?? (anchorOut2 = AnchorSecond.Reversed())) : AnchorLeg == null ? null : anchorOut ?? (anchorOut = AnchorLeg.Reversed());
     }
 
-    // The rest of a harbour leg against the player's ships: whether one blocks it, where (along the leg), whether there by a single-file
-    // stretch (and where that stretch starts), and the offset across the leg that gets round the nearest one that does not block it (NaN:
-    // none in the way).
     internal struct WayLook { internal bool Blocked, SingleFile; internal float At, Aside, StretchStart; }
     internal static class TraderWays
     {
-        // the places looked at every Step m, each the part of a ship within Band m along the leg; the first PlaceSkip m from a berth or the
-        // anchorage are not a single-file stretch (the dock beside the berth)
         internal const float Step = 5f, Band = 2.5f, PlaceSkip = 30f;
-        // leg: the way the trader sails it; from: its middle's place along it; placeAtEnd: the leg ends at its berth or anchorage (in-bound),
-        // else starts there (out-bound); length, beam: its hull; offset: its place across the leg now. Only the leg ahead of its bow counts (a
-        // ship beside it is the beside rule's).
-        // margin: from the ship when getting round it (Rules.PassOffset's; at reputation 7-10 10 m where the water allows, else Rules.WayMargin);
-        // spare: the single-file rule's (10 m at 7-10, else Rules.SingleFileSpare)
         internal static WayLook Look(LanePath leg, float from, bool placeAtEnd, IList<HullBox> ships, float length, float beam, float offset, double margin = Rules.WayMargin, double spare = Rules.SingleFileSpare)
         {
             var w = new WayLook { At = float.PositiveInfinity, Aside = float.NaN, StretchStart = -1 };
@@ -937,7 +708,7 @@ namespace EconomyOverhaul
                     var d = leg.Direction(s, Step);
                     if (!Rules.BoxAcross(h, p.x, p.y, d.x, d.y, Band, out double lo, out double hi)) continue;
                     leg.WidthAt(s, out float l, out float r);
-                    if (hi < -l - 1 || lo > r + 1) continue;    // beyond the water's edge there: not in this water
+                    if (hi < -l - 1 || lo > r + 1) continue;
                     if (single == null) single = SingleFileNear(leg, placeAtEnd, length, beam, (float)(2 * h.B), spare);
                     bool inSingle = single[Mathf.Min(i, single.Length - 1)];
                     double off = double.NaN;
@@ -957,8 +728,6 @@ namespace EconomyOverhaul
             if (w.Blocked && asideAt > w.At) w.Aside = float.NaN;
             return w;
         }
-        // Single file at each place (every Step m): the water there narrower than both beams + 6 m (Rules.SingleFile), or within the
-        // trader's length of such a place.
         private static bool[] SingleFileNear(LanePath leg, bool placeAtEnd, float length, float beam, float shipBeam, double spare = Rules.SingleFileSpare)
         {
             int n = Mathf.FloorToInt(leg.Length / Step) + 2; var raw = new bool[n]; var near = new bool[n];
@@ -973,8 +742,6 @@ namespace EconomyOverhaul
             leg.WidthAt(s, out float l, out float r);
             return Rules.SingleFile(l + r, beam, shipBeam, spare);
         }
-        // Where the single-file stretch met at s starts along the leg: the narrow place nearest s within the trader's length (in whole
-        // steps, as SingleFileNear widens the stretches), then back to the first of its run.
         internal static float StretchStart(LanePath leg, bool placeAtEnd, float beam, float shipBeam, float s, float length, double spare = Rules.SingleFileSpare)
         {
             int i0 = Mathf.RoundToInt(s / Step), k = Mathf.CeilToInt(length / Step), last = Mathf.FloorToInt(leg.Length / Step) + 1, found = -1;
@@ -985,19 +752,16 @@ namespace EconomyOverhaul
             while (found - 1 >= 0 && Narrow(leg, placeAtEnd, (found - 1) * Step, beam, shipBeam, spare)) found--;
             return found * Step;
         }
-        // Whether the water at s is narrow enough to back out stern first (turning round is no option there; in water 40 m wide or more it
-        // turns round).
         internal static bool BackAstern(LanePath leg, float s) { leg.WidthAt(s, out float l, out float r); return l + r < Rules.KeepRightUnder; }
     }
 
-    // The lane map and berths, embedded as Data/lanes.txt (Data/MakeLanes.py makes it from the drawing).
     internal static class LaneMap
     {
         private sealed class Graph
         {
             internal readonly Dictionary<string, int> Index = new Dictionary<string, int>();
             internal readonly List<string> Names = new List<string>();
-            internal readonly List<List<KeyValuePair<int, int>>> Out = new List<List<KeyValuePair<int, int>>>();   // (to, edge; negative = walked backwards)
+            internal readonly List<List<KeyValuePair<int, int>>> Out = new List<List<KeyValuePair<int, int>>>();
             internal readonly List<Vector2[]> Edges = new List<Vector2[]>();
             internal readonly List<float> EdgeLength = new List<float>();
             internal int Node(string id, string name)
@@ -1006,7 +770,6 @@ namespace EconomyOverhaul
                 if (name != "-") Index[name] = i;
                 return i;
             }
-            // The shortest way between two named nodes, as one polyline (null when they are not joined).
             internal List<Vector2> Path(string from, string to)
             {
                 if (!Index.TryGetValue(from, out int a) || !Index.TryGetValue(to, out int b)) return null;
@@ -1045,8 +808,6 @@ namespace EconomyOverhaul
         private static readonly Dictionary<long, LanePath> trips = new Dictionary<long, LanePath>();
         private static Vector2[] lagoon = new Vector2[0];
         internal static bool Loaded { get; private set; }
-        // A Scrambled Seas map's harbours and lanes (ScrambledMap, at this file's end), in place of the vanilla ones while that game is played; null
-        // on the vanilla map (VisibleTraders sets it at its first scan after each load).
         private static ScrambledMap scrambled;
         internal static ScrambledMap Scrambled => scrambled;
         internal static void Use(ScrambledMap map) => scrambled = map;
@@ -1056,9 +817,22 @@ namespace EconomyOverhaul
         internal static void Load()
         {
             if (Loaded) return;
-            using (var reader = new System.IO.StreamReader(typeof(LaneMap).Assembly.GetManifestResourceStream("EconomyOverhaul.Data.lanes.txt")))
-                Parse(reader.ReadToEnd().Split('\n'));
+            Parse(Lines());
         }
+        internal static List<string> Lines()
+        {
+            Content.Load();
+            var lines = new List<string>();
+            foreach (string name in new[] { "lanes.txt" }.Concat(Content.Packs.Select(p => "packs." + p.Name + ".lanes.txt")))
+            {
+                var stream = typeof(LaneMap).Assembly.GetManifestResourceStream("EconomyOverhaul.Data." + name);
+                if (stream == null) continue;
+                using (var reader = new System.IO.StreamReader(stream)) lines.AddRange(reader.ReadToEnd().Split('\n'));
+            }
+            return lines;
+        }
+        internal static string GroupOf(int port) => group.TryGetValue(port, out var g) ? g : null;
+        internal static string[] Groups => group.Values.Distinct().OrderBy(g => g, StringComparer.Ordinal).ToArray();
         private static Vector2[] Points(string[] f, int from)
         {
             var list = new List<Vector2>();
@@ -1114,7 +888,6 @@ namespace EconomyOverhaul
                             leg?.SetRoom(F(f[3]), room);
                             break;
                         }
-                    // the trader collision records: a second way, the water each side of a way
                     case "S":
                         {
                             var h = Harbour(int.Parse(f[1])); var p = new LanePath(Points(f, 3));
@@ -1122,21 +895,18 @@ namespace EconomyOverhaul
                             else { var b = h.Berths.FirstOrDefault(x => x.Number == int.Parse(f[2])); if (b != null) b.Second = p; }
                             break;
                         }
-                    // a trade office's wharf berth, the trade fleet's only
                     case "F":
                         {
                             var b = Harbour(int.Parse(f[1])).Berths.FirstOrDefault(x => x.Number == int.Parse(f[2]));
                             if (b != null) b.FleetOnly = true;
                             break;
                         }
-                    // a direct way from the anchorage to a berth
                     case "D":
                         {
                             var b = Harbour(int.Parse(f[1])).Berths.FirstOrDefault(x => x.Number == int.Parse(f[2]));
                             if (b != null) b.Direct = new LanePath(Points(f, 3));
                             break;
                         }
-                    // the straight slide: the way's segment at its berth (way 1, 2, 3)
                     case "SL":
                         {
                             var b = Harbour(int.Parse(f[1])).Berths.FirstOrDefault(x => x.Number == int.Parse(f[2]));
@@ -1156,13 +926,10 @@ namespace EconomyOverhaul
             foreach (var h in harbours.Values) foreach (var b in h.Berths) SetStraights(b);
             Loaded = true;
         }
-        // A berth's ways' straight ends (LanePath.SetStraight): its first and second way from the berth, its direct way from the anchorage to it;
-        // with the slides where its SL records name them (TraderBerth.Slides).
         internal static void SetStraights(TraderBerth b)
         {
             b.Leg?.SetStraight(b, false, (b.Slides & 1) != 0); b.Second?.SetStraight(b, false, (b.Slides & 2) != 0); b.Direct?.SetStraight(b, true, (b.Slides & 4) != 0);
         }
-        // A berth's (or the anchorage's, "A") leg as stored: way 1 its first, 2 its second, 3 a berth's direct way from the anchorage.
         private static LanePath LegOf(string port, string place, int way)
         {
             var h = Harbour(int.Parse(port));
@@ -1173,8 +940,6 @@ namespace EconomyOverhaul
         private static Graph Region(string name) { if (!graphs.TryGetValue(name, out var g)) graphs[name] = g = new Graph(); return g; }
         private static TraderHarbour Harbour(int port) { if (!harbours.TryGetValue(port, out var h)) harbours[port] = h = new TraderHarbour { Port = port }; return h; }
         internal static TraderHarbour HarbourOf(int port) => scrambled != null ? scrambled.HarbourOf(port) : harbours.TryGetValue(port, out var h) ? h : null;
-        // Inside the lagoon a lane is 40 m wide, at sea 120 m: the half-width traders spread over.
-        // On a scrambled map the lagoon ring is gone: 40 m within 800 m of a lagoon port (ScrambledMap.HalfWidth).
         internal static float HalfWidth(Vector2 p) => scrambled != null ? scrambled.HalfWidth(p) : InLagoon(p) ? 20f : 60f;
         internal static bool InLagoon(Vector2 p)
         {
@@ -1190,25 +955,20 @@ namespace EconomyOverhaul
             if (inter.TryGetValue(b + "|" + a, out list)) { reversed = true; return list; }
             return null;
         }
-        // How many lanes a trip may take: 1 inside a region, the pair's two or three between regions, 0 when it has none (the
-        // test port, Saffron Island).
         internal static int Choices(int from, int to)
         {
-            // a scrambled map: one lane per pair of groups; a saved lane is read modulo 1
             if (scrambled != null) return scrambled.Choices(from, to);
             if (!group.TryGetValue(from, out string gf) || !group.TryGetValue(to, out string gt) || !harbours.ContainsKey(from) || !harbours.ContainsKey(to)) return 0;
             if (regionOf[gf] == regionOf[gt]) return 1;
             if (!exit.TryGetValue(gf + ">" + gt, out string nf) || !exit.TryGetValue(gt + ">" + gf, out string nt)) return 0;
             return InterBetween(nf, nt, out _)?.Count ?? 0;
         }
-        // A trip's lanes, from the origin's approach point to the destination's (the shortest way over the region's graph; between
-        // regions to its departure area, one of the pair's lanes, on through the other region's graph). Null when there is none.
         internal static LanePath Trip(int from, int to, int lane)
         {
             if (scrambled != null) return scrambled.Trip(from, to);
             int choices = Choices(from, to); if (choices == 0 || from == to) return null;
             lane = ((lane % choices) + choices) % choices;
-            long key = ((long)from * 1000 + to) * 16 + lane;
+            long key = ((long)from * 1000 + to) * Rules.LaneLimit + lane;
             if (trips.TryGetValue(key, out var cached)) return cached;
             string gf = group[from], gt = group[to], rf = regionOf[gf], rt = regionOf[gt];
             List<Vector2> pts;
@@ -1229,7 +989,6 @@ namespace EconomyOverhaul
             LanePath path = null;
             if (pts != null)
             {
-                // From the approach point exactly (the graph's port node is the routing cell's centre, the same point).
                 pts.Insert(0, harbours[from].Approach); pts.Add(harbours[to].Approach);
                 path = new LanePath(pts);
             }
@@ -1238,31 +997,17 @@ namespace EconomyOverhaul
         }
     }
 
-    // ---- Hulls ----
-    // Each hull's numbers, measured in game: the real ships' roots over the water and their solid boxes, the 17 lantern places and the 8 deck
-    // cargo places with the goods too big for them (the hull's own frame: x to starboard, y up, z to the bow).
-    // The sail plans: the game's own rig record of each capture, embedded as Data/trader_rigs.txt
-    // (outputs/trader_rig_captures/MakeTraderRigs.py makes it). Read by this parser, not JsonUtility (it drops a mod's lists).
-    // Shipyard Expansion's own settings for the sail (a trade fleet ship's lines after its sail line, OfficeFleetApi.RigOf; FleetCompat.PutSails):
-    // Texture its texture when it isn't its prefab's, else null; Angle its angle when it isn't 0 ("angle"), else NaN; Flipped its jib side ("flipped").
     internal sealed class RigSail { internal int Prefab, Mast, Color; internal float Height, Min, Max, ScaleY, ScaleZ; internal string Texture; internal float Angle = float.NaN; internal bool Flipped; }
-    // A sail from another mod on a trade fleet ship (its "modsail" line, OfficeFleetApi.RigOf): its index in PrefabsDirectory.sails, its Sail's
-    // sailName (for the player) and its prefab's object name (the sail as it was when the ship joined: a mod's sails sit at fixed indices, and
-    // Crystal Isles writes 135 and 136 over whatever is there).
     internal sealed class RigModSail { internal int Index; internal string SailName, Object; }
-    // Needs: the plugins (BepInEx GUIDs) a trade fleet ship's rig was read with and can't be put on without (its "needs" lines,
-    // OfficeFleetApi.RigOf; OfficeFleet.Loaded removes a ship whose rig needs one that isn't loaded). ModSails: its sails from other mods,
-    // removed the same way when one is missing (TraderRigs.Missing).
-    internal sealed class RigPlan { internal string Name; internal int Hull; internal int[] Options = new int[0]; internal int[] Locked = new int[0]; internal readonly List<RigSail> Sails = new List<RigSail>(); internal readonly List<string> Needs = new List<string>(); internal readonly List<RigModSail> ModSails = new List<RigModSail>(); }
+    internal sealed class RigPlan { internal string Name; internal int Hull, Lantern = -1; internal int[] Options = new int[0]; internal int[] Locked = new int[0]; internal readonly List<RigSail> Sails = new List<RigSail>(); internal readonly List<string> Needs = new List<string>(); internal readonly List<RigModSail> ModSails = new List<RigModSail>(); internal int[] Colors; }
     internal static class TraderRigs
     {
-        // Sails from index 131 on are other mods' (Shipyard Expansion grows the game's 135 slots to 512 and adds its lug sails at 156-158;
-        // Crystal Isles 135-136, Unstayed Junk Sail Mast 200-201 (131-132 in its older versions), MoreSailwindSails 400-403); the 20 plans use
-        // vanilla sails only, a trade fleet ship's rig may hold any (Check's fleet).
         internal const int FirstModSail = 131;
         private static readonly Dictionary<string, RigPlan> plans = new Dictionary<string, RigPlan>();
         internal static IEnumerable<RigPlan> Plans => plans.Values;
         internal static RigPlan Of(string name) => name != null && plans.TryGetValue(name, out var p) ? p : null;
+        internal static int Lantern(string plan) { if (!Loaded) Load(); return Of(plan)?.Lantern ?? -1; }
+        internal static IEnumerable<int> Lanterns() { if (!Loaded) Load(); return plans.Values.Where(p => p.Lantern >= 0).Select(p => p.Lantern); }
         internal static bool Loaded { get; private set; }
         internal static void Load()
         {
@@ -1277,8 +1022,6 @@ namespace EconomyOverhaul
             foreach (var p in Read(lines)) plans[p.Name] = p;
             Loaded = true;
         }
-        // The plans of a rig text in order, read without touching the trader plans (a trade fleet ship's rig, OfficeFleetApi.RigOf's text, is
-        // read this way: Parse clears the 20 plans).
         internal static List<RigPlan> Read(IEnumerable<string> lines)
         {
             var list = new List<RigPlan>(); RigPlan cur = null;
@@ -1288,19 +1031,17 @@ namespace EconomyOverhaul
                 var f = line.Split(' ');
                 if (f[0] == "plan" && f.Length >= 3)
                 {
-                    cur = new RigPlan { Name = f[1], Hull = int.Parse(f[2]), Options = f.Length > 3 && f[3].Length > 0 ? f[3].Split(',').Select(int.Parse).ToArray() : new int[0],
-                        Locked = f.Length > 4 && f[4] != "-" ? f[4].Split(',').Select(int.Parse).ToArray() : new int[0] };
+                    cur = new RigPlan { Name = f[1], Hull = Content.HullNumber(f[2], "trader_rigs.txt"), Options = f.Length > 3 && f[3].Length > 0 ? f[3].Split(',').Select(int.Parse).ToArray() : new int[0],
+                        Locked = f.Length > 4 && f[4] != "-" ? f[4].Split(',').Select(int.Parse).ToArray() : new int[0], Lantern = f.Length > 5 && int.TryParse(f[5], out int lantern) ? lantern : -1 };
                     list.Add(cur);
                 }
                 else if (f[0] == "sail" && f.Length >= 9 && cur != null)
                     cur.Sails.Add(new RigSail { Prefab = int.Parse(f[1]), Mast = int.Parse(f[2]), Height = F(f[3]), Min = F(f[4]), Max = F(f[5]), Color = int.Parse(f[6]), ScaleY = F(f[7]), ScaleZ = F(f[8]) });
                 else if (f[0] == "needs" && f.Length >= 2 && cur != null) cur.Needs.Add(f[1]);
-                // the sail before it: its Shipyard Expansion texture, the rest of the line (its names hold spaces: "dhow small cloth paint")
+                else if (f[0] == "colors" && f.Length >= 6 && cur != null) cur.Colors = f.Skip(1).Take(5).Select(int.Parse).ToArray();
                 else if (f[0] == "texture" && f.Length >= 2 && cur != null && cur.Sails.Count > 0) cur.Sails[cur.Sails.Count - 1].Texture = line.Substring("texture".Length).Trim();
-                // and its Shipyard Expansion angle and jib side
                 else if (f[0] == "angle" && f.Length >= 2 && cur != null && cur.Sails.Count > 0) cur.Sails[cur.Sails.Count - 1].Angle = F(f[1]);
                 else if (f[0] == "flipped" && cur != null && cur.Sails.Count > 0) cur.Sails[cur.Sails.Count - 1].Flipped = true;
-                // a sail from another mod: "modsail <index> <sailName>|<object name>" (both names hold spaces)
                 else if (f[0] == "modsail" && f.Length >= 3 && cur != null)
                 {
                     string rest = line.Substring("modsail".Length).Trim(); int sp = rest.IndexOf(' '); var names = rest.Substring(sp + 1).Split('|');
@@ -1309,8 +1050,6 @@ namespace EconomyOverhaul
             }
             return list;
         }
-        // The rig text's line for a sail from another mod (OfficeFleetApi.RigOf), from the sail in the game's directory at that index; null for the
-        // game's own sails or an empty slot.
         internal static string ModSailLine(int index)
         {
             if (index < FirstModSail) return null;
@@ -1318,20 +1057,16 @@ namespace EconomyOverhaul
             var go = sails != null && index < sails.Length ? sails[index] : null; var sail = go ? go.GetComponent<Sail>() : null;
             return sail ? "modsail " + index.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + (sail.sailName ?? "").Replace('|', ' ').Trim() + "|" + go.name : null;
         }
-        // Whether that sail is still in this game: its slot holds a Sail of that index with the same object name (Shipyard Expansion's own clean load
-        // drops a sail whose slot is empty from a player's ship, so an empty slot means its mod is gone). null: present; else its name for the player.
         internal static string ModSailMissing(RigModSail m)
         {
             var sails = PrefabsDirectory.instance ? PrefabsDirectory.instance.sails : null;
             var go = sails != null && m.Index >= 0 && m.Index < sails.Length ? sails[m.Index] : null; var sail = go ? go.GetComponent<Sail>() : null;
             return sail && sail.prefabIndex == m.Index && go.name == m.Object ? null : "the sail " + (string.IsNullOrEmpty(m.SailName) ? m.Index.ToString() : m.SailName);
         }
-        // Shipyard Expansion's GUID: a fleet rig read from a hull it changed needs it (its parts at the end of the hull's list, its options at the end
-        // of a part's, its longer masts: the game's LoadData can't put such a rig on the hull without it; Dinghies' davits come after its parts).
         internal const string ShipyardExpansionGuid = "com.nandbrew.shipyardexpansion";
+#pragma warning disable SW016
         internal static bool HasPlugin(string guid) => BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(guid);
-        // The plugins a rig text needs that this game doesn't have, and its other mods' sails that this game doesn't have ("the sail <name>"; none:
-        // an empty list).
+#pragma warning restore SW016
         internal static List<string> Missing(string rig)
         {
             var missing = new List<string>();
@@ -1346,17 +1081,12 @@ namespace EconomyOverhaul
             catch (Exception e) { Plugin.Log?.LogWarning("Trade office: a fleet rig not read (" + e.Message + ")."); }
             return missing;
         }
-        // Shipyard Expansion changed this ship's hull (its own list of the hulls it patched, Plugin.moddedBoats; Shipwright and Transport adds its
-        // copies of them there too, Compat.ShipMods.RegisterWithShipyardExpansion).
         internal static bool ShipyardExpansionChanged(BoatCustomParts parts)
         {
             if (!parts || !HasPlugin(ShipyardExpansionGuid)) return false;
             try { return AccessTools.Field(FleetCompat.TypeOf("ShipyardExpansion.Plugin"), "moddedBoats")?.GetValue(null) is List<BoatCustomParts> modded && modded.Contains(parts); }
             catch (Exception e) { Plugin.Log?.LogWarning("Trade office: Shipyard Expansion's ship list not read (" + e.Message + ")."); return false; }
         }
-        // A plan checked against the game as it runs: each part option exists on the hull, each sail's
-        // prefab is a vanilla sail (for a trade fleet ship, fleet: any sail in the game's directory, one from another mod the same as when the
-        // ship joined), each mast exists. null when it fits, else why not (its traders then keep the stock rig).
         internal static string Check(RigPlan p, BoatCustomParts parts, BoatRefs refs, bool fleet = false)
         {
             if (!parts || !refs) return "the ship has no parts or masts";
@@ -1368,7 +1098,6 @@ namespace EconomyOverhaul
             {
                 if (s.Prefab < 0 || sails == null || s.Prefab >= sails.Length || !sails[s.Prefab] || !sails[s.Prefab].GetComponent<Sail>()) return "sail " + s.Prefab + " is not in the game";
                 if (s.Prefab >= FirstModSail && !fleet) return "sail " + s.Prefab + " is not a vanilla sail";
-                // a sail a copy can't draw (Rules.FleetSailRefused): a fleet ship that joined with one before the refusal keeps the stock rig
                 if (s.Prefab >= FirstModSail && Rules.FleetSailRefused(sails[s.Prefab].GetComponent<Sail>().sailName)) return "sail " + s.Prefab + " (" + sails[s.Prefab].GetComponent<Sail>().sailName + ") can't be drawn on a trader";
                 var mod = s.Prefab >= FirstModSail ? p.ModSails.FirstOrDefault(m => m.Index == s.Prefab) : null;
                 if (mod != null && ModSailMissing(mod) != null) return "sail " + s.Prefab + " is not " + mod.Object + " as when the ship joined";
@@ -1376,15 +1105,8 @@ namespace EconomyOverhaul
             }
             return null;
         }
-        // A new record for each load: other mods' LoadData patches change the record they are given (Unstayed Junk Sail Mast's
-        // index migration), so a kept one is never passed.
-        // The hull parts chosen, from the masts the sails sit on (a capture holds the ship's part options, not the shipyard order's; the shipyard
-        // keeps the chosen parts in ShipyardPartsInstaller.currentOrder.orderedOptions until the order is confirmed, while the sails are put on the
-        // previewed masts at once). For each sail's mast, the part option that switches it on (the option's own object or one of its child objects
-        // above the mast) is chosen; the other parts keep the capture's options. names: the parts changed, "part: option name", for the log.
         internal static int[] MastParts(RigPlan p, BoatCustomParts parts, BoatRefs refs, out string names)
         {
-            // the plan's locked parts (read from pictures of the ships) and the parts set from the masts are kept
             var options = p.Options.ToArray(); var changed = new List<string>(); var locked = new HashSet<int>(p.Locked);
             foreach (var s in p.Sails)
             {
@@ -1401,9 +1123,6 @@ namespace EconomyOverhaul
                     if (found >= 0) locked.Add(i);
                 }
             }
-            // and what those options require (BoatPartOption.requires, as the shipyard checks it: a long-bowsprit forestay needs the
-            // long bowsprit), until nothing changes; at most a pass per part and one more: two requirements wanting different options
-            // of one part not kept would change it back and forth for ever, so the options stay as they are and the clash is logged
             int passes = 0;
             for (bool more = true; more;)
             {
@@ -1417,8 +1136,6 @@ namespace EconomyOverhaul
                         {
                             int j = parts.availableParts[k].partOptions.IndexOf(need);
                             if (j < 0 || options[k] == j || parts.availableParts[k].partOptions.Any(o => o && chosen.requires.Contains(o) && parts.availableParts[k].partOptions.IndexOf(o) == options[k])) continue;
-                            // a kept part is never changed by a requirement: the clash is logged (the stay or mast may be drawn without
-                            // what it leans on)
                             if (locked.Contains(k)) { changed.Add(i + ": " + chosen.optionName + " needs " + need.optionName + " (not changed: " + parts.availableParts[k].partOptions[options[k]].optionName + " kept)"); continue; }
                             options[k] = j; changed.Add(k + ": " + need.optionName + " (required by " + chosen.optionName + ")"); more = true;
                         }
@@ -1430,19 +1147,11 @@ namespace EconomyOverhaul
         internal static SaveBoatCustomizationData Data(RigPlan p) => Data(p, p.Options);
         internal static SaveBoatCustomizationData Data(RigPlan p, int[] options)
         {
-            var d = new SaveBoatCustomizationData { partActiveOptions = options.ToList() };
+            var d = new SaveBoatCustomizationData { partActiveOptions = options.ToList(), customColors = p.Colors != null ? (int[])p.Colors.Clone() : null };
             foreach (var s in p.Sails)
                 d.sails.Add(new SaveSailData { prefabIndex = s.Prefab, mastIndex = s.Mast, installHeight = s.Height, minAngle = s.Min, maxAngle = s.Max, health = 100f, sailColor = s.Color, scaleY = s.ScaleY, scaleZ = s.ScaleZ });
             return d;
         }
-        // A plan put on the game's ship by the game's own LoadData. The plans were captured without Shipyard Expansion, so their heights are on
-        // the game's own masts: with it each sail's height is raised by its mast's added length (its own rule for older saves,
-        // SaveCleaner.ConvertSave), and the hull's Shipyard Expansion sail config ("SEboatSails.<scene>", which its LoadData postfix applies mast
-        // by mast: texture, angle, jib side) is taken out of the mod data first, so the plan's sails keep their own, as captured. The caller
-        // keeps the mod data and puts it back (PlanStep, PutStockBack).
-        // heights: the ship whose masts the added lengths are read from (a trade fleet ship's clone registers a mast only once a part puts it up:
-        // the game's ship it was copied from, TraderHulls.FleetJobStep); null: the ship itself. A rig that needs Shipyard Expansion (RigOf's "needs"
-        // line) was read from a hull it changed, its heights as the game gave them on its longer masts: put on as they are.
         internal static void PutOn(SaveableBoatCustomization custom, RigPlan p, int[] options, BoatRefs heights = null)
         {
             var refs = heights ? heights : custom.GetComponent<BoatRefs>(); var so = custom.GetComponent<SaveableObject>();
@@ -1451,8 +1160,6 @@ namespace EconomyOverhaul
             if (refs && !p.Needs.Contains(ShipyardExpansionGuid)) foreach (var s in d.sails) if (s.mastIndex >= 0 && s.mastIndex < refs.masts.Length) s.installHeight += MastAdded(refs.masts[s.mastIndex]);
             custom.LoadData(d);
         }
-        // The length Shipyard Expansion added to a mast (its mastHeight less the mast's own, ShipyardExpansion.Plugin.mastHeights,
-        // kept by its SaveableBoatCustomization.Awake postfix); 0 without it or for a mast it left alone.
         private static Dictionary<Mast, float> seMastHeights; private static bool seLooked;
         internal static float MastAdded(Mast m)
         {
@@ -1477,113 +1184,122 @@ namespace EconomyOverhaul
 
     internal static class HullData
     {
-        internal static readonly int[] Hulls = { 10, 20, 30, 40, 50, 70, 80, 90 };
-        internal static float Draft(int hull)
+        private static Dictionary<int, HullRow> rows;
+        private static int[] hulls;
+        private static readonly Dictionary<int, Vector3[]> lanterns = new Dictionary<int, Vector3[]>();
+        private static readonly Dictionary<int, Fit[]> fits = new Dictionary<int, Fit[]>();
+        private static readonly Dictionary<string, Vector2> ranges = new Dictionary<string, Vector2>();
+        private static Dictionary<int, HullRow> Rows()
         {
-            switch (hull) { case 10: return -.57f; case 20: return -.48f; case 30: return -.42f; case 40: return -.50f; case 50: return -.44f; case 70: return .78f; case 80: return -.53f; default: return -.60f; }
-        }
-        // Each hull's Crest BoatProbes force multiplier, read from level24: how much the game's own ship sinks per pound aboard
-        // (Rules.CargoSink).
-        internal static float ForceMultiplier(int hull)
-        {
-            switch (hull) { case 10: return 1.7f; case 20: return 11f; case 30: return 30f; case 40: return 2.4f; case 50: return 25f; case 70: return 28f; case 80: return 9f; default: return 1.9f; }
-        }
-        // Solid box length and beam (m).
-        internal static Vector2 Size(int hull)
-        {
-            switch (hull) { case 10: return new Vector2(14.3f, 3.2f); case 20: return new Vector2(22.6f, 5f); case 30: return new Vector2(36.3f, 5.3f); case 40: return new Vector2(14.8f, 4.6f);
-                case 50: return new Vector2(29f, 6.9f); case 70: return new Vector2(32.4f, 6f); case 80: return new Vector2(24.5f, 4.8f); default: return new Vector2(12.9f, 3.2f); }
-        }
-        // The lanterns' centres, measured (the Junk's middle mast's 2.0 m over its cabin's roof).
-        internal static Vector3[] Lanterns(int hull)
-        {
-            switch (hull)
+            if (rows != null) return rows;
+            var all = new Dictionary<int, HullRow>(); lanterns.Clear(); fits.Clear(); ranges.Clear();
+            foreach (var h in Content.Hulls())
             {
-                case 10: return new[] { new Vector3(0, 3.63f, 1.83f) };
-                case 20: return new[] { new Vector3(.02f, 4.41f, 4.30f), new Vector3(.01f, 7.82f, -9.95f) };
-                case 30: return new[] { new Vector3(0, 4.30f, 2.50f), new Vector3(0, 8.25f, -9.01f) };
-                case 40: return new[] { new Vector3(0, 3.84f, -.44f) };
-                case 50: return new[] { new Vector3(0, 7.13f, -6.04f), new Vector3(0, 5.34f, 6.03f) };
-                case 70: return new[] { new Vector3(0, 3.61f, -13.05f), new Vector3(0, 3.69f, 13.04f), new Vector3(0, 8.74f, 2.64f), new Vector3(0, 8.74f, -5.91f) };
-                case 80: return new[] { new Vector3(0, 4.49f, 11.58f), new Vector3(0, 6.05f, 1.72f), new Vector3(0, 5.10f, -9.70f) };
-                default: return new[] { new Vector3(-.30f, 4.73f, 3.57f), new Vector3(0, 6.91f, -4.38f) };
+                all[h.Number] = h;
+                lanterns[h.Number] = h.Places.Where(p => p.Kind == "lantern").Select(p => new Vector3(p.V[0], p.V[1], p.V[2])).ToArray();
+                var f = h.Places.Where(p => p.Kind == "fit").Select(p => F(p.Name, p.V[0], p.V[1], p.V[2] != 0, p.V[3], p.V[4])).ToArray();
+                if (f.Length > 0) fits[h.Number] = f;
+                foreach (var p in h.Places.Where(p => p.Kind == "range")) ranges[h.Number + " " + p.Name] = new Vector2(p.V[0], p.V[1]);
             }
+            return rows = all;
         }
-        // The cargo place: x, the deck's height, z (measured).
-        internal static Vector3 Cargo(int hull)
-        {
-            switch (hull) { case 10: return new Vector3(.13f, 1.07f, .51f); case 20: return new Vector3(.86f, 1.87f, -.03f); case 30: return new Vector3(-.08f, 1.80f, 6.43f); case 40: return new Vector3(.09f, 3.78f, -5.51f);
-                case 50: return new Vector3(.03f, 2.32f, .41f); case 70: return new Vector3(-.03f, 1.19f, 10.18f); case 80: return new Vector3(-.03f, .85f, 4.93f); default: return new Vector3(-.03f, 1.19f, 1.52f); }
-        }
-        // The Junk's cargo lies on its front deck where it fits (Rules.FrontDeckPlace), else in its cabin (Rules.CabinCargoZ), on
-        // the hold floor at 0.85 m (its place's height), along the hull; the goods' fit table is not used for it.
-        internal const int CabinHull = 80;
-        // The goods too big for the place, drawn anyway: by the good's shape (its meshes, across x along, m), laid along or across the hull at
-        // (x, z) on the place's deck, placed with the wheel and helmsman scored as any deck cell (a big good need not keep clear of the helm: up
-        // to 24% of a footprint lies at it).
+        internal static HullRow Row(int hull) => Rows().TryGetValue(hull, out var h) ? h : null;
+        internal static int[] Hulls => hulls ?? (hulls = Content.Hulls().Where(h => h.Mod.Length == 0 || Content.Live(h) && TraderEntry.FleetDefinitions.Current.Any(d => d.Hulls.Contains(h.Number))).Select(h => h.Number).ToArray());
+        private static float Value(float v) => float.IsNaN(v) ? 0f : v;
+        internal static float Draft(int hull) { var h = Row(hull); return h == null ? 0f : Value(h.Draft); }
+        internal static float ForceMultiplier(int hull) { var h = Row(hull); return h == null ? 0f : Value(h.Force); }
+        internal static Vector2 Size(int hull) { var h = Row(hull); return h == null ? Vector2.zero : new Vector2(Value(h.Length), Value(h.Beam)); }
+        internal static Vector3[] Lanterns(int hull) { Rows(); return lanterns.TryGetValue(hull, out var l) ? (Vector3[])l.Clone() : new Vector3[0]; }
+        internal static bool HasCargo(int hull) { var h = Row(hull); return h != null && h.Places.Any(p => p.Kind == "cargo"); }
+        internal static Vector3 Cargo(int hull) { var p = Row(hull)?.Places.FirstOrDefault(x => x.Kind == "cargo"); return p == null ? Vector3.zero : new Vector3(p.V[0], p.V[1], p.V[2]); }
+        internal static bool Cabin(int hull) { var h = Row(hull); return h != null && h.Cabin; }
+        internal static int Class(int hull) { var h = Row(hull); return h == null ? 1 : h.Class; }
+        internal static int Pool(int hull) { var h = Row(hull); return h == null ? 2 : h.Pool; }
+        internal static int LanternItem(int hull) { var h = Row(hull); return h == null ? 110 : h.Lantern; }
+        internal static Vector3? Helm(int hull) { var h = Row(hull)?.Helm; return h == null ? (Vector3?)null : new Vector3(h[0], h[1], h[2]); }
         internal sealed class Fit { internal string Mesh; internal float W, L; internal bool Across; internal float X, Z; }
-        private static readonly Dictionary<int, Fit[]> fits = new Dictionary<int, Fit[]>
-        {
-            { 10, new[] { F("huge_crate", 2.46f, 2.90f, false, 0f, -.04f), F("logs_cargo", 1.28f, 5.10f, false, -.21f, -.74f), F("lumber", .68f, 3.49f, false, .69f, .47f), F("long_package", 1.07f, 1.87f, false, .10f, .48f), F("long_package", 1.79f, 2.15f, false, .14f, .54f) } },
-            { 20, new[] { F("huge_crate", 2.46f, 2.90f, false, .92f, .02f), F("logs_cargo", 1.28f, 5.10f, false, .92f, .92f), F("lumber", .68f, 3.49f, false, .81f, .13f) } },
-            { 30, new[] { F("logs_cargo", 1.28f, 5.10f, true, .07f, 6.49f) } },
-            { 40, new[] { F("huge_crate", 2.46f, 2.90f, false, .16f, -5.46f), F("logs_cargo", 1.28f, 5.10f, false, .75f, -4.96f), F("lumber", .68f, 3.49f, false, .05f, -5.55f), F("long_package", 1.07f, 1.87f, false, .06f, -5.54f), F("long_package", 1.79f, 2.15f, false, .10f, -5.48f) } },
-            { 50, new[] { F("huge_crate", 2.46f, 2.90f, true, .09f, .48f), F("logs_cargo", 1.28f, 5.10f, true, -.02f, .47f), F("lumber", .68f, 3.49f, true, -.01f, .37f), F("long_package", 1.07f, 1.87f, false, 0f, .38f), F("long_package", 1.79f, 2.15f, false, .04f, .44f) } },
-            { 70, new[] { F("logs_cargo", 1.28f, 5.10f, false, .04f, 10.53f) } },
-            { 90, new[] { F("huge_crate", 2.46f, 2.90f, false, .03f, 1.77f), F("logs_cargo", 1.28f, 5.10f, false, .03f, 1.47f), F("lumber", .68f, 3.49f, false, -.48f, 2.07f), F("long_package", 1.07f, 1.87f, false, -.07f, 1.49f), F("long_package", 1.79f, 2.15f, false, -.03f, 1.55f) } },
-        };
         private static Fit F(string mesh, float w, float l, bool across, float x, float z) => new Fit { Mesh = mesh, W = w, L = l, Across = across, X = x, Z = z };
-        // Each fore-and-aft sail's range by its mast, as the game finds it once a game is under way (Mast.CheckInitialAngles: the sail's
-        // collision check), measured. At the start menu, where the templates are taken, the check has not run yet (every range reads
-        // -89..89); the Sanbuq's main lateen turns only 5 degrees to starboard.
-        private static readonly Dictionary<string, Vector2> ranges = new Dictionary<string, Vector2>
+        internal static bool Range(int hull, string mast, out Vector2 range) { Rows(); return ranges.TryGetValue(hull + " " + mast, out range); }
+        internal static Fit FitOf(int hull, string mesh, float w, float l)
         {
-            { "10 mast", new Vector2(-89, 89) }, { "20 mast", new Vector2(-5, 75) }, { "20 mast_002", new Vector2(-89, 55) },
-            { "30 mast_main_0", new Vector2(-89, 60) }, { "30 mast_mizzen_1__raked", new Vector2(-89, 89) }, { "50 mast_Back_0", new Vector2(-40, 40) },
-            { "70 mast_back", new Vector2(-50, 55) }, { "70 mast_front", new Vector2(-55, 65) },
-            { "80 mast_front_", new Vector2(-55, 65) }, { "80 mast_mid_0", new Vector2(-50, 70) }, { "80 mast_mizzen_0", new Vector2(-89, 89) },
-            { "90 mast", new Vector2(-85, 60) }, { "90 mast_001", new Vector2(-55, 55) },
-        };
-        internal static bool Range(int hull, string mast, out Vector2 range) => ranges.TryGetValue(hull + " " + mast, out range);
-        internal static Fit FitOf(int hull, string mesh, float w, float l) =>
-            fits.TryGetValue(hull, out var list) ? list.FirstOrDefault(f => f.Mesh == mesh && Math.Abs(f.W - w) < .03f && Math.Abs(f.L - l) < .03f) : null;
+            Rows(); return fits.TryGetValue(hull, out var list) ? list.FirstOrDefault(f => f.Mesh == mesh && Math.Abs(f.W - w) < .03f && Math.Abs(f.L - l) < .03f) : null;
+        }
+        internal static bool ReadFromShip(int hull, PurchasableBoat boat)
+        {
+            var h = Row(hull); if (h == null) return false;
+            if (!float.IsNaN(h.Length) && !float.IsNaN(h.Beam) && !float.IsNaN(h.Draft) && !float.IsNaN(h.Force)) return true;
+            if (!boat) { Plugin.Log?.LogWarning("Visible traders: hull " + h.Key + " not found in the scene."); return false; }
+            var root = boat.transform; var body = boat.GetComponent<Rigidbody>(); var probes = boat.GetComponent<Crest.BoatProbes>();
+            if (!body || !probes || probes._forcePoints == null || probes._forcePoints.Length == 0)
+            {
+                Plugin.Log?.LogWarning("Visible traders: hull " + h.Key + " not drawn: its ship has no body or buoyancy on its root to read its size from.");
+                return false;
+            }
+            int far = 0;
+            if (float.IsNaN(h.Length) || float.IsNaN(h.Beam))
+            {
+                var sails = root.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToArray();
+                float minX = float.MaxValue, maxX = float.MinValue, minZ = float.MaxValue, maxZ = float.MinValue;
+                var points = new List<Vector3>();
+                foreach (var c in root.GetComponentsInChildren<Collider>(true))
+                {
+                    if (c.isTrigger || !c.enabled || !TraderHulls.ActiveUnder(c.transform, root) || c.GetComponentInParent<Rigidbody>() != body || sails.Any(s => c.transform.IsChildOf(s))) continue;
+                    points.Clear(); Corners(c, root, points);
+                    if (points.Count == 0) continue;
+                    if (points.Any(p => p.magnitude > Rules.HullFar)) { far++; continue; }
+                    foreach (var p in points) { minX = Mathf.Min(minX, p.x); maxX = Mathf.Max(maxX, p.x); minZ = Mathf.Min(minZ, p.z); maxZ = Mathf.Max(maxZ, p.z); }
+                }
+                if (maxZ < minZ) { Plugin.Log?.LogWarning("Visible traders: hull " + h.Key + " not drawn: no solid collider on its ship to read its size from."); return false; }
+                if (float.IsNaN(h.Length)) h.Length = maxZ - minZ;
+                if (float.IsNaN(h.Beam)) h.Beam = maxX - minX;
+            }
+            if (float.IsNaN(h.Force)) h.Force = probes._forceMultiplier;
+            if (float.IsNaN(h.Draft))
+                h.Draft = (float)Rules.FloatHeight(body.mass, probes._forceMultiplier, probes._forcePoints.Select(p => (double)p._offsetPosition.y).ToList(),
+                    probes._forcePoints.Select(p => (double)p._weight).ToList(), Fields.Get<Vector3>(probes, "_centerOfMass").y, probes.transform.lossyScale.y);
+            Plugin.Log?.LogInfo("Visible traders: hull " + h.Key + " read from its ship: " + h.Length.ToString("F2") + " x " + h.Beam.ToString("F2") + " m, root " + h.Draft.ToString("F2") + " m over the water, buoyancy " +
+                h.Force.ToString("F2") + " (colliders farther than " + Rules.HullFar + " m skipped: " + far + ").");
+            return !float.IsNaN(h.Draft);
+        }
+        private static void Corners(Collider c, Transform root, List<Vector3> into)
+        {
+            Vector3 centre, e;
+            if (c is BoxCollider b) { centre = b.center; e = b.size * .5f; }
+            else if (c is CapsuleCollider k) { centre = k.center; e = new Vector3(k.radius, k.radius, k.radius); e[k.direction] = Mathf.Max(k.radius, k.height * .5f); }
+            else if (c is SphereCollider s) { centre = s.center; e = Vector3.one * s.radius; }
+            else if (c is MeshCollider m && m.sharedMesh)
+            {
+                if (m.sharedMesh.isReadable) { foreach (var v in m.sharedMesh.vertices) into.Add(root.InverseTransformPoint(c.transform.TransformPoint(v))); return; }
+                centre = m.sharedMesh.bounds.center; e = m.sharedMesh.bounds.extents;
+            }
+            else return;
+            for (int i = 0; i < 8; i++)
+                into.Add(root.InverseTransformPoint(c.transform.TransformPoint(centre + new Vector3((i & 1) == 0 ? -e.x : e.x, (i & 2) == 0 ? -e.y : e.y, (i & 4) == 0 ? -e.z : e.z))));
+        }
     }
 
-    // A template's sail: its rest pose (as installed: furled in port) and what posing it at any angle needs. Kind: 0 none (no angle control:
-    // it stays at rest), 1 fore-and-aft (lateen, gaff, junk sail), 2 jib, 3 square. A pose turns it from Base about Axis (its own frame) by
-    // Zero + Star x side x the angle out (a square sail: its brace); Zero its centreline (a square yard squared), Star the turn's sign that
-    // puts it out to starboard (the game's force rule picking leeward). Closest: the angle the game lets it be sheeted in to. Lo, Hi: its
-    // range, in the pose's angle. Order: its place from aft among the fore-and-aft sails and jibs, the jibs the foremost (the goosewing order;
-    // -1 for the others). Face: its cloth's face in the sail's rotation frame (from the cloth's rest mesh, one side of it), else the game's
-    // force axis (its up; a yard's right). Yard: a square yard, turned about its local z from squared with its force axis its right: kind 3,
-    // or kind 1 for a junk square trimmed as a fore-and-aft sail (Rules.JunkSquare; its Zero the yard along the centreline, 90 degrees from
-    // squared).
     internal sealed class SailRig
     {
         internal int[] Path; internal Transform T; internal Quaternion Rest, Base; internal Vector3 Axis = Vector3.forward, Face = Vector3.up;
         internal int Kind, Order = -1; internal float Zero, Star = 1, Closest, Lo = -89, Hi = 89; internal bool Yard;
         internal Quaternion At(int side, float angle) => Kind == 0 ? Rest : Base * Quaternion.AngleAxis(Zero + Star * side * angle, Axis);
     }
-    // A template's flag (or any cloth the game drives by its WindClothSimple, which a copy does not keep): its place, the game's
-    // multiplier and what the game drives it by (Drive 0: the wind less its ship's velocity, the ship's flags; 1: its sail's
-    // apparent wind, Sail the sail's index in the template; 2: the wind alone). Without it a copy's flag keeps the push it had when the
-    // template was taken, whatever the wind.
     internal sealed class FlagRig { internal Transform T; internal int[] Path; internal float Mult = 1; internal int Drive, Sail = -1; }
     internal sealed class HullTemplate
     {
         internal int Hull;
         internal readonly List<FlagRig> Flags = new List<FlagRig>();
-        internal string Plan, Key;   // the sail plan (null: the hull's stock rig) and the pool's key (Rules.TraderKey)
-        internal bool Fleet;         // a trade fleet ship's own (Plan and Key "fleet-<its id>": TraderHulls' fleet part)
-        internal int[] Options;      // a fleet ship's: its clone's part options as LoadData left them, read before the template (for the log and the tests)
+        internal string Plan, Key;
+        internal bool Fleet;
+        internal int[] Options;
         internal GameObject Root;
-        internal int Lanterns;   // the lanterns hung on it (the hull's places, a plan's on its own masts: Rules.LanternsOnMasts)
+        internal int Lanterns;
         internal readonly List<SailRig> Sails = new List<SailRig>();
-        internal bool AllSquare;   // every sail a square sail (kind 3): set at sea, on the harbour legs and waiting, furled at a berth or the anchorage, braced to 80 (Rules.AllSquare, Rules.SailsOut)
-        internal bool SquaresKept;   // a square sail and no jib: its square sails set the whole harbour way (Rules.SquaresKept)
+        internal bool AllSquare;
+        internal bool SquaresKept;
         internal bool[] RendererOn;
         internal string Report;
-        internal List<int[]> MergedPaths = new List<int[]>();   // the parts drawn as the merged meshes (TraderHulls.MergeStatic)
+        internal List<int[]> MergedPaths = new List<int[]>();
     }
     internal sealed class TraderCopy
     {
@@ -1593,49 +1309,40 @@ namespace EconomyOverhaul
         internal Renderer[] Renderers;
         internal Behaviour[] Toggled;
         internal Cloth[] Cloths;
-        internal float[] ClothVelocity, ClothAcceleration;   // each cloth's own world velocity and acceleration scales (ClothClock)
+        internal float[] ClothVelocity, ClothAcceleration;
         internal float ClothClockSet = 1;
         internal Light[] Lights;
         internal ParticleSystem[] Flames;
         internal ReefEffectAnimUniversal[] Reefs; internal Animator[] ReefAnimators = new Animator[0];
         internal Sail[] Sails;
         internal Transform[] SailT;
-        internal Cloth[] SailCloths; internal Renderer[] SailClothLooks;   // each sail's cloth and its renderer, by SailT's order (PoseSails)
-        internal Cloth[] FlagCloths = new Cloth[0];   // its flags' cloths, by the template's Flags (VisibleTraders.Trim drives them)
+        internal Cloth[] SailCloths; internal Renderer[] SailClothLooks;
+        internal Cloth[] FlagCloths = new Cloth[0];
         internal Collider[] Colliders;
-        // its ropes (the game's RopeEffect, each with its line; drawn by the game while the copy is shown, TraderHulls.ShowRopes)
         internal RopeEffect[] Ropes = new RopeEffect[0];
-        // its helmsman, one object drawing his outfit's one mesh (TraderHulls.Dress; null without outfits), and the outfit he wears while drawn (-1: none chosen)
         internal MeshFilter HelmLook; internal MeshRenderer HelmRenderer; internal int Outfit = -1;
-        // its speech bubble while shown (TraderBubble), the time it is gone once shrinking (0 while it shows), its line
         internal GameObject Bubble; internal float BubbleGone; internal int BubbleLine = -1;
-        // its kind (TraderBubble.Kind*: a collision line, an apology, a greeting, a close-by line, a berth line) and when it shrinks away by
-        // its time (0: only beyond 60 m)
         internal int BubbleKind; internal float BubbleTill;
         internal GameObject Cargo;
         internal int CargoGood;
         internal bool Shown, Lit;
-        internal BoatState Boat;   // the trader drawn with it, null while it is free
+        internal BoatState Boat;
         internal readonly Dictionary<int, float> Ignored = new Dictionary<int, float>();
-        // its four water samples (bow, stern, both sides), kept with the copy so a trader drawn again makes no new Crest queries
         internal readonly Crest.SampleHeightHelper[] Water = { new Crest.SampleHeightHelper(), new Crest.SampleHeightHelper(), new Crest.SampleHeightHelper(), new Crest.SampleHeightHelper() };
     }
 
-    // The templates (one stripped copy of each hull, inactive) and the pool of copies made from them.
     internal static class TraderHulls
     {
-        private static GameObject holder, helmsman;
-        // each region's lantern (Rules.TraderLantern), its looks only, and its drawn box
+        internal static GameObject holder, helmsman;
         private static readonly Dictionary<int, GameObject> lanterns = new Dictionary<int, GameObject>();
         private static readonly Dictionary<int, Bounds> lanternBoxes = new Dictionary<int, Bounds>();
-        private static Texture2D cleanDirt;
-        // The player's collision layer: the game's own hull player collider stands on it (HullPlayerCollider.Start).
+        internal static Texture2D cleanDirt;
         private const int PlayerHullLayer = 12;
-        private static readonly Dictionary<string, HullTemplate> templates = new Dictionary<string, HullTemplate>();
-        private static readonly Dictionary<string, List<TraderCopy>> pool = new Dictionary<string, List<TraderCopy>>();
-        private static readonly Dictionary<int, GameObject> goodLooks = new Dictionary<int, GameObject>();
-        private static readonly Dictionary<int, KeyValuePair<Quaternion, Bounds>> goodShapes = new Dictionary<int, KeyValuePair<Quaternion, Bounds>>();
-        private static readonly System.Reflection.FieldInfo reefFurled = AccessTools.Field(typeof(ReefEffectAnimUniversal), "isFurled"),
+        internal static readonly Dictionary<string, HullTemplate> templates = new Dictionary<string, HullTemplate>();
+        internal static readonly Dictionary<string, List<TraderCopy>> pool = new Dictionary<string, List<TraderCopy>>();
+        internal static readonly Dictionary<int, GameObject> goodLooks = new Dictionary<int, GameObject>();
+        internal static readonly Dictionary<int, KeyValuePair<Quaternion, Bounds>> goodShapes = new Dictionary<int, KeyValuePair<Quaternion, Bounds>>();
+        internal static readonly System.Reflection.FieldInfo reefFurled = AccessTools.Field(typeof(ReefEffectAnimUniversal), "isFurled"),
             reefMaterial = AccessTools.Field(typeof(ReefEffectAnimUniversal), "unfurledMaterial");
         private static int frames;
         internal static bool Captured { get; private set; }
@@ -1645,29 +1352,23 @@ namespace EconomyOverhaul
         internal static HullTemplate Template(string key) => key != null && templates.TryGetValue(key, out var t) ? t : null;
         internal static IEnumerable<HullTemplate> Templates => templates.Values;
         internal static IEnumerable<TraderCopy> Copies => pool.Values.SelectMany(l => l);
-        private static readonly HashSet<Rigidbody> bodies = new HashSet<Rigidbody>();
+        internal static readonly HashSet<Rigidbody> bodies = new HashSet<Rigidbody>();
         internal static bool IsCopy(Rigidbody body) => body && bodies.Contains(body);
-        // The copies' own cloth drivers, whose cloth resets are skipped (WindClothResetPatch, ReefClothResetPatch)
-        private static readonly HashSet<WindCloth> copyWinds = new HashSet<WindCloth>();
-        private static readonly HashSet<ReefEffectAnimUniversal> copyReefs = new HashSet<ReefEffectAnimUniversal>();
+        internal static readonly HashSet<WindCloth> copyWinds = new HashSet<WindCloth>();
+        internal static readonly HashSet<ReefEffectAnimUniversal> copyReefs = new HashSet<ReefEffectAnimUniversal>();
         internal static bool IsCopy(WindCloth w) => copyWinds.Contains(w);
         internal static bool IsCopy(ReefEffectAnimUniversal r) => copyReefs.Contains(r);
-        private static readonly HashSet<string> Keep = new HashSet<string> {
+        internal static readonly HashSet<string> Keep = new HashSet<string> {
             "MeshFilter", "MeshRenderer", "SkinnedMeshRenderer", "Cloth", "Animator", "LODGroup", "Sail", "SailConnections",
             "WindCloth", "ReefEffectAnimUniversal", "ReefEffectScaleUniversal", "ReefEffectJib", "ReefEffectJunkSail", "ReefEffectSquareBoom",
-            // the ship's ropes, sheets among them, as the game draws them
             "RopeEffect", "LineRenderer" };
 
-        // A few frames into the start menu, every ship has taken its stock sails (Mast.Start) and no save has given any its
-        // player's rig yet: the templates are taken then, or at a game's start if sooner.
         internal static void Poll()
         {
             if (Captured) { if (!PlansDone) PlanStep(); return; }
             if (!SaveLoadManager.instance || !Refs.shiftingWorld) return;
             if (++frames >= 5 && !GameState.playing && !GameState.currentlyLoading) Capture(true);
         }
-        // At a game's start or load (the prefixes below): the stock templates if not taken yet (no plans then: they need frames at the
-        // start menu), and a plan's work still under way put back.
         internal static void Capture() { if (Captured) { if (!PlansDone) StopPlans("the game started before every plan was taken"); return; } Capture(false); }
         private static void Capture(bool atMenu)
         {
@@ -1677,23 +1378,22 @@ namespace EconomyOverhaul
             try
             {
                 LaneMap.Load();
-                VisibleTraders.LookForChaoticWind();
+                TraderSailing.LookForChaoticWind();
                 holder = new GameObject("EconomyOverhaul trader templates"); holder.SetActive(false); Object.DontDestroyOnLoad(holder);
-                helmsman = HelmsmanTemplate();
-                foreach (int prefab in HullData.Hulls.Select(Rules.TraderLantern).Concat(new[] { Rules.TraderLantern("shuttle", 80) }).Distinct())
+                helmsman = TraderOutfits.HelmsmanTemplate();
+                foreach (int prefab in Rules.TraderLanterns())
                 {
                     var lanternPrefab = PrefabsDirectory.instance && PrefabsDirectory.instance.directory.Length > prefab ? PrefabsDirectory.instance.directory[prefab] : null;
                     if (!lanternPrefab) continue;
-                    var look = Visual(lanternPrefab); lanterns[prefab] = look; lanternBoxes[prefab] = ItemBounds(look);
-                    foreach (var l in look.GetComponentsInChildren<Light>(true)) { l.shadows = LightShadows.None; l.enabled = false; }   // no shadow
+                    var look = TraderOutfits.Visual(lanternPrefab); lanterns[prefab] = look; lanternBoxes[prefab] = TraderOutfits.ItemBounds(look);
+                    foreach (var l in look.GetComponentsInChildren<Light>(true)) { l.shadows = LightShadows.None; l.enabled = false; }
                 }
                 cleanDirt = new Texture2D(1, 1); cleanDirt.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f)); cleanDirt.Apply();
                 foreach (int hull in HullData.Hulls)
                 {
-                    try { var t = MakeTemplate(hull, null); if (t != null) { templates[t.Key] = t; Plugin.Log?.LogInfo("Visible traders: hull " + hull + " template " + t.Report); } }
+                    try { if (!HullData.ReadFromShip(hull, Original(hull))) continue; var t = MakeTemplate(hull, null); if (t != null) { templates[t.Key] = t; Plugin.Log?.LogInfo("Visible traders: hull " + hull + " template " + t.Report); } }
                     catch (Exception e) { Plugin.Log?.LogError("Visible traders: the template of hull " + hull + " failed: " + e); }
                 }
-                // the sail plans after them, a few frames each (PlanStep), grouped by hull
                 try
                 {
                     TraderRigs.Load();
@@ -1705,32 +1405,23 @@ namespace EconomyOverhaul
                 catch (Exception e) { planQueue.Clear(); Plugin.Log?.LogError("Visible traders: reading the sail plans failed: " + e); }
             }
             catch (Exception e) { Plugin.Log?.LogError("Visible traders: taking the hull templates failed: " + e); }
-            Plugin.Log?.LogInfo("Visible traders: " + templates.Count + " of 8 hull templates taken in " + sw.ElapsedMilliseconds + " ms (helmsman " + (helmsman ? "yes, " + outfitReport : "none") + ", lanterns " + (lanterns.Count > 0 ? string.Join(", ", lanterns.Keys.Select(k => k.ToString()).ToArray()) : "none") + "); " + planQueue.Count + " sail plans to take.");
+            Plugin.Log?.LogInfo("Visible traders: " + templates.Count + " of " + HullData.Hulls.Length + " hull templates taken in " + sw.ElapsedMilliseconds + " ms (helmsman " + (helmsman ? "yes, " + TraderOutfits.outfitReport : "none") + ", lanterns " + (lanterns.Count > 0 ? string.Join(", ", lanterns.Keys.Select(k => k.ToString()).ToArray()) : "none") + "); " + planQueue.Count + " sail plans to take.");
             planWatch.Reset();
         }
 
-        // ---- The sail plans' templates ----
-        // At the start menu, on the game's own ship of the plan's hull: its rig read (GetData), the plan put on with the game's own LoadData (the
-        // shipyard's Cancel does the same, Shipyard.CancelOrder), two frames for the old sails' deferred destroys and the new sails' Start, the
-        // template taken; after the hull's last plan its own rig put back the same way. Other mods' patches on these calls: Shipyard Expansion
-        // and Unstayed Junk Sail Mast write GameState.modData in LoadData and GetData (SEboatSails.<hull>, their layout keys), so it is kept and
-        // put back as it was; Unstayed Junk Sail Mast changes the record it is given, so each load gets a new one (TraderRigs.Data, Clone). The
-        // stock sails' swing check (Mast.CheckInitialAngles, waiting for the game to start) is stopped with the mast's coroutines before the
-        // first plan (it would log "sail is null!" for the sails taken off) and started again for the sails put back, as Mast.AttachInitialSail
-        // starts it.
         private static readonly Queue<string> planQueue = new Queue<string>();
         private static int planHull = -1, planWait;
         private static string planLoaded;
         private static SaveBoatCustomizationData planStock;
         private static Dictionary<string, string> planModData;
         private static readonly Stopwatch planWatch = new Stopwatch();
-        internal static readonly Dictionary<string, int[]> planOptions = new Dictionary<string, int[]>();   // the part options each plan was put on with
-        internal static readonly Dictionary<int, SaveBoatCustomizationData> StockRigs = new Dictionary<int, SaveBoatCustomizationData>();   // each touched ship's own rig as read, for the tests
+        internal static readonly Dictionary<string, int[]> planOptions = new Dictionary<string, int[]>();
+        internal static readonly Dictionary<int, SaveBoatCustomizationData> StockRigs = new Dictionary<int, SaveBoatCustomizationData>();
         private static readonly System.Reflection.MethodInfo checkInitialAngles = AccessTools.Method(typeof(Mast), "CheckInitialAngles");
         internal static bool PlansDone => planQueue.Count == 0 && planHull < 0;
-        internal static bool TakePlans = true;   // off only for the test's baseline (QA traderrigsbase: the ships for sale untouched)
+        internal static bool TakePlans = true;
         internal static int PlanTemplates => templates.Values.Count(t => t.Plan != null && !t.Fleet);
-        internal static double PlanMs => planWatch.Elapsed.TotalMilliseconds;   // the time spent in the plans' frames, for the tests
+        internal static double PlanMs => planWatch.Elapsed.TotalMilliseconds;
         private static void PlanStep()
         {
             if (GameState.playing || GameState.currentlyLoading) { StopPlans("the game started before every plan was taken"); return; }
@@ -1743,8 +1434,6 @@ namespace EconomyOverhaul
                     string name = planLoaded; planLoaded = null;
                     var t = MakeTemplate(planHull, name);
                     int want = TraderRigs.Of(name)?.Sails.Count ?? 0;
-                    // a plan whose sails did not all go on (a mast left switched off: another mod's hull parts, such as Shipyard Expansion's) is not
-                    // used: its traders keep the stock rig
                     if (t != null && t.Sails.Count < want)
                     {
                         var off = Original(planHull)?.GetComponent<BoatRefs>()?.masts.Where(m => m && m.sails.Count > 0 && !m.gameObject.activeInHierarchy).Select(m => m.name + " under " + FirstOff(m.transform)).ToArray() ?? new string[0];
@@ -1779,7 +1468,6 @@ namespace EconomyOverhaul
             catch (Exception e) { Plugin.Log?.LogError("Visible traders: a sail plan failed: " + e); planLoaded = null; PutStockBack(); }
             finally { planWatch.Stop(); }
         }
-        // The hull's own rig put back on the game's ship, its sails' swing check started again, the mod data as it was.
         private static void PutStockBack()
         {
             int hull = planHull; planHull = -1; planLoaded = null;
@@ -1790,8 +1478,6 @@ namespace EconomyOverhaul
                 var custom = boat ? boat.GetComponent<SaveableBoatCustomization>() : null;
                 if (custom)
                 {
-                    // the mod data as it was first (the plans left the last plan's Shipyard Expansion sail config in it, which its
-                    // LoadData postfix would put on the ship's own sails), and again below
                     if (planModData != null && GameState.modData != null) { GameState.modData.Clear(); foreach (var kv in planModData) GameState.modData[kv.Key] = kv.Value; }
                     custom.LoadData(TraderRigs.Clone(planStock));
                     int checks = 0;
@@ -1808,7 +1494,6 @@ namespace EconomyOverhaul
                 planModData = null; planStock = null;
             }
         }
-        // the first switched-off object from a part up to its ship (for the log)
         private static string FirstOff(Transform t) { string off = null; for (var x = t; x; x = x.parent) { if (!x.gameObject.activeSelf) off = x.name; if (x.GetComponent<BoatRefs>()) break; } return off ?? "none"; }
         private static void StopPlans(string why)
         {
@@ -1817,19 +1502,23 @@ namespace EconomyOverhaul
             if (left > 0) Plugin.Log?.LogWarning("Visible traders: " + left + " sail plans not taken (" + why + "); their traders keep the stock rig.");
         }
 
-        // The game's own ship: the one its save manager registers (a scan of every SaveableObject can find another mod's inactive hull
-        // templates first, taken before the stock sails go on), else one under an active scene root.
-        private static PurchasableBoat Original(int hull)
+        internal static PurchasableBoat Original(int hull)
         {
             var objects = SaveLoadManager.instance ? SaveLoadManager.instance.GetCurrentObjects() : null;
+            var row = HullData.Row(hull);
+            if (row != null && row.Object.Length > 0)
+            {
+                if (objects != null) foreach (var o in objects) if (o && o.name == row.Object && o.GetComponent<PurchasableBoat>() && o.GetComponent<BoatRefs>()) return o.GetComponent<PurchasableBoat>();
+                return null;
+            }
             var registered = objects != null && hull < objects.Length && objects[hull] ? objects[hull].GetComponent<PurchasableBoat>() : null;
             if (registered && registered.GetComponent<BoatRefs>()) return registered;
             foreach (var s in Resources.FindObjectsOfTypeAll<SaveableObject>())
                 if (s && s.sceneIndex == hull && s.gameObject.scene.IsValid() && s.transform.root.gameObject.activeSelf && s.GetComponent<PurchasableBoat>() && s.GetComponent<BoatRefs>()) return s.GetComponent<PurchasableBoat>();
             return null;
         }
-        private static bool ActiveUnder(Transform t, Transform root) { for (var c = t; c && c != root; c = c.parent) if (!c.gameObject.activeSelf) return false; return true; }
-        private static int[] IndexPath(Transform t, Transform root) { var l = new List<int>(); for (var c = t; c && c != root; c = c.parent) l.Insert(0, c.GetSiblingIndex()); return l.ToArray(); }
+        internal static bool ActiveUnder(Transform t, Transform root) { for (var c = t; c && c != root; c = c.parent) if (!c.gameObject.activeSelf) return false; return true; }
+        internal static int[] IndexPath(Transform t, Transform root) { var l = new List<int>(); for (var c = t; c && c != root; c = c.parent) l.Insert(0, c.GetSiblingIndex()); return l.ToArray(); }
         internal static Transform FindIndex(Transform root, int[] path) { var c = root; foreach (int i in path) { if (i >= c.childCount) return null; c = c.GetChild(i); } return c; }
 
         private sealed class SailData
@@ -1837,7 +1526,6 @@ namespace EconomyOverhaul
             internal int[] Path; internal string Kind = "none"; internal float Min, Max, Closest, CloseL = float.NaN; internal Vector3 Axis, InitEuler; internal Quaternion InitRot;
             internal bool Furled, Junk; internal Material Unfurled; internal int[] ClothPath;
         }
-        // The sails of the game's own ship as installed (vt_dress' ReadSails): each one's control and range.
         private static List<SailData> ReadSails(PurchasableBoat boat, int hull, bool plan)
         {
             var list = new List<SailData>(); var root = boat.transform;
@@ -1853,7 +1541,6 @@ namespace EconomyOverhaul
                 if (a)
                 {
                     d.Kind = "angle"; d.Closest = a.limitBothClosestAngle; d.InitEuler = Fields.Get<Vector3>(a, "initialEulerAngles");
-                    // a plan's sails keep the range of its capture (LoadSail gives it them), the stock ones the measured range
                     if (!plan && s.transform.parent && HullData.Range(hull, s.transform.parent.name, out var range)) { d.Min = range.x; d.Max = range.y; }
                 }
                 else if (j.Length > 0)
@@ -1863,7 +1550,6 @@ namespace EconomyOverhaul
                     d.InitRot = Fields.Get<Quaternion>(j[0].jibAngleMaster, "initialLocalRot");
                 }
                 else if (s.GetComponent<SquareAngleMaster>()) { d.Kind = "square"; d.Junk = Rules.JunkSquare(s.prefabIndex) || s.name.IndexOf("square junk", StringComparison.OrdinalIgnoreCase) >= 0; }
-                // a sail furled now (a ship for sale) shows the empty material on its cloth: the copy must keep the real one
                 var reef = s.GetComponent<ReefEffectAnimUniversal>();
                 if (reef && s.cloth && reefFurled != null && (bool)reefFurled.GetValue(reef))
                 {
@@ -1874,19 +1560,14 @@ namespace EconomyOverhaul
             return list;
         }
 
-        // A sail's rig (the self-trim; the rules in Rules.TrimOut and on): a fore-and-aft sail turns about its hinge from the centreline (the turn
-        // that lays its force axis, its up, most across the hull), a jib about its hinge from its rest, a square yard about its local z from
-        // squared (the game's own SquareAngleMaster turn); the side a turn puts it to leeward by the game's force rule with the wind abeam.
         private static SailRig Rig(Transform t, SailData d, Vector3 fwd, Vector3 right, bool allSquare)
         {
             var keep = t.localRotation;
             var rig = new SailRig { T = t, Rest = keep, Base = keep };
             if (d.Max > d.Min) { rig.Lo = d.Min; rig.Hi = d.Max; }
-            // a junk square: the fore-and-aft rule from the yard along the centreline, sheeted in to 0 (Rules.JunkSquare)
             if (d.Kind == "square") { var e = t.localEulerAngles; rig.Kind = d.Junk ? 1 : 3; rig.Yard = true; rig.Base = Quaternion.Euler(e.x, e.y, 0f); }
             else if (d.Kind == "angle")
             {
-                // Euler(x, y, z + a) = Euler(x, y, z) x a turn of a about the local z
                 var cur = t.localEulerAngles; float baseZ = d.InitEuler.sqrMagnitude < 1e-6f ? cur.z : d.InitEuler.z;
                 rig.Kind = 1; rig.Base = Quaternion.Euler(cur.x, cur.y, baseZ); rig.Closest = Mathf.Abs(d.Closest);
             }
@@ -1900,7 +1581,6 @@ namespace EconomyOverhaul
             Vector3 Force() => rig.Yard ? t.right : t.up;
             if (rig.Kind != 3)
             {
-                // a junk square's centreline is 90 degrees from squared, past a -35..35 yard's range (posed there anyway)
                 float across = -1f, from = rig.Yard ? -90f : rig.Lo, to = rig.Yard ? 90f : rig.Hi;
                 for (float a = from; a <= to; a += .5f)
                 {
@@ -1914,14 +1594,11 @@ namespace EconomyOverhaul
             foreach (float s in new[] { 1f, -1f })
             {
                 t.localRotation = rig.Base * Quaternion.AngleAxis(rig.Zero + s * 30f, rig.Axis);
-                var n = Force(); n.y = 0; n = n.normalized; if (Vector3.Dot(n, right) < 0) n = -n;   // the wind abeam over the port side
+                var n = Force(); n.y = 0; n = n.normalized; if (Vector3.Dot(n, right) < 0) n = -n;
                 float drive = Vector3.Dot(n, fwd);
                 if (drive > bestDrive) { bestDrive = drive; rig.Star = s; }
             }
             t.localRotation = keep;
-            // the most each way it is posed out (80 a fore-and-aft sail or jib, a yard 70; a yard 80 on a trader with square sails only,
-            // Rules.AllSquareBraceMost), even past its range: where the range is smaller the sail is drawn through what it would meet (listed in
-            // the report)
             float most = (float)(rig.Kind == 3 ? Rules.SquareBraceMost(allSquare) : Rules.TrimMost);
             foreach (int side in new[] { 1, -1 })
             {
@@ -1930,10 +1607,6 @@ namespace EconomyOverhaul
             }
             return rig;
         }
-        // A sail's face from its cloth's rest mesh, which may be double-sided: the triangles facing the way of the largest one, their summed
-        // normal; taken when it is flat enough (its sum at least half their area), turned into the sail's rotation frame. The mesh's points are in
-        // its bind space: to the world through a bone and its bind pose (its root bone, which the furl does not move; through the renderer's own
-        // transform every face comes out 90 degrees off). The Junk's jib's face lies 66 degrees off its up.
         private static void ReadFace(SailRig rig, System.Text.StringBuilder why)
         {
             var cl = rig.T.GetComponentInChildren<Cloth>(true); var r = cl ? cl.GetComponent<SkinnedMeshRenderer>() : null; var m = r ? r.sharedMesh : null;
@@ -1962,10 +1635,7 @@ namespace EconomyOverhaul
             why.Append(rig.T.name + " its force axis (" + fail + ")");
         }
 
-        private static readonly List<string> pastLimit = new List<string>();   // the trim angles past their sail's range, for the report
-        // A plan's lantern places on the masts its parts switched on (the game's own masts, BoatRefs.masts: the ones standing, not
-        // the stays, bowsprits or topmasts; each axis from the mast's transform, its up kept where it leans under 45 degrees, else
-        // upright), by Rules.LanternsOnMasts; the report names each mast and its lantern.
+        private static readonly List<string> pastLimit = new List<string>();
         private static Vector3[] LanternsOnMasts(PurchasableBoat boat, int hull, out string why)
         {
             var root = boat.transform; var refs = boat.GetComponent<BoatRefs>();
@@ -1979,39 +1649,33 @@ namespace EconomyOverhaul
                 return new double[] { p.x, p.y, p.z, u.x, u.y, u.z };
             }).ToList();
             var stock = HullData.Lanterns(hull).Select(v => new double[] { v.x, v.y, v.z }).ToList();
-            var placed = Rules.LanternsOnMasts(stock, axes).Select(a => new Vector3((float)a[0], (float)a[1], (float)a[2])).ToArray();
+            var placed = Rules.LanternsOnMasts(stock, axes, stock.Count == 0 ? Rules.LanternHeight : double.NaN).Select(a => new Vector3((float)a[0], (float)a[1], (float)a[2])).ToArray();
             why = " on " + string.Join(", ", masts.Select(m => m.name).ToArray()) + " at " + string.Join(" ", placed.Select(v => v.ToString("F2")).ToArray());
             return placed;
         }
 
         private static HullTemplate MakeTemplate(int hull, string plan) => MakeTemplate(Original(hull), hull, plan, Rules.TraderKey(plan, hull), null);
-        // From a given ship under a given key: a trade fleet ship's clone (FleetClone), whose wheels' scripts were taken off it (wheels: their places).
-        private static HullTemplate MakeTemplate(PurchasableBoat boat, int hull, string plan, string key, IList<Transform> wheels)
+        internal static HullTemplate MakeTemplate(PurchasableBoat boat, int hull, string plan, string key, IList<Transform> wheels)
         {
             if (!boat) { Plugin.Log?.LogWarning("Visible traders: hull " + hull + " not found in the scene."); return null; }
             var root = boat.transform;
             var sails = ReadSails(boat, hull, plan != null);
             pastLimit.Clear();
-            // a plan's hull parts that differ from the stock rig's (the lantern and cargo places were measured on the stock parts)
             string partsDiffer = "";
             if (plan != null && planOptions.TryGetValue(plan, out var used) && planStock != null)
                 partsDiffer = string.Join(" ", Enumerable.Range(0, used.Length).Where(i => i >= planStock.partActiveOptions.Count || planStock.partActiveOptions[i] != used[i])
                     .Select(i => i + ":" + (i < planStock.partActiveOptions.Count ? planStock.partActiveOptions[i].ToString() : "-") + ">" + used[i]).ToArray());
             var wheel = wheels != null ? wheels.FirstOrDefault(w => w && ActiveUnder(w, root))
                 : boat.GetComponentsInChildren<GPButtonSteeringWheel>(true).Where(w => ActiveUnder(w.transform, root)).Select(w => w.transform).FirstOrDefault();
-            Vector3 wheelAt = wheel ? root.InverseTransformPoint(wheel.position) : new Vector3(0, 2, -HullData.Size(hull).x * .3f);
+            Vector3 wheelAt = wheel ? root.InverseTransformPoint(wheel.position) : HullData.Helm(hull) ?? new Vector3(0, 2, -HullData.Size(hull).x * .3f);
             var lanternAt = HullData.Lanterns(hull); string lanternWhy = "";
-            if (plan != null) lanternAt = LanternsOnMasts(boat, hull, out lanternWhy);
+            if (plan != null || lanternAt.Length == 0) lanternAt = LanternsOnMasts(boat, hull, out lanternWhy);
             var copy = Object.Instantiate(boat.gameObject, holder.transform, true);
             copy.name = boat.gameObject.name + " (trader)";
             var t = new HullTemplate { Hull = hull, Plan = plan, Key = key, Root = copy };
-            // every hull as the game builds it (the Junk with its cabin)
             string build = plan ?? "stock";
-            // sails: the rest pose as installed (furled in port) and what the self-trim needs to pose each at any angle (Rig), its
-            // face (ReadFace) and its place in the goosewing order (from aft, the jibs the foremost)
             Vector3 fwd = copy.transform.forward, right = copy.transform.right; fwd.y = 0; right.y = 0; fwd.Normalize(); right.Normalize();
             var faces = new System.Text.StringBuilder();
-            // square sails only (kind 3 is a square that is not a junk square: Rig)
             bool allSquare = Rules.AllSquare(sails.Select(d => d.Kind == "square" && !d.Junk ? 3 : 0));
             foreach (var d in sails)
             {
@@ -2026,30 +1690,21 @@ namespace EconomyOverhaul
                     var reef = st.GetComponent<ReefEffectAnimUniversal>(); if (reef && reef.furledSail) reef.furledSail.enabled = false;
                 }
             }
-            // the hull independent of the game's ship (sharing its materials, it would show that ship's damage, dirt and sail colour), no mooring
-            // ropes, no purchase paper
-            int materials = OwnMaterials(copy);
-            // the paper first: it is found by its place in the ship, which DropMooring's removals renumber (its path would then lead to the part
-            // after it)
+            int materials = HullStrip.OwnMaterials(copy, !FleetCopies.IsFleetClone(boat));
             var paper = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(boat) as GameObject;
-            bool paperOff = DropPaper(copy, root, paper);
-            int ropes = DropMooring(copy);
-            // the game's own hull collider for the player (HullPlayerCollider: its hull's mesh, on the player's layer), read before
-            // the scripts are stripped
+            bool paperOff = HullStrip.DropPaper(copy, root, paper);
+            int ropes = HullStrip.DropMooring(copy);
             var hullForPlayer = copy.GetComponentsInChildren<HullPlayerCollider>(true).Select(p => p.GetComponent<MeshCollider>()).FirstOrDefault(m => m && m.sharedMesh);
-            // a hull without one (the Jong): its largest solid mesh collider outside the sails
             if (!hullForPlayer)
             {
                 var sailRoots = copy.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToArray();
                 hullForPlayer = copy.GetComponentsInChildren<MeshCollider>(true).Where(m => m.sharedMesh && !m.isTrigger && !m.name.Contains("walk") && !m.name.Contains("embark") && !sailRoots.Any(s => m.transform.IsChildOf(s)))
-                    .OrderByDescending(Volume).FirstOrDefault();
+                    .OrderByDescending(HullStrip.Volume).FirstOrDefault();
             }
-            var hullT = hullForPlayer ? hullForPlayer.transform : null;   // kept by reference: dropping parts changes the order numbers
+            var hullT = hullForPlayer ? hullForPlayer.transform : null;
             var playerHullMesh = hullForPlayer ? hullForPlayer.sharedMesh : null;
-            int frozenRopes = DropClothRopes(copy);
-            var notDrawn = ReefAndAnchorRopes(copy);   // read while the game's rope controllers are still on it
-            // its flags as the game drives them (FlagRig), read before Strip takes their WindClothSimple off; none under a sail (its
-            // cloth is the sail's own WindCloth's)
+            int frozenRopes = HullStrip.DropClothRopes(copy);
+            var notDrawn = HullStrip.ReefAndAnchorRopes(copy);
             {
                 var sailRoots = copy.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToArray();
                 foreach (var w in copy.GetComponentsInChildren<WindClothSimple>(true))
@@ -2059,15 +1714,12 @@ namespace EconomyOverhaul
                     t.Flags.Add(new FlagRig { T = w.transform, Mult = w.staticMultiplier, Drive = w.shipRigidbody ? 0 : sail >= 0 ? 1 : 2, Sail = sail });
                 }
             }
-            int removed = Strip(copy);
-            int dropped = DropParts(copy);
-            int ropeLines = TrimRopes(copy, notDrawn, out int ropesOff, out int reefAnchor);
-            int colliders = TrimColliders(copy);
-            // no walk collider (layer 8; the Dhow, Cog, Junk and Kakam have one): the game keeps a ship's apart from it, and its shipyard sail check
-            // outlines any it meets (ShipyardSailColChecker.OnTriggerEnter, layer 8 only), which throws in ObstructionOutline with a trader's
+            int removed = HullStrip.Strip(copy);
+            int dropped = HullStrip.DropParts(copy);
+            int ropeLines = HullStrip.TrimRopes(copy, notDrawn, out int ropesOff, out int reefAnchor);
+            int colliders = HullStrip.TrimColliders(copy);
             foreach (var c in copy.GetComponentsInChildren<Collider>(true).Where(c => c.gameObject.layer == 8).ToList()) { Object.DestroyImmediate(c); colliders--; }
-            int unbound = DropUnbound(copy);
-            // the player meets the trader as the game's NPC boats: its hull collider on the player's layer, moving with it; no boarding
+            int unbound = HullStrip.DropUnbound(copy);
             bool forPlayer = false;
             if (hullT && playerHullMesh)
             {
@@ -2078,7 +1730,6 @@ namespace EconomyOverhaul
             }
             else
             {
-                // no hull mesh collider at all (the Jong): the hull's own solid colliders kept above, copied on the player's layer
                 var sailRoots = copy.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToArray();
                 foreach (var c in copy.GetComponentsInChildren<Collider>(true).Where(c => !c.isTrigger && !sailRoots.Any(s => c.transform.IsChildOf(s))).ToList())
                 {
@@ -2092,7 +1743,6 @@ namespace EconomyOverhaul
                     forPlayer = true;
                 }
             }
-            // each sail's place in the template as it is now (dropping parts changes the children's order numbers)
             t.Sails.RemoveAll(s => !s.T);
             t.AllSquare = Rules.AllSquare(t.Sails.Select(s => s.Kind));
             t.SquaresKept = Rules.SquaresKept(t.Sails.Select(s => s.Kind));
@@ -2103,9 +1753,7 @@ namespace EconomyOverhaul
             for (int i = 0; i < trimmed.Count; i++) trimmed[i].Order = i;
             string trim = string.Join(", ", t.Sails.Select(s => s.T.name + " " + (s.Kind == 1 ? (s.Yard ? "fore-and-aft (junk square)" : "fore-and-aft") : s.Kind == 2 ? "jib" : s.Kind == 3 ? "square" : "none") +
                                                                (s.Order >= 0 ? " " + s.Order + ", in to " + s.Closest.ToString("F0") : "")).ToArray());
-            foreach (var c in copy.GetComponentsInChildren<Collider>(true)) if (c.CompareTag("Boat")) c.tag = "Untagged";   // no Boat tag
-            // not interpolated: the drawn place is set every frame (VisibleTraders.Place; an interpolated body slides up to 135 m during a world
-            // shift); the game's continuous modes are not for kinematic bodies (Unity warns once a body, and per copy)
+            foreach (var c in copy.GetComponentsInChildren<Collider>(true)) if (c.CompareTag("Boat")) c.tag = "Untagged";
             foreach (var rb in copy.GetComponentsInChildren<Rigidbody>(true))
             {
                 if (rb.collisionDetectionMode == CollisionDetectionMode.Continuous || rb.collisionDetectionMode == CollisionDetectionMode.ContinuousDynamic)
@@ -2113,16 +1761,12 @@ namespace EconomyOverhaul
                 rb.isKinematic = true; rb.interpolation = RigidbodyInterpolation.None; rb.detectCollisions = true;
             }
             foreach (var s in copy.GetComponentsInChildren<Sail>(true)) s.enabled = false;
-            // its animators (the sails' furling) stand still while nothing of it is drawn (a hidden copy's renderers are off)
             foreach (var a in copy.GetComponentsInChildren<Animator>(true)) a.cullingMode = AnimatorCullingMode.CullCompletely;
-            // the helmsman at the wheel (Shipwright's offset, in the hull's frame; static)
             if (helmsman)
             {
                 var h = Object.Instantiate(helmsman, copy.transform, false); h.name = "helmsman"; h.SetActive(true);
                 h.transform.localPosition = wheelAt + new Vector3(0f, -1f, -.7f); h.transform.localRotation = Quaternion.identity;
             }
-            // a lantern on every mast, its region's (Rules.TraderLantern), at the measured places, unlit; a plan's on its own masts
-            // (Rules.LanternsOnMasts)
             int lanternKind = Rules.TraderLantern(plan, hull);
             if (lanterns.TryGetValue(lanternKind, out var lantern) && lantern)
                 foreach (var at in lanternAt)
@@ -2130,49 +1774,40 @@ namespace EconomyOverhaul
                     var l = Object.Instantiate(lantern, copy.transform, false); l.name = "lantern"; l.SetActive(true);
                     l.transform.localPosition = at - lanternBoxes[lanternKind].center; t.Lanterns++;
                 }
-            int merged = MergeStatic(copy, t);
-            int undrawnOff = DropUndrawn(copy, out int undrawnEmpty);
-            // each place in the template again, as dropping parts changes the children's order numbers
+            int merged = HullStrip.MergeStatic(copy, t);
+            int undrawnOff = HullStrip.DropUndrawn(copy, out int undrawnEmpty);
             foreach (var s in t.Sails) s.Path = IndexPath(s.T, copy.transform);
             foreach (var f in t.Flags) f.Path = IndexPath(f.T, copy.transform);
-            t.MergedPaths = mergedParts.Where(x => x).Select(x => IndexPath(x, copy.transform)).ToList();
+            t.MergedPaths = HullStrip.mergedParts.Where(x => x).Select(x => IndexPath(x, copy.transform)).ToList();
             t.RendererOn = copy.GetComponentsInChildren<Renderer>(true).Select(r => r.enabled).ToArray();
-            copy.SetActive(false);   // a copy made from it wakes only where it is put
+            copy.SetActive(false);
             t.Report = "(" + build + ", from " + boat.name + (boat.gameObject.activeInHierarchy ? ", active" : ", inactive") + "): " + t.Sails.Count + " sails, " + removed + " components removed, " + dropped + " parts dropped, " + colliders + " solid colliders kept, " +
-                       t.RendererOn.Length + " renderers (" + merged + " static parts merged: " + mergeWhy + "; never drawn taken off: " + undrawnOff + " renderers, " + undrawnEmpty + " empty objects), wheel at " + wheelAt.ToString("F2") + "; sail ranges " + string.Join(", ", sails.Select(s => s.Kind + " " + s.Min.ToString("F0") + ".." + s.Max.ToString("F0")).ToArray()) +
+                       t.RendererOn.Length + " renderers (" + merged + " static parts merged: " + HullStrip.mergeWhy + "; never drawn taken off: " + undrawnOff + " renderers, " + undrawnEmpty + " empty objects), wheel at " + wheelAt.ToString("F2") + "; sail ranges " + string.Join(", ", sails.Select(s => s.Kind + " " + s.Min.ToString("F0") + ".." + s.Max.ToString("F0")).ToArray()) +
                        "; " + materials + " materials its own, " + ropes + " mooring parts and " + unbound + " meshes bound outside it taken off, ropes drawn " + ropeLines +
                        " (" + reefAnchor + " reef and anchor ropes and " + ropesOff + " not drawn on it taken off, " + frozenRopes + " cloth ropes as captured taken off), purchase paper " + (paperOff ? "taken off" : "none") +
-                       ", player collider " + (forPlayer ? "yes" : "none") + ", lantern " + lanternKind + lanternWhy + "; drawn outside the hull: " + Outside(copy, hull) +
+                       ", player collider " + (forPlayer ? "yes" : "none") + ", lantern " + lanternKind + lanternWhy + "; drawn outside the hull: " + HullStrip.Outside(copy, hull) +
                        "; sails trimmed (kind, goosewing order from aft, sheeted in): " + trim + (t.AllSquare ? " (square sails only: never furled under way, furled at a berth or the anchorage, braced to " + Rules.AllSquareBraceMost.ToString("F0") + ")" : t.SquaresKept ? " (no jib: square sails set on the harbour legs)" : "") + "; their faces: " + faces +
                        "; trimmed past the range: " + (pastLimit.Count > 0 ? string.Join(", ", pastLimit.ToArray()) : "none") +
                        "; flags driven: " + (t.Flags.Count > 0 ? string.Join(", ", t.Flags.Select(f => f.T.name + " " + (f.Drive == 0 ? "its apparent wind" : f.Drive == 1 ? "sail " + f.Sail : "the wind") + " x" + f.Mult.ToString("F2")).ToArray()) : "none") + (plan != null ? "; parts unlike the stock rig: " + (partsDiffer.Length > 0 ? partsDiffer : "none") : "");
             return t;
         }
-
-        // The hull's static parts drawn as one mesh per material (with 9 traders drawn their 720 renderers cost 2.5 ms a
-        // frame, shadows off saved nothing and the 477 parts under 3 m 2.65 ms: the count of renderers, not their triangles). Merged:
-        // a plain part (its object holds only a mesh, its renderer and colliders: nothing a script reads), drawn, with a readable mesh
-        // and a material on each sub-mesh, not mirrored, not under anything that moves or is switched at run time (a sail's posed
-        // transform, a sail, cloth, an animator, an LOD group, the furled sail looks, the lanterns, the helmsman). Grouped by
-        // material, shadow and probe settings and layer; the parts keep their meshes and colliders, their renderers are removed.
-        // Every copy shares the template's merged meshes. Returns the count of parts merged.
-        internal static bool MergeParts = true;   // off only for the test's look and cost against the parts unmerged (QA vtcost2nomerge)
-        private static string mergeWhy = "";
-        private static List<Transform> mergedParts = new List<Transform>();
-        private static int MergeStatic(GameObject copy, HullTemplate t)
+    }
+    internal static class HullStrip
+    {
+        internal static bool MergeParts = true;
+        internal static string mergeWhy = "";
+        internal static List<Transform> mergedParts = new List<Transform>();
+        internal static int MergeStatic(GameObject copy, HullTemplate t)
         {
             var root = copy.transform; mergeWhy = ""; mergedParts = new List<Transform>();
             if (copy.GetComponent<Animator>()) { mergeWhy = "an animator on the root"; return 0; }
             var moving = new HashSet<Transform>(t.Sails.Where(s => s.T).Select(s => s.T));
             foreach (var c in copy.GetComponentsInChildren<Sail>(true)) moving.Add(c.transform);
             foreach (var c in copy.GetComponentsInChildren<Cloth>(true)) moving.Add(c.transform);
-            // an animator holding every sail is the model's own (each hull's model root has one: its sails' reef animations, played by
-            // ReefEffectAnimUniversal on bones under the sails, which stay apart): its other parts do not move (vtcost2's pose check)
             var sailTs = copy.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToList();
             foreach (var c in copy.GetComponentsInChildren<Animator>(true))
                 if (sailTs.Count == 0 || !sailTs.All(s => s.IsChildOf(c.transform))) moving.Add(c.transform);
             foreach (var c in copy.GetComponentsInChildren<LODGroup>(true)) moving.Add(c.transform);
-            // a rope turns both its ends toward each other each frame (RopeEffect.UpdateTension)
             foreach (var c in copy.GetComponentsInChildren<RopeEffect>(true)) { moving.Add(c.transform); if (c.attachment) moving.Add(c.attachment); }
             foreach (var c in copy.GetComponentsInChildren<ReefEffectAnimUniversal>(true)) if (c.furledSail) moving.Add(c.furledSail.transform);
             var culprits = new Dictionary<string, int>();
@@ -2192,7 +1827,7 @@ namespace EconomyOverhaul
             int off = 0, notPlain = 0, moves = 0, unreadable = 0, odd = 0, mirrored = 0;
             foreach (var r in copy.GetComponentsInChildren<MeshRenderer>(true))
             {
-                if (r.GetType() != typeof(MeshRenderer) || !r.enabled || !ActiveUnder(r.transform, root)) { off++; continue; }
+                if (r.GetType() != typeof(MeshRenderer) || !r.enabled || !TraderHulls.ActiveUnder(r.transform, root)) { off++; continue; }
                 if (!Plain(r.gameObject)) { notPlain++; continue; }
                 if (Moves(r.transform)) { moves++; continue; }
                 var mesh = r.GetComponent<MeshFilter>()?.sharedMesh; var mats = r.sharedMaterials;
@@ -2208,7 +1843,6 @@ namespace EconomyOverhaul
                 }
                 parts.Add(r);
             }
-            // (the skinned parts, ropes, are left skinned: every one has a bone on a sail's moving rig)
             mergeWhy = parts.Count + " mergeable; left apart: " + off + " off, " + notPlain + " with scripts or other parts, " + moves + " moving or switched, " + unreadable +
                        " meshes not readable, " + odd + " without a mesh or a material per sub-mesh, " + mirrored + " mirrored; moving under " +
                        string.Join(", ", culprits.OrderByDescending(k => k.Value).Take(6).Select(k => k.Key + " x" + k.Value).ToArray());
@@ -2218,30 +1852,27 @@ namespace EconomyOverhaul
                 var look = looks[g.Key]; var mat = look.sharedMaterials[g.Value[0].subMeshIndex];
                 var mesh = new Mesh { name = "merged " + mat.name };
                 if (g.Value.Sum(c => (long)c.mesh.vertexCount) > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+#pragma warning disable SW043
                 mesh.CombineMeshes(g.Value.ToArray(), true, true);
+#pragma warning restore SW043
                 var go = new GameObject(mesh.name) { layer = look.gameObject.layer };
                 go.transform.SetParent(root, false);
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
                 var mr = go.AddComponent<MeshRenderer>(); mr.sharedMaterial = mat;
                 mr.shadowCastingMode = look.shadowCastingMode; mr.receiveShadows = look.receiveShadows; mr.lightProbeUsage = look.lightProbeUsage; mr.reflectionProbeUsage = look.reflectionProbeUsage;
             }
-            mergedParts = parts.Select(r => r.transform).ToList();   // for the test's check that none of them moves (HullTemplate.MergedPaths)
+            mergedParts = parts.Select(r => r.transform).ToList();
             foreach (var r in parts) Object.DestroyImmediate(r);
             return parts.Count;
         }
-        // What the copy holds and never draws: every loaded object costs each save, as the game's unload walks them all.
-        // Taken off: a renderer that is off or under something off, on an object holding nothing but a mesh and a renderer, unless something still reads it; a mesh with no renderer left; then any object
-        // left with nothing on it and no children (the merged parts' shells among them). "Reads it": the fields of every script kept on the copy (the sails' furled looks, ropes' attachments, a sail's parts),
-        // a skinned mesh's bones, a cloth's colliders, an LOD group's renderers, a joint's body. Only ReefEffectAnimUniversal (furledSail), WindCloth (on its own object, which holds a script) and RopeEffect
-        // switch a renderer on, and the reef clips switch none. Returns the renderers taken off.
-        private static int DropUndrawn(GameObject copy, out int empty)
+        internal static int DropUndrawn(GameObject copy, out int empty)
         {
             var root = copy.transform; int off = 0; empty = 0;
             var read = new HashSet<Object>();
             foreach (var c in copy.GetComponentsInChildren<Component>(true)) if (c) MarkReads(c, read);
             foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
             {
-                if (r.enabled && ActiveUnder(r.transform, root)) continue;
+                if (r.enabled && TraderHulls.ActiveUnder(r.transform, root)) continue;
                 if (read.Contains(r) || read.Contains(r.gameObject)) continue;
                 bool plain = true;
                 foreach (var k in r.GetComponents<Component>()) if (!(k is Transform || k is MeshFilter || k is MeshRenderer || k is SkinnedMeshRenderer)) { plain = false; break; }
@@ -2249,11 +1880,10 @@ namespace EconomyOverhaul
                 Object.DestroyImmediate(r); off++;
             }
             foreach (var f in copy.GetComponentsInChildren<MeshFilter>(true)) if (!f.GetComponent<Renderer>() && !read.Contains(f)) Object.DestroyImmediate(f);
-            // what the renderers just taken off read (their bones) reads nothing now
             read.Clear();
             foreach (var c in copy.GetComponentsInChildren<Component>(true)) if (c) MarkReads(c, read);
             var all = copy.GetComponentsInChildren<Transform>(true);
-            for (int i = all.Length - 1; i >= 0; i--)   // children first: a parent left with none goes in the same pass
+            for (int i = all.Length - 1; i >= 0; i--)
             {
                 var t = all[i];
                 if (t == root || t.childCount > 0 || t.GetComponents<Component>().Length > 1 || read.Contains(t) || read.Contains(t.gameObject)) continue;
@@ -2290,7 +1920,6 @@ namespace EconomyOverhaul
                 foreach (var x in list) MarkValue(x, read, depth);
                 return;
             }
-            // a script's own serialized class or struct, as a sail's connections may hold parts in one
             if (depth < 3 && type.IsSerializable && type.Namespace != "UnityEngine")
                 foreach (var f in ScriptFields(type)) { object v; try { v = f.GetValue(value); } catch { continue; } MarkValue(v, read, depth + 1); }
         }
@@ -2308,11 +1937,7 @@ namespace EconomyOverhaul
             if (!(c is MonoBehaviour)) return;
             foreach (var f in ScriptFields(c.GetType())) { object v; try { v = f.GetValue(c); } catch { continue; } MarkValue(v, read, 0); }
         }
-        // Its own copy of every material (cloned once each, so parts that shared one still share it), the hull's dirt a clean texture
-        // (CleanableObject.Start's own fallback) and the damage overlay as on an undamaged hull (HullDamageTexture.UpdateMaterial at
-        // no damage): the game's ship changes its own materials in play (its damage, its dirt, a sail's colour), and a copy that
-        // shared them would show them.
-        private static int OwnMaterials(GameObject copy)
+        internal static int OwnMaterials(GameObject copy, bool stock)
         {
             var own = new Dictionary<Material, Material>();
             foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
@@ -2321,7 +1946,11 @@ namespace EconomyOverhaul
                 for (int i = 0; i < mats.Length; i++)
                 {
                     if (!mats[i]) continue;
-                    if (!own.TryGetValue(mats[i], out var m)) { m = new Material(mats[i]); m.name = mats[i].name + " (trader)"; own[mats[i]] = m; }
+                    if (!own.TryGetValue(mats[i], out var m))
+                    {
+                        m = new Material(mats[i]); m.name = mats[i].name + " (trader)"; own[mats[i]] = m;
+                        if (stock) CustomShipPaintCompat.Unswap(m);
+                    }
                     mats[i] = m; changed = true;
                 }
                 if (changed) r.sharedMaterials = mats;
@@ -2329,7 +1958,7 @@ namespace EconomyOverhaul
             foreach (var c in copy.GetComponentsInChildren<CleanableObject>(true))
             {
                 var r = c.GetComponent<Renderer>(); if (!r || !r.sharedMaterial) continue;
-                r.sharedMaterial.mainTexture = cleanDirt;
+                r.sharedMaterial.mainTexture = TraderHulls.cleanDirt;
             }
             foreach (var d in copy.GetComponentsInChildren<HullDamageTexture>(true))
             {
@@ -2340,12 +1969,29 @@ namespace EconomyOverhaul
             }
             return own.Count;
         }
-        // The mooring set (rope ends, hanging ropes, coils) and any rope end or length adjuster elsewhere on the ship: a trader is
-        // never moored.
-        private static int DropMooring(GameObject copy)
+        internal static void Unpaint()
+        {
+            var before = CustomShipPaintCompat.Before; HashSet<Transform> roots = null;
+            foreach (var t in TraderHulls.templates.Values)
+            {
+                if (t.Fleet || !t.Root) continue;
+                CustomShipPaintCompat.Unswap(t.Root);
+                if (before != null && before.Count > 0) (roots ?? (roots = new HashSet<Transform>())).Add(t.Root.transform);
+            }
+            if (roots == null) return;
+            foreach (var list in TraderHulls.pool.Values) foreach (var c in list) if (c.Go && c.Template != null && !c.Template.Fleet) roots.Add(c.Go.transform);
+            foreach (var kv in before)
+            {
+                var r = kv.Key; if (!r || kv.Value == null) continue;
+                var x = r.transform; while (x && !roots.Contains(x)) x = x.parent;
+                if (!x) continue;
+                foreach (var m in r.sharedMaterials) if (m && m.name.EndsWith(" (override)", StringComparison.Ordinal) && Array.IndexOf(kv.Value, m) < 0) Object.Destroy(m);
+                r.sharedMaterials = kv.Value;
+            }
+        }
+        internal static int DropMooring(GameObject copy)
         {
             var parts = new HashSet<GameObject>();
-            // the mooring set whole, from the ship's own child that holds it ("mooring set prefb")
             foreach (var s in copy.GetComponentsInChildren<MooringSet>(true))
             {
                 var top = s.transform; while (top.parent && top.parent != copy.transform) top = top.parent;
@@ -2353,28 +1999,21 @@ namespace EconomyOverhaul
             }
             foreach (var r in copy.GetComponentsInChildren<PickupableBoatMooringRope>(true)) parts.Add(r.gameObject);
             foreach (var a in copy.GetComponentsInChildren<MooringRopeLengthAdjuster>(true)) parts.Add(a.gameObject);
-            // the hanging ropes lie outside the set on the copy (the Dhow's four mooring_rope_hanger): by the game's own names
             foreach (var t in copy.GetComponentsInChildren<Transform>(true)) if (t.name.StartsWith("mooring_rope")) parts.Add(t.gameObject);
             int n = 0;
             foreach (var g in parts) if (g && g != copy && !parts.Any(p => p && p != g && g.transform.IsChildOf(p.transform))) { Object.DestroyImmediate(g); n++; }
             return n;
         }
-        // The ship's purchase sign (PurchasableBoat.purchaseUI, "purchase boat UI": its paper, button and text), by its place in the
-        // ship (point 6).
-        private static bool DropPaper(GameObject copy, Transform original, GameObject paper)
+        internal static bool DropPaper(GameObject copy, Transform original, GameObject paper)
         {
             var signs = new List<Transform>();
-            if (paper && paper.transform.IsChildOf(original)) { var t = FindIndex(copy.transform, IndexPath(paper.transform, original)); if (t) signs.Add(t); }
-            // and every other sign by the game's name (the Sanbuq carries two)
+            if (paper && paper.transform.IsChildOf(original)) { var t = TraderHulls.FindIndex(copy.transform, TraderHulls.IndexPath(paper.transform, original)); if (t) signs.Add(t); }
             signs.AddRange(copy.GetComponentsInChildren<Transform>(true).Where(x => x.name.StartsWith("purchase boat UI")));
             int n = 0;
             foreach (var t in signs.Distinct().ToList()) if (t && t != copy.transform) { Object.DestroyImmediate(t.gameObject); n++; }
             return n > 0;
         }
-        // A mesh bound to bones outside the copy draws where those bones are, at the game's ship (a rope end moored to a dock leaves
-        // the ship: PickupableBoatMooringRope.MoorTo puts it under the shifting world from Sailwind 0.40, under the dock's spring up
-        // to 0.39.2; the dock's spring is read from mooredToSpring, Pledges.MooredTo): taken off.
-        private static int DropUnbound(GameObject copy)
+        internal static int DropUnbound(GameObject copy)
         {
             int n = 0;
             foreach (var s in copy.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -2385,22 +2024,14 @@ namespace EconomyOverhaul
             }
             return n;
         }
-        // The game's cloth ropes (its "cloth ropes" setting: RopeEffect.Start makes one for each rope, under the rope's parent, and
-        // places its bones along the rope every frame) as the game's ship had them when the template was taken: frozen there, they
-        // would stand where its sail lay, not where the copy's is posed (on the small Dhow a rope from the bow over the mast's top to
-        // the yard's resting end). A copy's own ropes make their own, as the game does.
-        private static int DropClothRopes(GameObject copy)
+        internal static int DropClothRopes(GameObject copy)
         {
             int n = 0;
             foreach (var c in copy.GetComponentsInChildren<ClothRope>(true).ToList()) if (c && c.gameObject != copy) { Object.DestroyImmediate(c.gameObject); n++; }
             return n;
         }
-        // The reef (halyard) and anchor ropes by the game's own parts: the rope of each reef winch's controller
-        // (RopeControllerSailReef, and each sail's SailConnections.reefController), the ropes a sail's reef line runs on from the
-        // mast (SailConnections.mastReefAttachment, mastReefAttExtension), the anchor winch's rope and its rope to the anchor
-        // (RopeControllerAnchor and its anchorRope). Not drawn on a trader.
         private static readonly System.Reflection.FieldInfo anchorRopeField = AccessTools.Field(typeof(RopeControllerAnchor), "anchorRope");
-        private static HashSet<RopeEffect> ReefAndAnchorRopes(GameObject copy)
+        internal static HashSet<RopeEffect> ReefAndAnchorRopes(GameObject copy)
         {
             var set = new HashSet<RopeEffect>();
             void Add(Component c) { var r = c ? c.GetComponent<RopeEffect>() : null; if (r) set.Add(r); }
@@ -2409,13 +2040,7 @@ namespace EconomyOverhaul
             foreach (var s in copy.GetComponentsInChildren<SailConnections>(true)) { Add(s.reefController); Add(s.mastReefAttachment); Add(s.mastReefAttExtension); }
             return set;
         }
-        // The ship's ropes kept as the game draws them (RopeEffect: a line, or a cloth rope under the setting, from its place to its
-        // attachment), so they follow the copy's posed sails; the sheets among them. Taken off: the reef and anchor ropes
-        // (ReefAndAnchorRopes), and a rope not drawn on the copy (switched off, or ending on a part not drawn or outside it, such as the
-        // ship's own unused sail). Drawn taut (the game's sheet pulled in, RopeControllerSailAngle at no slack: length 1 of 1, a straight
-        // line): the controllers that set the slack are gone. Drawn by the game while the copy is shown (TraderHulls.ShowRopes). Returns the
-        // ropes kept.
-        private static int TrimRopes(GameObject copy, HashSet<RopeEffect> notDrawn, out int off, out int reefAnchor)
+        internal static int TrimRopes(GameObject copy, HashSet<RopeEffect> notDrawn, out int off, out int reefAnchor)
         {
             off = 0; reefAnchor = 0; int kept = 0; var root = copy.transform;
             foreach (var r in copy.GetComponentsInChildren<RopeEffect>(true))
@@ -2427,7 +2052,7 @@ namespace EconomyOverhaul
                     Object.DestroyImmediate(r); if (line) Object.DestroyImmediate(line);
                     reefAnchor++; continue;
                 }
-                if (!ActiveUnder(r.transform, root) || !a || !a.IsChildOf(root) || !ActiveUnder(a, root))
+                if (!TraderHulls.ActiveUnder(r.transform, root) || !a || !a.IsChildOf(root) || !TraderHulls.ActiveUnder(a, root))
                 {
                     var line = r.GetComponent<LineRenderer>();
                     Object.DestroyImmediate(r); if (line) Object.DestroyImmediate(line);
@@ -2436,13 +2061,10 @@ namespace EconomyOverhaul
                 r.currentRopeLength = 1f; r.totalRopeLength = 1f;
                 kept++;
             }
-            // a line no rope draws would stay where the game's ship had it (its points are in the world)
             foreach (var l in copy.GetComponentsInChildren<LineRenderer>(true)) if (!l.GetComponent<RopeEffect>()) { Object.DestroyImmediate(l); off++; }
             return kept;
         }
-        // The parts drawn more than 3 m outside the hull's box (its length and beam round its root), sails apart: for the log, so
-        // a stray part shows in the first look (point 7).
-        private static string Outside(GameObject copy, int hull)
+        internal static string Outside(GameObject copy, int hull)
         {
             var size = HullData.Size(hull); var sails = copy.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToArray();
             var names = new List<string>();
@@ -2459,8 +2081,7 @@ namespace EconomyOverhaul
             return names.Count == 0 ? "none" : names.Count + " (" + string.Join(", ", names.Take(8).ToArray()) + ")";
         }
 
-        // Every behaviour, trigger, joint, body, sound, light and line removed but what draws the hull and its sails.
-        private static int Strip(GameObject root)
+        internal static int Strip(GameObject root)
         {
             int destroyed = 0;
             for (int pass = 0; pass < 6; pass++)
@@ -2475,9 +2096,6 @@ namespace EconomyOverhaul
             }
             return destroyed;
         }
-        // Unity refuses to remove a component that another one on its object requires ([RequireComponent]) and logs an error for
-        // each try (about 1,700 of them): such a component waits for a later pass, after what requires it is gone, so the same
-        // components end up removed.
         private static readonly Dictionary<Type, Type[]> requires = new Dictionary<Type, Type[]>();
         private static Type[] Requires(Type t)
         {
@@ -2491,7 +2109,7 @@ namespace EconomyOverhaul
             return requires[t] = list.ToArray();
         }
         private static readonly List<Component> siblings = new List<Component>();
-        private static bool Required(Component c)
+        internal static bool Required(Component c)
         {
             var type = c.GetType();
             c.GetComponents(siblings);
@@ -2509,15 +2127,13 @@ namespace EconomyOverhaul
             if (c is Rigidbody) return c.gameObject == root || c.GetComponent<Sail>();
             if (c is HingeJoint) return c.GetComponent<Sail>();
             if (c is Joint) return false;
-            if (Keep.Contains(n)) return true;
+            if (TraderHulls.Keep.Contains(n)) return true;
             return c.GetType().Assembly.GetName().Name == "Crest" && n.StartsWith("Register");
         }
-        // The parts not installed (inactive) dropped, but inside a sail (its furled look may be switched on later); and any part
-        // drawn more than 200 m across (a Shipyard Expansion part on the Jong is drawn tens of km off).
-        private static int DropParts(GameObject root)
+        internal static int DropParts(GameObject root)
         {
             var sailRoots = root.GetComponentsInChildren<Sail>(true).Select(s => s.transform).ToArray();
-            var off = root.GetComponentsInChildren<Transform>(true).Where(t => t != root.transform && !t.gameObject.activeSelf && ActiveUnder(t.parent, root.transform) &&
+            var off = root.GetComponentsInChildren<Transform>(true).Where(t => t != root.transform && !t.gameObject.activeSelf && TraderHulls.ActiveUnder(t.parent, root.transform) &&
                 !sailRoots.Any(s => t.IsChildOf(s))).ToList();
             foreach (var t in off) if (t) Object.DestroyImmediate(t.gameObject);
             int huge = 0;
@@ -2530,15 +2146,12 @@ namespace EconomyOverhaul
             }
             return off.Count + huge;
         }
-        // Only the hull's main solid parts collide (the player's ships meet a wall; other ships are made to pass through, which
-        // takes a call per pair): the root's capsule and the 15 largest other colliders on the root body; none on the sails.
-        private static int TrimColliders(GameObject root)
+        internal static int TrimColliders(GameObject root)
         {
             var body = root.GetComponent<Rigidbody>();
             var all = root.GetComponentsInChildren<Collider>(true).Where(c => !c.isTrigger).ToList();
             var keep = new HashSet<Collider>();
             var capsule = root.GetComponents<CapsuleCollider>().FirstOrDefault(c => !c.isTrigger); if (capsule) keep.Add(capsule);
-            // the masts' capsules the sails' cloth collides with stay (a cloth with a destroyed collider in its list)
             foreach (var cl in root.GetComponentsInChildren<Cloth>(true))
             {
                 if (cl.capsuleColliders != null) foreach (var c in cl.capsuleColliders) if (c) keep.Add(c);
@@ -2549,13 +2162,12 @@ namespace EconomyOverhaul
             foreach (var c in all) if (!keep.Contains(c)) Object.DestroyImmediate(c);
             return keep.Count;
         }
-        // The nearest component of a kind on t or its parents up to root (GetComponentInParent skips inactive objects here).
         private static T Parent<T>(Transform t, Transform root) where T : Component
         {
             for (var c = t; c; c = c.parent) { var k = c.GetComponent<T>(); if (k) return k; if (c == root) break; }
             return null;
         }
-        private static float Volume(Collider c)
+        internal static float Volume(Collider c)
         {
             var s = c.transform.lossyScale; float k = Mathf.Abs(s.x * s.y * s.z);
             if (c is BoxCollider b) return b.size.x * b.size.y * b.size.z * k;
@@ -2564,25 +2176,20 @@ namespace EconomyOverhaul
             if (c is MeshCollider m && m.sharedMesh) { var z = m.sharedMesh.bounds.size; return z.x * z.y * z.z * k; }
             return 0;
         }
-
-        // The helmsman from the game's own NPC boats, static, in his pose, dressed in an outfit of the game's NPCs. Every person in the game is
-        // one model (Modular NPC: its clothes under Modular_Characters, ~720 parts, about 15 switched on, and its bones under Root); an outfit is
-        // which parts are on and their material, set by hand in its scene. The outfits of every Modular NPC of the main scene (the port dudes and
-        // the NPC boats' sailors, loaded at sea too) are read once and kept in memory only, never saved. The template keeps only the model's own
-        // parts (another child, such as Talkative NPCs' speech bubble or the game's empty mesh combiner, goes) and of its clothes those some
-        // outfit wears, switched off; Dress switches a copy's on.
-        // Mesh, MeshMaterials: the outfit's worn parts as one mesh in his pose, made when it is first worn (Dress, BakeOutfit).
+    }
+    internal static class TraderOutfits
+    {
         internal sealed class Outfit { internal int Kind; internal int[] Parts; internal Material[][] Materials; internal Mesh[] Meshes; internal string From; internal Mesh Mesh; internal Material[] MeshMaterials; }
         private static readonly List<Outfit> outfits = new List<Outfit>();
-        private static string[] helmParts = new string[0];   // the rig's clothes, as paths under it
-        private static Mesh[] helmMeshes = new Mesh[0];      // and their own meshes
-        private static GameObject helmRig;   // the one full model, its clothes off, kept only to make the outfits' meshes; null without outfits
-        private static string outfitReport = "no outfits read";
+        private static string[] helmParts = new string[0];
+        private static Mesh[] helmMeshes = new Mesh[0];
+        internal static GameObject helmRig;
+        internal static string outfitReport = "no outfits read";
         internal static IList<Outfit> Outfits => outfits;
         private static Transform NpcRoot(Transform t) { for (var c = t; c; c = c.parent) if (c.Find("Modular_Characters")) return c; return null; }
         private static string PathUnder(Transform t, Transform root) { var l = new List<string>(); for (var c = t; c && c != root; c = c.parent) l.Insert(0, c.name); return string.Join("/", l.ToArray()); }
         private static IEnumerable<SkinnedMeshRenderer> Clothes(Transform root) { var mc = root.Find("Modular_Characters"); return mc ? mc.GetComponentsInChildren<SkinnedMeshRenderer>(true) : Enumerable.Empty<SkinnedMeshRenderer>(); }
-        private static GameObject HelmsmanTemplate()
+        internal static GameObject HelmsmanTemplate()
         {
             NPCAnimations source = null;
             foreach (var b in Resources.FindObjectsOfTypeAll<NPCBoatController>())
@@ -2594,14 +2201,13 @@ namespace EconomyOverhaul
             outfits.Clear(); helmParts = new string[0];
             Transform rootT = NpcRoot(source.transform);
             if (!rootT) { rootT = source.transform; for (var c = source.transform; c; c = c.parent) if (c.name == "Modular NPC") { rootT = c; break; } }
-            // the outfits: each Modular NPC's worn clothes (on under it, with a mesh) and their materials, alike ones counted once
             var read = new List<KeyValuePair<string[], Material[][]>>(); var froms = new List<string>(); var meshes = new List<Mesh[]>(); var boneCounts = new List<int[]>(); var keys = new HashSet<string>(); int npcs = 0;
             if (NpcRoot(source.transform))
                 foreach (var npc in Resources.FindObjectsOfTypeAll<NPCAnimations>())
                 {
                     if (!npc || npc.gameObject.scene != rootT.gameObject.scene) continue;
                     var root = NpcRoot(npc.transform); if (!root) continue;
-                    var worn = Clothes(root).Where(r => r.sharedMesh && ActiveUnder(r.transform, root)).Select(r => new KeyValuePair<string, SkinnedMeshRenderer>(PathUnder(r.transform, root), r)).OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
+                    var worn = Clothes(root).Where(r => r.sharedMesh && TraderHulls.ActiveUnder(r.transform, root)).Select(r => new KeyValuePair<string, SkinnedMeshRenderer>(PathUnder(r.transform, root), r)).OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
                     if (worn.Count == 0) continue;
                     npcs++;
                     string key = string.Join("|", worn.Select(p => p.Key + "=" + string.Join(",", p.Value.sharedMaterials.Select(m => m ? m.GetInstanceID().ToString() : "-").ToArray())).ToArray());
@@ -2610,14 +2216,13 @@ namespace EconomyOverhaul
                     meshes.Add(worn.Select(p => p.Value.sharedMesh).ToArray()); boneCounts.Add(worn.Select(p => p.Value.bones.Length).ToArray());
                     froms.Add(root.parent ? root.parent.name : root.name);
                 }
-            var go = Object.Instantiate(rootT.gameObject, holder.transform, false); go.name = "helmsman template";
+            var go = Object.Instantiate(rootT.gameObject, TraderHulls.holder.transform, false); go.name = "helmsman template";
             bool modular = go.transform.Find("Modular_Characters");
             if (modular) foreach (var child in go.transform.Cast<Transform>().ToList()) if (child.name != "Modular_Characters" && child.name != "Root") Object.DestroyImmediate(child.gameObject);
             foreach (var c in go.GetComponentsInChildren<Component>(true))
-                if (c && !(c is Transform) && !(c is Renderer) && !(c is MeshFilter) && !Required(c)) { try { Object.DestroyImmediate(c); } catch { } }
+                if (c && !(c is Transform) && !(c is Renderer) && !(c is MeshFilter) && !HullStrip.Required(c)) { try { Object.DestroyImmediate(c); } catch { } }
             if (modular && read.Count > 0)
             {
-                // its clothes: those some outfit wears kept (switched off, drawn when switched on), the rest dropped
                 var wanted = new HashSet<string>(read.SelectMany(o => o.Key));
                 var mine = new Dictionary<string, SkinnedMeshRenderer>(); int twins = 0;
                 foreach (var r in Clothes(go.transform)) { string p = PathUnder(r.transform, go.transform); if (mine.ContainsKey(p)) twins++; else mine[p] = r; }
@@ -2629,7 +2234,6 @@ namespace EconomyOverhaul
                 {
                     var paths = read[o].Key;
                     if (paths.Any(p => !index.ContainsKey(p))) { missing++; continue; }
-                    // a part whose mesh differs from the helmsman's at that place wears the NPC's own (the same rig: its bone count alike)
                     var own = new Mesh[paths.Length];
                     for (int k = 0; k < paths.Length; k++)
                         if (meshes[o][k] != mine[paths[k]].sharedMesh) { unlike++; if (boneCounts[o][k] == mine[paths[k]].bones.Length) own[k] = meshes[o][k]; else unfit++; }
@@ -2649,28 +2253,23 @@ namespace EconomyOverhaul
             }
             else
             {
-                // no outfits: the sailor's own clothes kept, the others dropped
-                foreach (var t in go.GetComponentsInChildren<Transform>(true).Where(t => t != go.transform && !t.gameObject.activeSelf && ActiveUnder(t.parent, go.transform)).ToList())
+                foreach (var t in go.GetComponentsInChildren<Transform>(true).Where(t => t != go.transform && !t.gameObject.activeSelf && TraderHulls.ActiveUnder(t.parent, go.transform)).ToList())
                     if (t) Object.DestroyImmediate(t.gameObject);
                 outfitReport = "no outfits read (his own clothes)";
             }
             foreach (var s in go.GetComponentsInChildren<SkinnedMeshRenderer>(true)) s.updateWhenOffscreen = true;
             go.transform.localPosition = Vector3.zero; go.transform.localRotation = Quaternion.identity;
             if (outfits.Count == 0) return go;
-            // He never moves, so a copy needs no bones or clothes parts (993 objects each on 74 templates and copies). Each
-            // holds one object drawing its outfit's one mesh. The full model stays once, for making those meshes: active (its bones only: its clothes are off, so it draws nothing), as a part baked
-            // under the switched-off holder is not known to work.
             var first = go.transform.Find(helmParts[0]).GetComponent<Renderer>();
             var rigHolder = new GameObject("EconomyOverhaul helmsman rig"); Object.DontDestroyOnLoad(rigHolder);
             go.transform.SetParent(rigHolder.transform, false); go.SetActive(true); helmRig = go;
             var plain = new GameObject("helmsman template") { layer = first.gameObject.layer };
-            plain.transform.SetParent(holder.transform, false);
+            plain.transform.SetParent(TraderHulls.holder.transform, false);
             plain.AddComponent<MeshFilter>();
             var look = plain.AddComponent<MeshRenderer>();
             look.shadowCastingMode = first.shadowCastingMode; look.receiveShadows = first.receiveShadows; look.lightProbeUsage = first.lightProbeUsage; look.reflectionProbeUsage = first.reflectionProbeUsage;
             return plain;
         }
-        // A copy's helmsman put in an outfit: its mesh and materials, the mesh made when the outfit is first worn.
         internal static void Dress(TraderCopy c, int outfit)
         {
             if (!c.HelmLook || outfit < 0 || outfit >= outfits.Count) return;
@@ -2679,8 +2278,6 @@ namespace EconomyOverhaul
             c.HelmLook.sharedMesh = o.Mesh; c.HelmRenderer.sharedMaterials = o.MeshMaterials;
             c.Outfit = outfit;
         }
-        // An outfit on a whole NPC copy (the trade office's clerk, TradeOffice.cs): its clothes off, the outfit's parts on with their meshes and
-        // materials (the parts' paths are under the model's root, Modular NPC, as on the helmsman's rig). False when there are no outfits.
         internal static bool DressWhole(Transform modelRoot, int outfit)
         {
             if (!modelRoot || outfit < 0 || outfit >= outfits.Count || helmParts.Length == 0) return false;
@@ -2694,8 +2291,7 @@ namespace EconomyOverhaul
             }
             return true;
         }
-        internal static double BakeMsMax;   // the longest an outfit's mesh took, for the tests
-        // The outfit's worn parts in his pose as one mesh, a sub-mesh per material. BakeMesh gives a part's vertices in its own place and turn with its scale already applied, so it is placed with no scale.
+        internal static double BakeMsMax;
         private static void BakeOutfit(Outfit o, int index)
         {
             var sw = Stopwatch.StartNew();
@@ -2719,7 +2315,6 @@ namespace EconomyOverhaul
                     list.Add(new CombineInstance { mesh = baked, subMeshIndex = sub, transform = place });
                 }
             }
-            // Merged by hand: the model's material picks each colour through a second UV channel, which Mesh.CombineMeshes doesn't keep (the clothes come out pale).
             var whole = new Mesh { name = "helmsman outfit " + index };
             var vertices = new List<Vector3>(); var normals = new List<Vector3>(); var tangents = new List<Vector4>();
             var uvs = new[] { new List<Vector2>(), new List<Vector2>(), new List<Vector2>(), new List<Vector2>() }; var triangles = new List<List<int>>();
@@ -2750,16 +2345,15 @@ namespace EconomyOverhaul
             Plugin.Log?.LogInfo("Visible traders: outfit " + index + " (from " + o.From + ") made one mesh in " + sw.Elapsed.TotalMilliseconds.ToString("F2") + " ms: " + o.Parts.Length + " parts, " + whole.vertexCount + " vertices, " + order.Count + " materials.");
         }
 
-        // A prefab's looks only (meshes, renderers, lights, particles), as an inactive template.
-        private static GameObject Visual(GameObject prefab)
+        internal static GameObject Visual(GameObject prefab)
         {
-            var go = Object.Instantiate(prefab, holder.transform, false);
+            var go = Object.Instantiate(prefab, TraderHulls.holder.transform, false);
             for (int pass = 0; pass < 6; pass++)
             {
                 int now = 0;
                 foreach (var c in go.GetComponentsInChildren<Component>(true))
                 {
-                    if (!c || c is Transform || c is MeshFilter || c is Renderer || c is Light || c is ParticleSystem || c is LODGroup || Required(c)) continue;
+                    if (!c || c is Transform || c is MeshFilter || c is Renderer || c is Light || c is ParticleSystem || c is LODGroup || HullStrip.Required(c)) continue;
                     try { Object.DestroyImmediate(c); if (!c) now++; } catch { }
                 }
                 if (now == 0) break;
@@ -2767,14 +2361,13 @@ namespace EconomyOverhaul
             go.transform.localPosition = Vector3.zero;
             return go;
         }
-        // An item's drawn box in its own frame, its own turn and scale applied but not its position (vt_dress' ItemBounds).
-        private static Bounds ItemBounds(GameObject g)
+        internal static Bounds ItemBounds(GameObject g)
         {
             var m = Matrix4x4.TRS(Vector3.zero, g.transform.localRotation, g.transform.localScale) * g.transform.worldToLocalMatrix;
             var b = new Bounds(); bool any = false;
             foreach (var mf in g.GetComponentsInChildren<MeshFilter>(true))
             {
-                var r = mf.GetComponent<Renderer>(); if (!mf.sharedMesh || !r || !r.enabled || !ActiveUnder(mf.transform, g.transform)) continue;
+                var r = mf.GetComponent<Renderer>(); if (!mf.sharedMesh || !r || !r.enabled || !TraderHulls.ActiveUnder(mf.transform, g.transform)) continue;
                 var mb = mf.sharedMesh.bounds; var mm = m * mf.transform.localToWorldMatrix;
                 for (int k = 0; k < 8; k++)
                 {
@@ -2784,7 +2377,7 @@ namespace EconomyOverhaul
             }
             return b;
         }
-        private static Bounds Turned(Bounds b, Quaternion r)
+        internal static Bounds Turned(Bounds b, Quaternion r)
         {
             var o = new Bounds(); bool any = false;
             for (int k = 0; k < 8; k++)
@@ -2794,32 +2387,30 @@ namespace EconomyOverhaul
             }
             return o;
         }
-
-        // One copy a call until each hull has its pool (made at the start); then the pool is done (no count made each frame). A hull whose copy
-        // fails is given up alone, so the others' pools are still made; its copies made before stay counted.
+    }
+    internal static class TraderPool
+    {
         private static bool poolDone;
         internal static bool PoolDone => poolDone;
-        internal static bool HasPool => pool.Count > 0;
-        // One copy a call, the stock rigs first (by hull), then the plans; not before every plan's template is taken.
-        // a copy made is made inactive at the next call (its scripts' Start still runs, the frame after it is made)
+        internal static bool HasPool => TraderHulls.pool.Count > 0;
         private static readonly List<TraderCopy> made = new List<TraderCopy>();
         internal static bool BuildStep()
         {
-            if (!PlansDone) return false;
+            if (!TraderHulls.PlansDone) return false;
             foreach (var c in made) Sleep(c);
             made.Clear();
-            foreach (var t in templates.Values.OrderBy(x => x.Plan != null).ThenBy(x => x.Hull).ThenBy(x => x.Key, StringComparer.Ordinal).ToList())
+            foreach (var t in TraderHulls.templates.Values.OrderBy(x => x.Plan != null).ThenBy(x => x.Hull).ThenBy(x => x.Key, StringComparer.Ordinal).ToList())
             {
-                if (!pool.TryGetValue(t.Key, out var list)) pool[t.Key] = list = new List<TraderCopy>();
+                if (!TraderHulls.pool.TryGetValue(t.Key, out var list)) TraderHulls.pool[t.Key] = list = new List<TraderCopy>();
                 if (list.Count >= Rules.TraderPool(t.Key)) continue;
                 try { var c = MakeCopy(t); list.Add(c); made.Add(c); }
-                catch (Exception e) { Plugin.Log?.LogError("Visible traders: a copy of " + t.Key + " failed: " + e); templates.Remove(t.Key); }
+                catch (Exception e) { Plugin.Log?.LogError("Visible traders: a copy of " + t.Key + " failed: " + e); TraderHulls.templates.Remove(t.Key); }
                 return true;
             }
             poolDone = true;
             return false;
         }
-        private static TraderCopy MakeCopy(HullTemplate t)
+        internal static TraderCopy MakeCopy(HullTemplate t)
         {
             var go = Object.Instantiate(t.Root, Refs.shiftingWorld, false);
             go.name = t.Root.name;
@@ -2830,30 +2421,27 @@ namespace EconomyOverhaul
             c.Lights = go.GetComponentsInChildren<Light>(true);
             c.Flames = go.GetComponentsInChildren<ParticleSystem>(true);
             c.Reefs = go.GetComponentsInChildren<ReefEffectAnimUniversal>(true);
-            // the animators the reef effects play (ReefEffectAnimUniversal.Start: its override, else its parent's)
             c.ReefAnimators = c.Reefs.Select(r => r ? (r.overrideAnimator ? r.overrideAnimator : r.transform.parent ? r.transform.parent.GetComponent<Animator>() : null) : null)
                                      .Where(a => a).Distinct().ToArray();
-            // (a LINQ copy of GetComponentsInChildren<Behaviour> throws ArrayTypeMismatchException in the game's Mono)
             var toggled = new List<Behaviour>();
             foreach (var comp in go.GetComponentsInChildren<Component>(true)) if (comp is Behaviour b && !(b is Sail) && !(b is SailConnections) && !(b is Light) && !(b is Animator)) toggled.Add(b);
             c.Toggled = toggled.ToArray();
-            foreach (var b in c.Toggled) { if (b is WindCloth w) copyWinds.Add(w); else if (b is ReefEffectAnimUniversal r) copyReefs.Add(r); }
+            foreach (var b in c.Toggled) { if (b is WindCloth w) TraderHulls.copyWinds.Add(w); else if (b is ReefEffectAnimUniversal r) TraderHulls.copyReefs.Add(r); }
             c.Colliders = go.GetComponentsInChildren<Collider>(true);
             c.Ropes = go.GetComponentsInChildren<RopeEffect>(true);
-            c.SailT = t.Sails.Select(s => FindIndex(go.transform, s.Path)).ToArray();
+            c.SailT = t.Sails.Select(s => TraderHulls.FindIndex(go.transform, s.Path)).ToArray();
             c.Sails = c.SailT.Select(s => s ? s.GetComponent<Sail>() : null).ToArray();
             c.SailCloths = c.SailT.Select(s => s ? s.GetComponentInChildren<Cloth>(true) : null).ToArray();
             c.SailClothLooks = c.SailCloths.Select(k => k ? k.GetComponent<Renderer>() : null).ToArray();
-            c.FlagCloths = t.Flags.Select(f => { var x = FindIndex(go.transform, f.Path); return x ? x.GetComponent<Cloth>() : null; }).ToArray();
+            c.FlagCloths = t.Flags.Select(f => { var x = TraderHulls.FindIndex(go.transform, f.Path); return x ? x.GetComponent<Cloth>() : null; }).ToArray();
             var helm = go.transform.Find("helmsman");
-            if (helm && helmRig) { c.HelmLook = helm.GetComponent<MeshFilter>(); c.HelmRenderer = helm.GetComponent<MeshRenderer>(); }
-            if (c.Body) bodies.Add(c.Body);
+            if (helm && TraderOutfits.helmRig) { c.HelmLook = helm.GetComponent<MeshFilter>(); c.HelmRenderer = helm.GetComponent<MeshRenderer>(); }
+            if (c.Body) TraderHulls.bodies.Add(c.Body);
             Park(c);
             go.SetActive(true);
             Hide(c);
             return c;
         }
-        // A hidden copy lies far under the sea where the player is (its colliders meet nothing there).
         internal static void Park(TraderCopy c)
         {
             var p = Refs.observerMirror ? Refs.observerMirror.transform.position : Vector3.zero;
@@ -2866,37 +2454,22 @@ namespace EconomyOverhaul
             foreach (var r in c.Renderers) if (r) r.enabled = false;
             foreach (var b in c.Toggled) if (b) b.enabled = false;
             foreach (var a in c.ReefAnimators) if (a) a.cullingMode = AnimatorCullingMode.CullCompletely;
-            // a cloth switched off (the test's KeepClothsOn) goes back on one a frame (EnableQueued), not all at once
             foreach (var cl in c.Cloths) if (cl) { if (ClothsKeptOn && !cl.enabled) QueueCloth(cl); else cl.enabled = ClothsKeptOn; }
-            // its ropes stopped with its behaviours; the cloth ropes they made (under the copy, after it was made) hidden too
             if (c.Ropes.Length > 0) foreach (var cr in c.Go.GetComponentsInChildren<ClothRope>(true)) cr.gameObject.SetActive(false);
             SetLit(c, false); c.Shown = false;
         }
 
-        // ---- Its ropes: drawn by the game ----
-        // Each kept rope's RopeEffect runs while the copy is shown (one of its Toggled behaviours), as on any ship: a line, or a cloth rope under
-        // the game's setting, nothing beyond its 250 m. On showing, its distance check runs at once: the copy comes from under the sea, where the
-        // check found it out of range.
         private static readonly System.Reflection.FieldInfo ropeDistanceTimer = AccessTools.Field(typeof(RopeEffect), "distanceCheckTimer");
         private static void ShowRopes(TraderCopy c) { foreach (var r in c.Ropes) if (r) ropeDistanceTimer?.SetValue(r, 0f); }
 
-        // A hidden copy is inactive with its cloth off: active and hidden, the 47 copies cost 1.2-1.5 ms every frame with none drawn. Drawn, it is
-        // switched on without its cloth (0.55-1.43 ms), then a cloth a showing step (one large cloth a trader 7.7-10.4 ms). ClothsKeptOn: the
-        // cloth left on, only for the test's measure of the other way (KeepClothsOn).
         internal static bool ClothsKeptOn { get; private set; }
         internal static void KeepClothsOn(bool on)
         {
             ClothsKeptOn = on;
-            foreach (var c in Copies) if (c.Go && !c.Shown) foreach (var cl in c.Cloths) if (cl) cl.enabled = on;
+            foreach (var c in TraderHulls.Copies) if (c.Go && !c.Shown) foreach (var cl in c.Cloths) if (cl) cl.enabled = on;
         }
-        // A hidden copy's cloth switched off (only by the test's measure, KeepClothsOn) goes back on one a frame, each told to forget
-        // the moves meanwhile.
         private static readonly List<Cloth> clothQueue = new List<Cloth>();
         private static void QueueCloth(Cloth cl) { if (!clothQueue.Contains(cl)) clothQueue.Add(cl); }
-        // The reef animators of a drawn trader whose sails have lain furled 1 s: culled (they hold the furled pose they last drew), always
-        // animating again as it sets out (culled then, they never leave the pose they were copied in).
-        // Its cloth stays on: switching a parked cloth back on takes about 10 ms a cloth, as a trader sets out and when its copy goes back to the
-        // pool, up to 7 such frames in a row (parked, it would save 0.98 ms a frame with 9 drawn).
         internal static void ParkSails(TraderCopy c) { foreach (var a in c.ReefAnimators) if (a) a.cullingMode = AnimatorCullingMode.CullCompletely; }
         internal static void UnparkSails(TraderCopy c) { foreach (var a in c.ReefAnimators) if (a) a.cullingMode = AnimatorCullingMode.AlwaysAnimate; }
         internal static void EnableQueued()
@@ -2909,16 +2482,9 @@ namespace EconomyOverhaul
             }
         }
         internal static int ClothQueued => clothQueue.Count;
-        // Shown a step a frame (all at once takes 12-16 ms in one frame; all its cloth in one step 11.7 ms): its
-        // behaviours (the sails' reef effects and cloth, Crest's inputs), then each cloth on its own while cloth is not kept on,
-        // then what draws it.
         private static int ClothSteps(TraderCopy c) => ClothsKeptOn ? 0 : c.Cloths.Length;
         internal static int ShowSteps(TraderCopy c) => 2 + ClothSteps(c);
-        // The kind of a step, for the timings: 0 the behaviours, 1 a cloth, 2 what draws it.
         internal static int StepKind(TraderCopy c, int step) => step == 0 ? 0 : step <= ClothSteps(c) ? 1 : 2;
-        // One cloth switched on a frame over every trader drawn (with one a trader's step, two traders' large cloths, 7.7 and 10.5 ms, can fall in
-        // one frame; a copy's large cloth is not at the same step on every hull or plan): a cloth step waits for the next frame when another cloth
-        // went on in this one.
         private static int clothFrame = -1;
         internal static bool MayStep(TraderCopy c, int step) => StepKind(c, step) != 1 || clothFrame != Time.frameCount;
         internal static void ShowStep(TraderCopy c, int step)
@@ -2926,10 +2492,7 @@ namespace EconomyOverhaul
             if (StepKind(c, step) == 1) clothFrame = Time.frameCount;
             if (step == 0)
             {
-                // switched on (its cloth off: a cloth a step below); a hidden copy is inactive (Sleep)
                 if (!c.Go.activeSelf) c.Go.SetActive(true);
-                // The game's cloth resets never run on a copy (WindClothResetPatch, ReefClothResetPatch): each cloth told to
-                // forget the copy's move from where it lay hidden instead.
                 foreach (var cl in c.Cloths) if (cl && cl.enabled) cl.ClearTransformMotion();
                 foreach (var b in c.Toggled) if (b) b.enabled = true;
                 ShowRopes(c);
@@ -2938,10 +2501,7 @@ namespace EconomyOverhaul
             if (step <= ClothSteps(c)) { var cl = c.Cloths[step - 1]; if (cl && !cl.enabled) { cl.enabled = true; cl.ClearTransformMotion(); } return; }
             var on = c.Template.RendererOn;
             for (int i = 0; i < c.Renderers.Length; i++) if (c.Renderers[i]) c.Renderers[i].enabled = i >= on.Length || on[i];
-            // a sail's furled look is the reef effect's to switch: as it is now
-            foreach (var r in c.Reefs) if (r && r.furledSail) r.furledSail.enabled = reefFurled != null && (bool)reefFurled.GetValue(r);
-            // drawn, the reef effects' animators always animate: culled completely they stay at the furled pose though drawn, with the sails
-            // set
+            foreach (var r in c.Reefs) if (r && r.furledSail) r.furledSail.enabled = TraderHulls.reefFurled != null && (bool)TraderHulls.reefFurled.GetValue(r);
             foreach (var a in c.ReefAnimators) if (a) a.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             if (c.Cargo) foreach (var r in c.Cargo.GetComponentsInChildren<Renderer>(true)) r.enabled = true;
             c.Shown = true;
@@ -2954,20 +2514,19 @@ namespace EconomyOverhaul
         }
         internal static TraderCopy Take(string key)
         {
-            if (key == null || !pool.TryGetValue(key, out var list)) return null;
+            if (key == null || !TraderHulls.pool.TryGetValue(key, out var list)) return null;
             return list.FirstOrDefault(c => c.Go && !c.Shown && c.Boat == null);
         }
-        // Every good's looks made ahead (one a call, after the pool), so a trader drawn takes its deck cargo at once.
         private static int nextLook = 1;
-        internal static bool LooksReady => nextLook > 64;
+        internal static bool LooksReady => nextLook >= Content.GoodCount;
         internal static void LookStep()
         {
-            while (nextLook <= 64 && (nextLook == 45 || nextLook == 51)) nextLook++;
-            if (nextLook > 64) return;
-            try { GoodLook(nextLook); } catch (Exception e) { Plugin.Log?.LogWarning("Visible traders: good " + nextLook + "'s looks: " + e.Message); goodLooks[nextLook] = null; }
+            while (nextLook < Content.GoodCount && Rules.GamePriced(nextLook)) nextLook++;
+            if (nextLook >= Content.GoodCount) return;
+            try { GoodLook(nextLook); } catch (Exception e) { Plugin.Log?.LogWarning("Visible traders: good " + nextLook + "'s looks: " + e.Message); TraderHulls.goodLooks[nextLook] = null; }
             nextLook++;
         }
-        internal static int FreeCount(string key) => key != null && pool.TryGetValue(key, out var list) ? list.Count(c => c.Go && c.Boat == null) : 0;
+        internal static int FreeCount(string key) => key != null && TraderHulls.pool.TryGetValue(key, out var list) ? list.Count(c => c.Go && c.Boat == null) : 0;
         internal static void Give(TraderCopy c)
         {
             if (c == null) return;
@@ -2976,12 +2535,10 @@ namespace EconomyOverhaul
             c.Bubble = null; c.BubbleGone = 0;
             if (!c.Go) return;
             Hide(c); Park(c);
-            if (c.Body) c.Body.detectCollisions = true;   // a fast clock may have left it passing through (Rules.CopySolid)
+            if (c.Body) c.Body.detectCollisions = true;
             SetCargo(c, 0);
             Sleep(c);
         }
-        // A hidden copy made inactive (its cloth already off by Hide): active and hidden the pool costs 1.2-1.5 ms a frame.
-        // Switched on again by its first showing step.
         internal static double MaxSleepMs;
         internal static void Sleep(TraderCopy c)
         {
@@ -2989,31 +2546,28 @@ namespace EconomyOverhaul
             var sw = Stopwatch.StartNew(); c.Go.SetActive(false);
             MaxSleepMs = Math.Max(MaxSleepMs, sw.Elapsed.TotalMilliseconds);
         }
-        // The deck cargo: the good's looks only (it cannot be picked up), at the hull's place, laid as measured.
         internal static void SetCargo(TraderCopy c, int good)
         {
             if (c.CargoGood == good) return;
             if (c.Cargo) Object.Destroy(c.Cargo);
             c.Cargo = null; c.CargoGood = good;
-            if (good <= 0) return;
+            if (good <= 0 || !HullData.HasCargo(c.Template.Hull)) return;
             var look = GoodLook(good); if (!look) return;
-            var shape = goodShapes[good]; var box0 = shape.Value; var rot = shape.Key;
-            var turned = Turned(box0, rot);
+            var shape = TraderHulls.goodShapes[good]; var box0 = shape.Value; var rot = shape.Key;
+            var turned = TraderOutfits.Turned(box0, rot);
             string mesh = string.Join(" ", look.GetComponentsInChildren<MeshFilter>(true).Where(m => m.sharedMesh).Select(m => m.sharedMesh.name).Distinct().ToArray());
-            // shortcut: a trade fleet ship's deck cargo is placed by its hull's stock parts (HullData.Cargo, the fits, the Junk's cabin rule); a Junk
-            // rigged without its cabin part shows it where the cabin would stand; replace if a player reports cargo floating on a fleet ship
             int hull = c.Template.Hull; var place = HullData.Cargo(hull);
-            var fit = hull == HullData.CabinHull ? null : HullData.FitOf(hull, mesh, turned.size.x, turned.size.z);
-            // the Junk: on its front deck when the good fits there, else in its cabin (Rules.FrontDeckPlace, CabinCargoZ)
+            bool cabin = HullData.Cabin(hull);
+            var fit = cabin ? null : HullData.FitOf(hull, mesh, turned.size.x, turned.size.z);
             bool front = false, frontTurned = false; double frontZ = 0;
-            if (hull == HullData.CabinHull) front = Rules.FrontDeckPlace(turned.size.x, turned.size.z, out frontTurned, out frontZ);
+            if (cabin) front = Rules.FrontDeckPlace(turned.size.x, turned.size.z, out frontTurned, out frontZ);
             var across = (fit != null && fit.Across) || frontTurned ? Quaternion.Euler(0f, 90f, 0f) : Quaternion.identity;
-            var box = Turned(box0, across * rot);
+            var box = TraderOutfits.Turned(box0, across * rot);
             var go = Object.Instantiate(look, c.Go.transform, false); go.name = "deck cargo";
             go.transform.localRotation = across * rot * look.transform.localRotation;
             float x = fit != null ? fit.X : place.x, y = place.y, z = fit != null ? fit.Z : place.z;
             if (front) { x = 0f; y = (float)Rules.FrontDeckY; z = (float)frontZ; }
-            else if (hull == HullData.CabinHull) z = (float)Rules.CabinCargoZ(box.size.z, box.size.y);
+            else if (cabin) z = (float)Rules.CabinCargoZ(box.size.z, box.size.y);
             go.transform.localPosition = new Vector3(x, y + .02f, z) - new Vector3(box.center.x, box.min.y, box.center.z);
             go.SetActive(true);
             foreach (var r in go.GetComponentsInChildren<Renderer>(true)) r.enabled = c.Shown;
@@ -3021,25 +2575,22 @@ namespace EconomyOverhaul
         }
         private static GameObject GoodLook(int good)
         {
-            if (goodLooks.TryGetValue(good, out var look)) return look;
+            if (TraderHulls.goodLooks.TryGetValue(good, out var look)) return look;
             ShipItem item = null;
             try { item = PrefabsDirectory.instance.GetGood(good); } catch { }
-            look = item ? Visual(item.gameObject) : null;
+            look = item ? TraderOutfits.Visual(item.gameObject) : null;
             if (look)
             {
                 foreach (var l in look.GetComponentsInChildren<Light>(true)) Object.DestroyImmediate(l);
-                // laid down when it stands taller than it is wide (the logs), then its long side along the hull (vt_dress' rule)
-                var b0 = ItemBounds(look);
+                var b0 = TraderOutfits.ItemBounds(look);
                 var lay = b0.size.y > 1.6f * Mathf.Max(b0.size.x, b0.size.z) ? Quaternion.Euler(90f, 0f, 0f) : Quaternion.identity;
-                var b1 = Turned(b0, lay);
+                var b1 = TraderOutfits.Turned(b0, lay);
                 var rot = (b1.size.x > b1.size.z ? Quaternion.Euler(0f, 90f, 0f) : Quaternion.identity) * lay;
-                goodShapes[good] = new KeyValuePair<Quaternion, Bounds>(rot, b0);
+                TraderHulls.goodShapes[good] = new KeyValuePair<Quaternion, Bounds>(rot, b0);
             }
-            goodLooks[good] = look;
+            TraderHulls.goodLooks[good] = look;
             return look;
         }
-        // The copy's cloths see its movement as at the game's own speed: their world velocity and acceleration scales over the clock
-        // while it runs fast, their own values back at the game's speed (Rules.ClothWorldScale; set only when the clock changes).
         internal static void ClothClock(TraderCopy c, float clock)
         {
             float k = clock > 1f ? clock : 1f;
@@ -3051,12 +2602,6 @@ namespace EconomyOverhaul
                 cl.worldVelocityScale = (float)Rules.ClothWorldScale(c.ClothVelocity[i], k); cl.worldAccelerationScale = (float)Rules.ClothWorldScale(c.ClothAcceleration[i], k);
             }
         }
-        // The sails eased toward their trim (the self-trim): awa the apparent wind's angle off the bow; side 0 every sail at rest (in port), else
-        // each sail on its own side (sides, by the template's order; 0 or none: `side`), a fore-and-aft sail or jib out by Rules.TrimOut (80 in
-        // the goosewing band), a square yard braced by Rules.SquareBrace.
-        // holdUnseen: a sail whose cloth is on but drawn by no camera stays as it is, and turns once its cloth is seen again: Unity simulates a
-        // cloth only while it is seen, and a sail turned meanwhile comes back with its cloth stretched.
-        // Returns the largest turn left to any sail before this step, in degrees.
         internal static float PoseSails(TraderCopy c, int side, float awa, float blend, int[] sides = null, bool holdUnseen = false)
         {
             var rigs = c.Template.Sails; float left = 0;
@@ -3071,69 +2616,57 @@ namespace EconomyOverhaul
             }
             return left;
         }
-        // The setting off: every copy destroyed (made again when it is turned on).
         internal static void ClearPool()
         {
-            foreach (var c in Copies) if (c.Go) Object.Destroy(c.Go);
-            pool.Clear(); made.Clear(); fleetMade.Clear(); bodies.Clear(); copyWinds.Clear(); copyReefs.Clear(); poolDone = false;
-            // the fleet job's work dropped too: switched off and on between its template and its copy, a copy made by BuildStep would be replaced in
-            // the pool and never destroyed, and its clone stay awake meanwhile
-            FleetAbort();
+            foreach (var c in TraderHulls.Copies) if (c.Go) Object.Destroy(c.Go);
+            TraderHulls.pool.Clear(); made.Clear(); FleetCopies.fleetMade.Clear(); TraderHulls.bodies.Clear(); TraderHulls.copyWinds.Clear(); TraderHulls.copyReefs.Clear(); poolDone = false;
+            FleetCopies.FleetAbort();
         }
-
-        // ---- The trade fleet's ships: drawn as rigged, hull options too ----
-        // Each fleet ship gets its own template and copy (key "fleet-<its id>", a pool of one), made after a load and when it joins: its rig
-        // (OfficeFleetApi.RigOf's text: its hull options and sails) is put by the game's own LoadData on a clone of the game's ship of its hull,
-        // never on that ship itself, which can be the player's own, and the template is taken from the clone. One step a frame: the clone; it
-        // wakes; its rig; two frames for the new sails' Start; the template; its copy. A rig that can't be drawn (more part options than the hull
-        // has, a sail left off) leaves the ship on its hull's stock rig. Other mods' sails are drawn (MoreSailwindSails' Fisherman sails are
-        // refused at OfficeFleet.Add instead).
+    }
+    internal static class FleetCopies
+    {
         internal const string FleetPrefix = "fleet-";
         internal static string FleetKey(int id) => FleetPrefix + id;
         private sealed class FleetJob
         {
             internal string Key, Rig, Report; internal int Hull, Step, Wait; internal RigPlan Plan; internal GameObject Clone; internal PurchasableBoat Original;
             internal readonly List<Transform> Wheels = new List<Transform>(); internal double Ms;
+            internal readonly List<Material> Paint = new List<Material>();
         }
         private static FleetJob fleetJob;
-        private static readonly Dictionary<string, string> fleetRigs = new Dictionary<string, string>();    // a fleet key: the rig its template was made from
-        private static readonly Dictionary<string, string> fleetStock = new Dictionary<string, string>();   // a fleet key drawn on its hull's stock rig: its rig
-        private static readonly List<TraderCopy> fleetMade = new List<TraderCopy>();
+        private static readonly Dictionary<string, string> fleetRigs = new Dictionary<string, string>();
+        private static readonly Dictionary<string, string> fleetStock = new Dictionary<string, string>();
+        internal static readonly List<TraderCopy> fleetMade = new List<TraderCopy>();
         private static float nextFleetLook;
-        internal static double FleetMaxStepMs;   // the largest step, for the tests
+        internal static double FleetMaxStepMs;
         internal static bool FleetBusy => fleetJob != null;
-        // What a fleet ship is drawn with: its own template once that and its copy are made, its hull's stock rig if its own rig can't be drawn, else
-        // nothing yet.
         internal static string FleetDrawKey(int id, int hull)
         {
             string key = FleetKey(id);
-            if (templates.ContainsKey(key)) return pool.TryGetValue(key, out var l) && l.Count > 0 ? key : null;
+            if (TraderHulls.templates.ContainsKey(key)) return TraderHulls.pool.TryGetValue(key, out var l) && l.Count > 0 ? key : null;
             return fleetStock.ContainsKey(key) ? Rules.TraderKey(null, hull) : null;
         }
         internal static string FleetReport(int id) => fleetRigs.ContainsKey(FleetKey(id)) ? "own" : fleetStock.ContainsKey(FleetKey(id)) ? "stock" : fleetJob != null && fleetJob.Key == FleetKey(id) ? "making" : "none";
-        // A step of the fleet's templates (VisibleTraders.UpdateParts, once the pool is made and a game is under way): true when it did work.
         internal static bool FleetStep()
         {
-            foreach (var c in fleetMade) Sleep(c);
+            foreach (var c in fleetMade) TraderPool.Sleep(c);
             fleetMade.Clear();
             if (fleetJob != null) { FleetJobStep(); return true; }
-            if (Time.realtimeSinceStartup < nextFleetLook) return false;
-            nextFleetLook = Time.realtimeSinceStartup + .5f;
+            if (Clock.Real < nextFleetLook) return false;
+            nextFleetLook = Clock.Real + .5f;
             var ships = World.State?.playerFleet; var s = World.State?.office;
             var want = new Dictionary<string, KeyValuePair<int, string>>();
             if (ships != null && s?.fleetHull != null && s.fleetRig != null)
                 for (int i = 0; i < ships.Count && i < s.fleetHull.Length && i < s.fleetRig.Length; i++) want[FleetKey(ships[i].id)] = new KeyValuePair<int, string>(s.fleetHull[i], s.fleetRig[i] ?? "");
-            // a ship gone from the fleet (dismissed, a bankruptcy, another game) or rigged otherwise: its template and copy go (once not drawn)
             foreach (var key in fleetRigs.Keys.Concat(fleetStock.Keys).Distinct().ToList())
             {
                 string had = fleetRigs.TryGetValue(key, out var r) ? r : fleetStock.TryGetValue(key, out var st) ? st : null;
                 if (had != null && (!want.TryGetValue(key, out var w) || w.Value != had)) DropFleet(key);
             }
-            // a template without its copy (the setting was switched off and on): its copy
             foreach (var key in fleetRigs.Keys)
-                if ((!pool.TryGetValue(key, out var l) || l.Count == 0) && templates.TryGetValue(key, out var t))
+                if ((!TraderHulls.pool.TryGetValue(key, out var l) || l.Count == 0) && TraderHulls.templates.TryGetValue(key, out var t))
                 {
-                    var c = MakeCopy(t); pool[key] = new List<TraderCopy> { c }; fleetMade.Add(c);
+                    var c = TraderPool.MakeCopy(t); TraderHulls.pool[key] = new List<TraderCopy> { c }; fleetMade.Add(c);
                     return true;
                 }
             foreach (var kv in want)
@@ -3147,15 +2680,15 @@ namespace EconomyOverhaul
             try
             {
                 plan = TraderRigs.Read((rig ?? "").Split('\n')).FirstOrDefault();
-                boat = HullData.Hulls.Contains(hull) ? Original(hull) : null;
-                // checked against the game's ship (read only): a clone's masts under parts not installed register only once a part puts them up
+                if (plan != null && plan.Colors == null) plan.Colors = new[] { -1, -1, -1, -1, -1 };
+                boat = HullData.Hulls.Contains(hull) ? TraderHulls.Original(hull) : null;
                 why = plan == null ? "no rig" : !boat ? "the game's ship of hull " + hull + " not found" : TraderRigs.Check(plan, boat.GetComponent<BoatCustomParts>(), boat.GetComponent<BoatRefs>(), fleet: true);
             }
             catch (Exception e) { why = e.GetType().Name + ": " + e.Message; }
             var job = new FleetJob { Key = key, Hull = hull, Rig = rig, Plan = plan, Original = boat };
             if (why != null) { FleetFail(job, why); return; }
             plan.Name = key;
-            try { job.Clone = FleetClone(boat, job.Wheels, out job.Report); }
+            try { job.Clone = FleetClone(boat, job.Wheels, job.Paint, out job.Report); }
             catch (Exception e) { FleetFail(job, "its clone failed: " + e); return; }
             job.Ms = sw.Elapsed.TotalMilliseconds; FleetMaxStepMs = Math.Max(FleetMaxStepMs, job.Ms);
             fleetJob = job;
@@ -3165,43 +2698,37 @@ namespace EconomyOverhaul
             var job = fleetJob; var sw = Stopwatch.StartNew();
             try
             {
-                // (the clone goes once the template is made: the copy's step has none, and failing the ship there would list it twice)
                 if (job.Step < 3 && !job.Clone) { FleetFail(job, "its clone is gone"); return; }
                 switch (job.Step)
                 {
                     case 0:
-                        // woken where the hidden copies lie, 2 km under the sea
                         var p = Refs.observerMirror ? Refs.observerMirror.transform.position : Vector3.zero;
                         job.Clone.transform.position = new Vector3(p.x, -2000f, p.z);
                         job.Clone.transform.SetParent(Refs.shiftingWorld, true);
-                        FleetCompat.Forget(job.Clone);   // off the lists other mods' wake hooks put it on (NANDTweaks': a destroyed clone left on it kills every save)
+                        FleetCompat.Forget(job.Clone);
                         job.Step = 1; break;
                     case 1:
-                        // its rig by the game's own LoadData, its own part options as they were; the mod data as it was after (other mods' LoadData patches
-                        // write it: Shipyard Expansion's sail config, as the start menu's plans keep it)
                         var keep = GameState.modData != null ? new Dictionary<string, string>(GameState.modData) : null;
+                        FleetPaintBase(job.Clone.GetComponent<BoatCustomColors>(), job.Original ? job.Original.GetComponent<BoatCustomColors>() : null);
                         try { TraderRigs.PutOn(job.Clone.GetComponent<SaveableBoatCustomization>(), job.Plan, job.Plan.Options, job.Original ? job.Original.GetComponent<BoatRefs>() : null); }
                         finally { if (keep != null && GameState.modData != null) { GameState.modData.Clear(); foreach (var kv in keep) GameState.modData[kv.Key] = kv.Value; } }
-                        // the ship's sails' Shipyard Expansion angles, jib sides and textures, on the new sails before their Start (as its own LoadData postfix
-                        // puts them on a ship)
                         string sePut = FleetCompat.PutSails(job.Clone.GetComponent<BoatRefs>(), job.Plan, out var seMissed);
                         if (sePut != null || seMissed != null) job.Report += "; Shipyard Expansion's sail settings put on: " + (sePut ?? "none") + (seMissed != null ? "; not put: " + seMissed : "");
                         foreach (var rb in job.Clone.GetComponentsInChildren<Rigidbody>(true)) FleetHold(rb);
                         job.Step = 2; job.Wait = 2; break;
                     case 2:
-                        // two frames for the new sails' Start (their rope controllers' first angles: ReadSails), then the template
                         if (--job.Wait > 0) break;
                         var cloneParts = job.Clone.GetComponent<BoatCustomParts>();
                         var applied = cloneParts ? cloneParts.availableParts.Select(x => x.activeOption).ToArray() : new int[0];
-                        var t = MakeTemplate(job.Clone.GetComponent<PurchasableBoat>(), job.Hull, job.Key, job.Key, job.Wheels);
+                        var t = TraderHulls.MakeTemplate(job.Clone.GetComponent<PurchasableBoat>(), job.Hull, job.Key, job.Key, job.Wheels);
                         if (t == null) { FleetFail(job, "no template made"); return; }
                         if (t.Sails.Count < job.Plan.Sails.Count) { DestroyTemplate(t); FleetFail(job, t.Sails.Count + " of its " + job.Plan.Sails.Count + " sails on"); return; }
-                        t.Fleet = true; t.Options = applied; templates[job.Key] = t; fleetRigs[job.Key] = job.Rig; fleetStock.Remove(job.Key);
-                        Object.Destroy(job.Clone); job.Clone = null;
+                        t.Fleet = true; t.Options = applied; TraderHulls.templates[job.Key] = t; fleetRigs[job.Key] = job.Rig; fleetStock.Remove(job.Key);
+                        Object.Destroy(job.Clone); job.Clone = null; DropPaint(job);
                         Plugin.Log?.LogInfo("Visible traders: fleet ship " + job.Key + " (hull " + job.Hull + ") template " + t.Report + "; its clone: " + job.Report + "; its part options " + string.Join(",", applied.Select(o => o.ToString()).ToArray()));
                         job.Step = 3; break;
                     default:
-                        var c = MakeCopy(templates[job.Key]); pool[job.Key] = new List<TraderCopy> { c }; fleetMade.Add(c);
+                        var c = TraderPool.MakeCopy(TraderHulls.templates[job.Key]); TraderHulls.pool[job.Key] = new List<TraderCopy> { c }; fleetMade.Add(c);
                         fleetJob = null;
                         Plugin.Log?.LogInfo("Visible traders: fleet ship " + job.Key + " drawn as rigged from now (" + (job.Ms + sw.Elapsed.TotalMilliseconds).ToString("F1") + " ms in its steps, the largest step " + Math.Max(FleetMaxStepMs, sw.Elapsed.TotalMilliseconds).ToString("F1") + " ms).");
                         break;
@@ -3213,34 +2740,32 @@ namespace EconomyOverhaul
         private static void FleetFail(FleetJob job, string why)
         {
             if (job.Clone) Object.Destroy(job.Clone);
-            job.Clone = null; fleetStock[job.Key] = job.Rig ?? ""; if (fleetJob == job) fleetJob = null;
+            job.Clone = null; DropPaint(job); fleetStock[job.Key] = job.Rig ?? ""; if (fleetJob == job) fleetJob = null;
             Plugin.Log?.LogWarning("Visible traders: fleet ship " + job.Key + "'s own template not made (" + why + "): it is drawn on its hull's stock rig.");
         }
-        // A game left (a load, a new game): the work under way dropped; the templates stay for the next game's same ships (FleetStep drops the others).
         internal static void FleetAbort()
         {
             if (fleetJob == null) return;
             if (fleetJob.Clone) Object.Destroy(fleetJob.Clone);
-            fleetJob = null;
+            DropPaint(fleetJob); fleetJob = null;
         }
         private static void DropFleet(string key)
         {
-            pool.TryGetValue(key, out var list);
-            if (list != null && list.Any(c => c.Boat != null)) return;   // drawn: let go at the next scan, then dropped
+            TraderHulls.pool.TryGetValue(key, out var list);
+            if (list != null && list.Any(c => c.Boat != null)) return;
             if (list != null)
                 foreach (var c in list)
                 {
-                    if (c.Body) bodies.Remove(c.Body);
-                    foreach (var b in c.Toggled) { if (b is WindCloth w) copyWinds.Remove(w); else if (b is ReefEffectAnimUniversal r) copyReefs.Remove(r); }
+                    if (c.Body) TraderHulls.bodies.Remove(c.Body);
+                    foreach (var b in c.Toggled) { if (b is WindCloth w) TraderHulls.copyWinds.Remove(w); else if (b is ReefEffectAnimUniversal r) TraderHulls.copyReefs.Remove(r); }
                     if (c.Go) Object.Destroy(c.Go);
                     fleetMade.Remove(c);
                 }
-            pool.Remove(key);
-            if (templates.TryGetValue(key, out var t)) { DestroyTemplate(t); templates.Remove(key); }
+            TraderHulls.pool.Remove(key);
+            if (TraderHulls.templates.TryGetValue(key, out var t)) { DestroyTemplate(t); TraderHulls.templates.Remove(key); }
             fleetRigs.Remove(key); fleetStock.Remove(key);
             Plugin.Log?.LogInfo("Visible traders: fleet ship " + key + "'s template and copy dropped (it left the fleet or this game).");
         }
-        // A template destroyed with what was made for it alone: its merged meshes (MergeStatic) and its own materials (OwnMaterials).
         private static void DestroyTemplate(HullTemplate t)
         {
             if (!t.Root) return;
@@ -3256,38 +2781,35 @@ namespace EconomyOverhaul
             rb.isKinematic = true; rb.detectCollisions = false; rb.interpolation = RigidbodyInterpolation.None;
         }
 
-        // The clone a fleet ship's rig is put on: the game's ship copied under
-        // the inactive holder, switched on itself (a far ship's root is off), and stripped before it wakes so that nothing of it reaches the game or
-        // the ship it was copied from. Taken off: its purchase signs, items, saved prefabs, mooring set and ropes, cloth ropes (DropMooring's and
-        // DropClothRopes' rules), every sail with its parts and the sail rope controllers left without one, every script but those the game's
-        // LoadData and MakeTemplate use (FleetKept; the wheels' places kept in wheels for the helmsman: GPButtonSteeringWheel.Awake makes an object at
-        // the world's root). A part option's walk and child objects out of it become dummies inside it (BoatPart.SetOptionEnabled switches them: the
-        // original's deck otherwise; SaveableObject.Awake would take the original's save slot, so it goes); any other reference out of it is
-        // nulled; the masts' start sails and registry cleared (Mast.Start, Mast.Awake); the kept scripts switched off but the ones that load the rig
-        // (FleetLive: their Awake alone runs, so no Sun.OnNewDay, Crest input or pointer is registered); sounds and lights off; bodies kinematic.
         private static readonly string[] FleetKeepNames = { "SaveableBoatCustomization", "BoatRefs", "BoatCustomParts", "BoatPartOption", "Mast", "GPButtonRopeWinch", "PurchasableBoat",
             "RopeEffect", "WindCloth", "WindClothSimple", "HullPlayerCollider", "CleanableObject", "HullDamageTexture", "Sail", "SailConnections", "ShipyardSailColChecker",
-            "JibAngleMaster", "SquareAngleMaster", "SquareTopsailAngleMirror" };
+            "JibAngleMaster", "SquareAngleMaster", "SquareTopsailAngleMirror", "BoatDamage", "BoatCustomColors" };
         private static readonly string[] FleetLiveNames = { "SaveableBoatCustomization", "BoatRefs", "BoatCustomParts", "BoatPartOption", "Mast", "PurchasableBoat" };
         private static bool FleetKept(Type t) => FleetKeepNames.Contains(t.Name) || t.Name.StartsWith("RopeController", StringComparison.Ordinal) || t.Name.StartsWith("ReefEffect", StringComparison.Ordinal) ||
             t.Assembly.GetName().Name == "Crest" && t.Name.StartsWith("Register", StringComparison.Ordinal);
-        // The fleet clones alive (FleetClone's, and the probe officeclone's own): other mods' wake and LoadData hooks are skipped for them (FleetCompat).
         internal static readonly HashSet<GameObject> FleetClones = new HashSet<GameObject>();
         internal static bool IsFleetClone(Component c) => c && FleetClones.Contains(c.gameObject);
         internal static void MarkFleetClone(GameObject c) { FleetCompat.Ensure(); FleetClones.RemoveWhere(g => !g); FleetClones.Add(c); }
-        private static GameObject FleetClone(PurchasableBoat original, List<Transform> wheels, out string report)
+        private static readonly string[] PaintBase = { "initialTrimMat", "initialMainHullMat", "initialUpperHullMat", "initialRoofMat", "initialMastMat", "initialMainHullExtraMat" };
+        private static readonly string[] PaintTint = { "paintedTrimMat", "paintedMainHullMat", "paintedUpperHullMat", "paintedRoofMat", "paintedMastMat", "paintedMainHullExtraMat" };
+        private static readonly string[] PaintParts = { "trims", "mainHulls", "upperHulls", "roofs", "masts", "mainHullsExtra" };
+        private static void FleetPaintBase(BoatCustomColors clone, BoatCustomColors original)
         {
-            var c = Object.Instantiate(original.gameObject, holder.transform, true); c.name = original.gameObject.name + " (fleet clone)"; MarkFleetClone(c); c.SetActive(true);
+            if (!clone || !original) return;
+            foreach (var f in PaintBase) { var m = Fields.Get<Material>(original, f); if (m) Fields.Set(clone, f, m); }
+        }
+        private static void DropPaint(FleetJob job) { foreach (var m in job.Paint) if (m) Object.Destroy(m); job.Paint.Clear(); }
+        private static GameObject FleetClone(PurchasableBoat original, List<Transform> wheels, List<Material> paint, out string report)
+        {
+            var c = Object.Instantiate(original.gameObject, TraderHulls.holder.transform, true); c.name = original.gameObject.name + " (fleet clone)"; MarkFleetClone(c); c.SetActive(true);
             var root = c.transform; var done = new List<string>();
             var paper = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(original) as GameObject;
-            done.Add("signs " + (DropPaper(c, original.transform, paper) ? "off" : "none"));
-            // and this mod's own "Boat rental" scroll, made in play on each ship for sale (RentalSign: 4 renderers more than the start menu's
-            // template of the same rig, which never has it)
+            done.Add("signs " + (HullStrip.DropPaper(c, original.transform, paper) ? "off" : "none"));
             int rental = 0;
             foreach (var rs in c.GetComponentsInChildren<RentalSign>(true)) if (rs.scroll && rs.scroll.transform.IsChildOf(root)) { Object.DestroyImmediate(rs.scroll); rental++; }
             foreach (var x in c.GetComponentsInChildren<Transform>(true).Where(x => x.name == "boat rental UI").ToList()) if (x && x != root) { Object.DestroyImmediate(x.gameObject); rental++; }
             done.Add("rental scrolls " + rental);
-            done.Add("mooring parts " + DropMooring(c) + ", cloth ropes " + DropClothRopes(c));
+            done.Add("mooring parts " + HullStrip.DropMooring(c) + ", cloth ropes " + HullStrip.DropClothRopes(c));
             int items = 0;
             foreach (var go in c.GetComponentsInChildren<Transform>(true).Select(x => x.gameObject).Where(g => g.GetComponent<ShipItem>() || g.GetComponent<SaveablePrefab>()).ToList())
                 if (go && go != c) { Object.DestroyImmediate(go); items++; }
@@ -3308,7 +2830,7 @@ namespace EconomyOverhaul
             for (int pass = 0; pass < 6; pass++)
             {
                 int now = 0;
-                foreach (var m in c.GetComponentsInChildren<MonoBehaviour>(true)) if (m && !FleetKept(m.GetType()) && !Required(m)) { Object.DestroyImmediate(m); now++; }
+                foreach (var m in c.GetComponentsInChildren<MonoBehaviour>(true)) if (m && !FleetKept(m.GetType()) && !HullStrip.Required(m)) { Object.DestroyImmediate(m); now++; }
                 scripts += now; if (now == 0) break;
             }
             int dummies = 0, nulled = 0;
@@ -3327,8 +2849,10 @@ namespace EconomyOverhaul
             foreach (var cl in c.GetComponentsInChildren<Cloth>(true)) if (cl.capsuleColliders != null && cl.capsuleColliders.Any(k => k && !k.transform.IsChildOf(root))) cl.capsuleColliders = cl.capsuleColliders.Where(k => k && k.transform.IsChildOf(root)).ToArray();
             done.Add("scripts removed " + scripts + ", deck dummies " + dummies + ", references out nulled " + nulled + ", joints out " + joints + " (unbound meshes: the template's DropUnbound)");
             foreach (var m in c.GetComponentsInChildren<Mast>(true)) { m.sails = new List<GameObject>(); m.startSailPrefab = null; m.startSailPrefabs = new GameObject[0]; m.startSailsHeightOffsets = new float[0]; }
-            // emptied, as long as the original's: an empty one BoatRefs.RegisterMast makes 48 long, and Shipyard Expansion's masts (its Awake hook
-            // makes the array 128 long) and MoreSailwindSails' stay mounts (256) sit past that (FleetCompat skips those hooks on the clone)
+            var colors = c.GetComponent<BoatCustomColors>();
+            if (colors) foreach (var f in PaintTint) { var m = Fields.Get<Material>(colors, f); if (m) { var own = new Material(m); paint.Add(own); Fields.Set(colors, f, own); } }
+            if (colors) foreach (var f in PaintParts) { var list = Fields.Get<MeshRenderer[]>(colors, f); if (list != null && list.Any(r => !r)) Fields.Set(colors, f, list.Where(r => r).ToArray()); }
+            done.Add("paint materials " + paint.Count);
             var refs = c.GetComponent<BoatRefs>(); var originalRefs = original.GetComponent<BoatRefs>();
             if (refs) refs.masts = new Mast[originalRefs && originalRefs.masts != null ? originalRefs.masts.Length : 0];
             foreach (var m in c.GetComponentsInChildren<MonoBehaviour>(true)) if (m && m.enabled && !FleetLiveNames.Contains(m.GetType().Name)) m.enabled = false;
@@ -3337,8 +2861,6 @@ namespace EconomyOverhaul
             report = string.Join("; ", done.ToArray()) + ", wheels " + wheels.Count;
             return c;
         }
-        // Every serialized field (public or [SerializeField], into [Serializable] classes, arrays and lists, 3 deep) of the scripts under root that points at a
-        // scene object outside it (Instantiate remaps only what is inside); the fields of each type kept once.
         private sealed class OutRef { internal Component Comp; internal object Owner; internal System.Reflection.FieldInfo Field; internal int Index = -1; internal Object Target; }
         private static readonly Dictionary<Type, System.Reflection.FieldInfo[]> serializedFields = new Dictionary<Type, System.Reflection.FieldInfo[]>();
         private static System.Reflection.FieldInfo[] SerializedFields(Type type)
@@ -3386,18 +2908,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // Other mods' hooks on a ship's wake and LoadData that a fleet clone (TraderHulls.FleetClone) must not go through (from their decompiles):
-    //  Shipyard Expansion 0.12.2: its SaveableBoatCustomization.Awake postfix (Patch.PartsPatch.Adder) adds its parts and masts to a hull by the ship's
-    //   save number, read from its SaveableObject. The clone has none (SaveableObject.Awake would take the original's save slot), so it throws; given one,
-    //   it would add them a second time (the clone carries the original's, cloned). Its LoadData and GetData postfixes read and write the hull's sail
-    //   config by the same number (SailDataManager.LoadSailConfig, SaveSailConfig): they throw out of LoadData, so the rig fails and the ship falls
-    //   back to its stock rig. Skipped (TraderRigs.PutOn takes that config out first anyway); the ship's sails' angles, jib sides and textures are put
-    //   on by PutSails below, from its rig text.
-    //  MoreSailwindSails: its Awake postfix (FishermansStayRegistry.Register) would register the Fisherman's Stays again (with a new registry: the
-    //   clone's is taken off) beside the original's cloned ones, as on Shipwright and Transport's copies (its Compat.ShipMods).
-    // TowableBoats (MooringSet, TowingSet), NANDFixes (its clipping mask on SaveableObject.Awake, its Dhow fix with "Mast item fix" off) and Dinghies
-    // (its cutter's masts) don't reach the clone: their scripts are taken off, or the clone has no SaveableObject, or not their ship.
-    // A mod not loaded: its hook isn't found, nothing done. Patched once, at the first clone (every plugin is loaded by then).
     internal static class FleetCompat
     {
         private static bool done;
@@ -3426,13 +2936,8 @@ namespace EconomyOverhaul
             }
             Plugin.Log?.LogInfo("Visible traders: the fleet's clones skip " + (Hooked.Count > 0 ? string.Join(", ", Hooked.ToArray()) : "no other mod's hook (none loaded)") + ".");
         }
-        // The hooked method's first argument (the ship's SaveableBoatCustomization or BoatRefs): false skips it for a fleet clone.
-        private static bool Skip(object[] __args) => !(__args != null && __args.Length > 0 && __args[0] is Component c && TraderHulls.IsFleetClone(c));
+        private static bool Skip(object[] __args) => !(__args != null && __args.Length > 0 && __args[0] is Component c && FleetCopies.IsFleetClone(c));
 
-        // Other mods' lists a clone joins as it wakes and nothing takes it off again: taken off right after the wake (Forget), so the list never
-        // holds the clone, alive or destroyed. NANDTweaks' BoatListCreator (a SaveableBoatCustomization.Awake postfix adds every ship's BoatRefs and
-        // never removes one; its SaveModData prefix calls GetComponent<PurchasableBoat>().isPurchased() on each): a destroyed clone's
-        // entry throws there and every save after it dies (0 bytes). A list read directly, not its one-line postfix skipped: Mono may inline that.
         private static readonly string[][] Lists = { new[] { "NANDTweaks.Patches.BoatListCreator", "boatList" } };
         private static List<System.Reflection.FieldInfo> lists;
         private static List<System.Reflection.FieldInfo> ListFields()
@@ -3442,9 +2947,6 @@ namespace EconomyOverhaul
             foreach (var l in Lists) { var t = TypeOf(l[0]); var f = t != null ? AccessTools.Field(t, l[1]) : null; if (f != null && f.IsStatic && typeof(System.Collections.IList).IsAssignableFrom(f.FieldType)) lists.Add(f); }
             return lists;
         }
-        // A type by its full name ("Namespace.Outer+Nested") in the loaded assemblies, or null: each assembly's own lookup by name. Not
-        // AccessTools.TypeByName, which on a miss scans every assembly's types and logs a warning: at the first fleet clone of a game without
-        // Shipyard Expansion, MoreSailwindSails and NANDTweaks its five misses make one step of 156 ms and five HarmonyX warnings.
         internal static Type TypeOf(string name)
         {
             foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
@@ -3462,7 +2964,6 @@ namespace EconomyOverhaul
                 }
                 catch (Exception e) { Plugin.Log?.LogWarning("Visible traders: a fleet clone not taken off " + f.DeclaringType?.FullName + "." + f.Name + " (" + e.Message + ")."); }
         }
-        // For the tests: how many entries of those lists belong to the given object (0 once Forget has run).
         internal static int Listed(GameObject clone)
         {
             int n = 0; if (!clone) return 0;
@@ -3470,17 +2971,6 @@ namespace EconomyOverhaul
             return n;
         }
 
-        // Shipyard Expansion's own sail textures on a fleet ship. From its decompile (0.12.2): a sail's texture is a name on the sail's
-        // SailTextureChanger (textureIndex; the static textures holds each name's texture, filled from every sail prefab's own as PrefabsDirectory
-        // starts), put on the cloth's own material by SetTexture (cloth.material.mainTexture) and saved in the hull's config, SEboatSails.<save
-        // number>, which a clone can't read (it has no save number; LoadSailConfig is skipped above). So OfficeFleetApi.RigOf writes a sail's
-        // texture when it isn't its prefab's own (a "texture" line after its sail line), and the fleet job puts it on the clone's new sail by
-        // Shipyard Expansion's own SetTexture right after LoadData, as its LoadData postfix does on a ship; the template and its copy take the
-        // cloth's material with it (MakeTemplate, OwnMaterials).
-        // Its angles and jib sides the same way: the sail's SailScaler keeps them (Angle: the local y of the part it turns, a tilt; Flipped: a
-        // staysail's or square's inner part turned over to the other side of its stay), put on by its SetAngle and FlipJib(true), in
-        // LoadSailConfig's order (angle, jib side, texture). The trader's trim keeps a sail's local y (SailRig.At) and doesn't touch the inner
-        // part, so the template's pose carries both.
         private static bool texLooked; private static Type texType, scalerType; private static System.Reflection.FieldInfo texName, texAll; private static System.Reflection.MethodInfo texSet, angleGet, flippedGet, angleSet, flipSet;
         private static bool Textures()
         {
@@ -3504,7 +2994,6 @@ namespace EconomyOverhaul
             return texType != null && texName != null && texSet != null;
         }
         private static bool Scalers() => Textures() && scalerType != null && angleGet != null && flippedGet != null && angleSet != null && flipSet != null;
-        // A sail's Shipyard Expansion angle (NaN when it is 0, or without it) and jib side.
         internal static void SailShape(GameObject sail, out float angle, out bool flipped)
         {
             angle = float.NaN; flipped = false;
@@ -3514,14 +3003,12 @@ namespace EconomyOverhaul
             if (a > .01f && a < 359.99f) angle = a;
             flipped = flippedGet.Invoke(c, null) is bool b && b;
         }
-        // The k-th sail on a ship's mast (its order there: the game's GetData lists them so, LoadData puts them on so), if it is that prefab's.
         internal static GameObject SailOf(BoatRefs refs, int mast, int k, int prefab)
         {
             var m = refs && refs.masts != null && mast >= 0 && mast < refs.masts.Length ? refs.masts[mast] : null;
             var g = m && m.sails != null && k >= 0 && k < m.sails.Count ? m.sails[k] : null; var s = g ? g.GetComponent<Sail>() : null;
             return s && s.prefabIndex == prefab ? g : null;
         }
-        // A sail's Shipyard Expansion texture when it isn't its prefab's own; null when it is, or without Shipyard Expansion.
         internal static string SailTexture(GameObject sail, int prefab)
         {
             if (!sail || !Textures()) return null;
@@ -3531,9 +3018,6 @@ namespace EconomyOverhaul
             var own = prefabs != null && prefab >= 0 && prefab < prefabs.Length && prefabs[prefab] ? prefabs[prefab].GetComponent(texType) : null;
             return own && texName.GetValue(own) as string == name ? null : name;
         }
-        // A rig's Shipyard Expansion settings put on a ship's sails just put on by LoadData (the fleet job's clone), in LoadSailConfig's order: each
-        // sail's angle, jib side, texture. Returns what was put ("2 textures, 1 angle, 1 jib side"; null: nothing to put); missed, what wasn't and why
-        // (null: none).
         internal static string PutSails(BoatRefs refs, RigPlan p, out string missed)
         {
             int textures = 0, angles = 0, flips = 0; var miss = new List<string>(); var onMast = new Dictionary<int, int>();
@@ -3561,7 +3045,6 @@ namespace EconomyOverhaul
                 if (string.IsNullOrEmpty(s.Texture)) continue;
                 var c = sail.GetComponent(texType);
                 if (!c) { miss.Add(which + "'s texture " + s.Texture + " (no texture changer)"); continue; }
-                // not among its textures: SetTexture would log an error and change nothing
                 if (texAll?.GetValue(null) is System.Collections.IDictionary all && !all.Contains(s.Texture)) { miss.Add(which + "'s texture " + s.Texture + " (not among its textures)"); continue; }
                 try { texSet.Invoke(c, new object[] { s.Texture }); textures++; }
                 catch (Exception e) { miss.Add(which + "'s texture " + s.Texture + " (" + (e.InnerException ?? e).Message + ")"); }
@@ -3575,115 +3058,118 @@ namespace EconomyOverhaul
         }
     }
 
-    // ---- The traders drawn ----
-    // A trader within 3 km of the player gets a copy of its hull from the pool; beyond 3.2 km it goes back. Out of sight nothing
-    // changes (the fleet's timer); in sight its place along its lanes moves at the speed rule and sets the timer (Clocked).
+    internal static class CustomShipPaintCompat
+    {
+        internal const string Guid = "local.customshippaint";
+        internal static Dictionary<Texture, Texture> Swapped;
+        internal static Dictionary<Renderer, Material[]> Before;
+        internal static void Install(Harmony harmony)
+        {
+#pragma warning disable SW016
+            if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info?.Instance == null) return;
+#pragma warning restore SW016
+            var type = info.Instance.GetType();
+            var scan = AccessTools.Method(type, "Scan"); var overrides = AccessTools.Method(type, "ScanOverrides");
+            var swapped = AccessTools.Field(type, "_origOf")?.GetValue(info.Instance) as Dictionary<Texture, Texture>;
+            var before = AccessTools.Field(type, "_origMats")?.GetValue(info.Instance) as Dictionary<Renderer, Material[]>;
+            if (scan?.ReturnType != typeof(bool) || overrides?.ReturnType != typeof(bool) || swapped == null || before == null)
+            { Plugin.Log?.LogWarning("Custom Ship Paint compatibility unavailable: its scans or maps changed; the visible traders show its paint."); return; }
+            Swapped = swapped; Before = before;
+            var post = new HarmonyMethod(typeof(CustomShipPaintCompat), nameof(Scanned));
+            harmony.Patch(scan, postfix: post); harmony.Patch(overrides, postfix: post);
+            Plugin.Log?.LogInfo("Custom Ship Paint compatibility: the visible traders keep the game's paint, the trade fleet's ships its own.");
+        }
+        private static void Scanned(bool __result)
+        {
+            if (!__result) return;
+            try { HullStrip.Unpaint(); }
+            catch (Exception e) { Plugin.Log?.LogWarning("Custom Ship Paint compatibility: the visible traders' paint not put back (" + e.Message + ")."); }
+        }
+        internal static void Unswap(GameObject root)
+        {
+            if (Swapped == null || Swapped.Count == 0 || !root) return;
+            var seen = new HashSet<Material>();
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true)) foreach (var m in r.sharedMaterials) if (m && seen.Add(m)) Unswap(m);
+        }
+        internal static void Unswap(Material m)
+        {
+            if (Swapped == null || Swapped.Count == 0) return;
+            foreach (var name in m.GetTexturePropertyNames()) { var tex = m.GetTexture(name); if (tex && Swapped.TryGetValue(tex, out var game) && game) m.SetTexture(name, game); }
+        }
+    }
+
     internal static class VisibleTraders
     {
         internal enum Phase { Sail, LegOut, Wait, LegIn, Moored, Anchored }
         internal sealed class Visual
         {
             internal BoatState Boat; internal TraderCopy Copy; internal int Hull, Class; internal string Key; internal Vector2 Size; internal float Draft;
-            // riding lower with its cargo (Rules.CargoSink): the goods array it was worked out for (a new one at each sale and purchase),
-            // the sink they give and the eased sink drawn (NaN until first drawn); nothing saved
             internal int[] SinkGoods; internal float SinkTarget, Sink = float.NaN;
             internal Phase Phase;
-            internal LanePath Path; internal int From = -1, To = -1; internal float S;     // the trip, approach point to approach point
-            // S as the clock last set it, exactly (Clocked): on a lane over 1,000 km (a 4x Scrambled Seas map) a frame's way is under a
-            // float's step at S, and S alone would stop growing
+            internal LanePath Path; internal int From = -1, To = -1; internal float S;
             internal double SExact; internal float SKept = float.NaN;
-            internal LanePath Leg; internal float U; internal TraderBerth Berth; internal int Slot = -1, Port = -1;   // a harbour leg; the berth or anchorage place held (Slot: the place's number there, -1 none)
-            internal Vector2 AnchorAt; internal bool Shares;   // its anchorage place (x across the wind, y along it: Rules.AnchorPlace); sharing another trader's (past the places)
-            // Its place (real). PX, PZ hold it exactly: on a 4x Scrambled Seas map past 524 km from the real origin a float holds a place only
-            // every 6.25 cm and a frame's step under half of that is lost, so a trader would stand still at high frame rates. Pos is that place
-            // as floats, for every reader; a set puts it exactly.
+            internal LanePath Leg; internal float U; internal TraderBerth Berth; internal int Slot = -1, Port = -1;
+            internal Vector2 AnchorAt; internal bool Shares;
             internal double PX, PZ;
             internal Vector2 Pos { get => new Vector2((float)PX, (float)PZ); set { PX = value.x; PZ = value.y; } }
             internal float Yaw, Pitch, Roll, Offset, Avoid, AvoidTill, Unroll, Speed, Wind, NextWind = -1, NextContact, NextCheck;
             internal Vector2 Velocity; internal int Side;
             internal bool Placed;
-            internal bool Settled;     // moored or anchored once in this stay: its wait runs (Rules.WaitHeld)
-            internal int LastGood;     // the main good of the trip it sails or last sailed (Rules.DeckGood)
+            internal bool Settled;
+            internal int LastGood;
             internal float Heave = float.NaN, NextShips;
-            internal float FurledSince = -1; internal bool SailsParked;   // its reef animators culled while furled in port (TraderHulls.ParkSails)
+            internal float FurledSince = -1; internal bool SailsParked;
             internal int ShowStep;
             internal Vector3 TargetReal; internal Quaternion TargetRot;
-            internal double TX, TZ;   // TargetReal's x and z exactly (Pose); the copy is drawn from them (ShiftedTarget)
-            // Its sails' self-trim (nothing of it saved, set afresh when it is drawn): the apparent wind (its
-            // wind less its way through the water, world) and its angle off the bow (+ over the port side); Side (above) the side the
-            // sails go to with the wind's buffer (Rules.SailSideHeld, the centreline), SideFor its timer; each sail's own side and
-            // timer (by the template's order); the goosewing split, its timer and the side its aftmost sail keeps; the square sails'
-            // set state at sea, its timer, their own unroll; the phase the trim last saw (the approach point passed).
+            internal double TX, TZ;
             internal Vector3 Apparent; internal float Awa, SideFor; internal int[] SailSides; internal float[] SailSideFor;
             internal bool Goose; internal float GooseFor; internal int GooseSide;
             internal bool SquareSet; internal float SquareFor, SquareUnroll; internal Phase TrimPhase;
-            // Meeting the player's ships (nothing of it saved: a load puts each trader as usual):
-            // Way: its harbour leg's way, 1 the first, 2 the second. Back: going back along its leg (U falling) to BackTo,
-            // Astern: stern first while the water is under 40 m wide (it turns round in wider water). HoldAt: waiting on its
-            // leg there for its way to clear. StopGap: from its bow to a player's ship blocking the rest of its way (-1: none; it
-            // stops 8 m short). Aside: its place across the leg that gets round a player's ship (NaN: none), until AsideTill.
-            // Beside: unit vectors toward the player's ships within 3 m of its hull, until BesideTill.
-            // Its start of a harbour way where the water is too small to turn in: KeepHeading, the heading it lay at kept until it is a turn's room
-            // along its way; Sternway, stern first along its way (its place along it rising) until there is room. AimOff: its bow's angle off where
-            // Pose aimed it, after its last turn (its speed in Step).
             internal bool KeepHeading, Sternway; internal float KeepFrom, AimOff;
             internal int Way = 1;
             internal bool Back, Astern;
             internal float BackTo = -1, HoldAt = -1, StopGap = -1, Aside = float.NaN, AsideTill, NextWays, NextAlt, NextLeave;
             internal int BesideCount; internal readonly Vector2[] Beside = new Vector2[4]; internal float BesideTill;
-            // each water sample's last good height (a Crest query that fails keeps it; NaN before the first)
             internal readonly float[] Water = { float.NaN, float.NaN, float.NaN, float.NaN };
-            // its band by the player's reputation and its state against the player's ships (TraderRep, at this file's end; nothing saved)
             internal readonly TraderRep.State Rep = new TraderRep.State();
         }
-        // This frame's traffic seconds (World.Tick sets it; 0 while the fleet stands still: paused, a shipyard, the trade book).
         internal static double TrafficDt;
         private static readonly Dictionary<int, Visual> shown = new Dictionary<int, Visual>();
-        private static readonly Dictionary<int, int> berthHolders = new Dictionary<int, int>();   // port * 1000 + berth number -> boat id
-        private static readonly Dictionary<int, List<Visual>> anchorPlaces = new Dictionary<int, List<Visual>>();   // port -> every trader holding an anchorage place there, sharers too
-        private static readonly Dictionary<int, IslandHorizon> islandOf = new Dictionary<int, IslandHorizon>();
-        // all layers are asked (the copies, the player's ships and the game's NPC boats share layer 0 with the docks), so the buffer
-        // is large enough that a port's dock colliders cannot push a ship out of it
-        private static readonly Collider[] found = new Collider[256];
+        internal static readonly Dictionary<int, int> berthHolders = new Dictionary<int, int>();
+        internal static readonly Dictionary<int, List<Visual>> anchorPlaces = new Dictionary<int, List<Visual>>();
+        internal static readonly Dictionary<int, IslandHorizon> islandOf = new Dictionary<int, IslandHorizon>();
+        internal static readonly Collider[] found = new Collider[256];
         private static float nextScan;
         private static bool? scrambled;
         private static bool askedEarly; private static float nextEarly;
         private static bool failedOnce;
-        private static System.Reflection.FieldInfo windTarget;
-        private static System.Reflection.MethodInfo chaoticLerp; private static bool chaoticLooked;
+        internal static System.Reflection.FieldInfo windTarget;
+        internal static System.Reflection.MethodInfo chaoticLerp; internal static bool chaoticLooked;
         internal static IEnumerable<Visual> Shown => shown.Values;
         internal static Visual Of(int id) => shown.TryGetValue(id, out var v) ? v : null;
-        // Timings for the tests (ms): the last and the largest showing step of a trader, the largest frame of this code; the
-        // largest step of each kind (the behaviours, one cloth, what draws it); each cloth's time, in order, the first 60; the
-        // showing steps run so far (the test times the whole frames they fall in).
         internal static double LastShowMs, MaxShowMs, MaxFrameMs, LastFrameMs, BeginMs;
         internal static int ShowStepsRun;
         internal static readonly double[] ShowStepMs = new double[3];
         internal static readonly List<string> ClothMs = new List<string>();
         private static readonly Stopwatch watch = new Stopwatch();
 
-        // An independent's rank among the nine by id, kept per fleet as the plans are (a scan asks for every trader near each half second).
         private static object rankFleet; private static int rankFleetCount;
         private static readonly Dictionary<int, int> rankCache = new Dictionary<int, int>();
         internal static int HullOf(BoatState b)
         {
-            // a trade fleet ship (OfficeFleet): its own hull (its record's group and home are its kind's, not its hull's); -1 not drawn
-            int mine = OfficeFleet.IndexOf(b);
+            int mine = OfficeEntry.OfficeFleet.IndexOf(b);
             if (mine >= 0) { var s = World.State.office; return s?.fleetHull != null && mine < s.fleetHull.Length && HullData.Hulls.Contains(s.fleetHull[mine]) ? s.fleetHull[mine] : -1; }
             int rank = -1;
-            if (b.group == "independent")
+            var row = TraderEntry.FleetDefinitions.Look(b.group, b.home, false) ?? TraderEntry.FleetDefinitions.Look(b.group, b.home, true);
+            if (row != null && row.Hulls.Length > 1)
             {
                 var fleet = World.State.fleet;
                 if (!ReferenceEquals(rankFleet, fleet) || rankFleetCount != fleet.Count) { rankCache.Clear(); rankFleet = fleet; rankFleetCount = fleet.Count; }
                 if (!rankCache.TryGetValue(b.id, out rank))
-                    rankCache[b.id] = rank = fleet.Where(x => x.group == "independent").OrderBy(x => x.id).ToList().FindIndex(x => x.id == b.id);
+                    rankCache[b.id] = rank = TraderEntry.FleetDefinitions.Place(b, fleet);
             }
             return Rules.TraderHull(b.group, b.home, rank);
         }
-        // A trader's sail plan (Rules.TraderPlan): the independents by their rank among the nine by id, the small locals by their
-        // place from the first among their region's by id (not the FFL pair); ids are saved, so the same traders carry the plans
-        // in every load of a game.
-        // (kept per fleet: a scan asks for every trader each half second)
         private static object planFleet; private static int planFleetCount;
         private static readonly Dictionary<int, string> planCache = new Dictionary<int, string>();
         internal static string PlanOf(BoatState b)
@@ -3695,40 +3181,29 @@ namespace EconomyOverhaul
         }
         private static string FindPlan(BoatState b, List<BoatState> fleet)
         {
-            bool ffl = b.group == "small" && b.network != null && b.network.Any(p => p >= 22 && p <= 25);
-            int rank = -1, place = -1;
-            if (b.group == "independent") rank = fleet.Where(x => x.group == "independent").OrderBy(x => x.id).ToList().FindIndex(x => x.id == b.id);
-            else if (b.group == "small" && !ffl)
-                place = fleet.Where(x => x.group == "small" && x.home == b.home && !(x.network != null && x.network.Any(p => p >= 22 && p <= 25))).OrderBy(x => x.id).ToList().FindIndex(x => x.id == b.id);
-            return Rules.TraderPlan(b.group, b.home, ffl, rank, place);
+            bool ffl = Lagoon(b);
+            var row = TraderEntry.FleetDefinitions.Look(b.group, b.home, ffl);
+            int place = row != null && row.Plans.Length > 1 ? TraderEntry.FleetDefinitions.Place(b, fleet) : -1;
+            return Rules.TraderPlan(b.group, b.home, ffl, place);
         }
-        // Its pool's key: its plan where that plan's template was taken (a plan not taken leaves its traders on the stock rig).
+        private static bool Lagoon(BoatState b) => TraderEntry.FleetDefinitions.HasLagoonRow(b.group) && b.network != null && b.network.Any(p => Rules.LagoonPort(p));
         internal static string KeyOf(BoatState b)
         {
             int hull = HullOf(b); if (hull < 0) return null;
-            // a trade fleet ship: its own template, as it was rigged (TraderHulls.FleetStep; none until that and its copy are made), or its hull's stock
-            // rig when its own can't be drawn
-            if (OfficeFleet.IndexOf(b) >= 0) return TraderHulls.FleetDrawKey(b.id, hull);
+            if (OfficeEntry.OfficeFleet.IndexOf(b) >= 0) return FleetCopies.FleetDrawKey(b.id, hull);
             string plan = PlanOf(b);
             return plan != null && TraderHulls.Template(plan) != null ? plan : Rules.TraderKey(null, hull);
         }
-        // Its helmsman's outfit, chosen at each draw (not saved, so it can differ each time), never one another drawn trader wears
-        // (Rules.PickOutfit).
         private static void Wear(BoatState b, TraderCopy copy)
         {
-            var all = TraderHulls.Outfits; if (all.Count == 0 || !copy.HelmLook) return;
-            bool ffl = b.group == "small" && b.network != null && b.network.Any(p => p >= 22 && p <= 25);
-            int style = Rules.HelmsmanStyle(b.group, b.home, ffl);
+            var all = TraderOutfits.Outfits; if (all.Count == 0 || !copy.HelmLook) return;
+            int style = Rules.HelmsmanStyle(b.group, b.home, Lagoon(b));
             var worn = new HashSet<int>(TraderHulls.Copies.Where(c => c != copy && c.Boat != null && c.Outfit >= 0).Select(c => c.Outfit));
             int pick = Rules.PickOutfit(style, all.Select(o => o.Kind).ToList(), worn, UnityEngine.Random.value * .999999);
-            TraderHulls.Dress(copy, pick);
+            TraderOutfits.Dress(copy, pick);
             if (pick >= 0) Plugin.Log?.LogInfo("Visible traders: trader " + b.id + " (" + b.group + ", style " + (style >= 0 ? Rules.OutfitNames[style] : "any") + ") wears outfit " + pick + " (" + (all[pick].Kind >= 0 ? Rules.OutfitNames[all[pick].Kind] : "unknown") + ", from " + all[pick].From + "); outfits worn by the other drawn: " + worn.Count + ".");
         }
         internal static LanePath TripOf(BoatState b) => b.destination >= 0 ? LaneMap.Trip(b.origin, b.destination, b.lane) : null;
-        // Where a trader out of sight is: its share of the trip along its lanes; while it waits, where it would be drawn: its port's anchorage
-        // while the island is not loaded (Begin puts it there), else the approach point (a berth is chosen when it is drawn, and with the island
-        // loaded the player is near). Not always the approach point: a trader drawn at an anchorage beyond 3.2 km would be let go at the next scan
-        // and drawn again at the one after, over and over (15 ports have their anchorage 205-943 m past the approach point).
         internal static bool PlaceOf(BoatState b, out Vector2 at)
         {
             at = default;
@@ -3739,25 +3214,16 @@ namespace EconomyOverhaul
             }
             var h = LaneMap.HarbourOf(b.origin); if (h == null) return false;
             var kept = KeptBerth(b); if (kept != null) { at = kept.Centre; return true; }
-            at = h.AnchorLeg != null && Refs.observerMirror && !PortLoaded(b.origin) ? h.Anchorage : h.Approach; return true;
+            at = h.AnchorLeg != null && Refs.observerMirror && !TraderPlaces.PortLoaded(b.origin) ? h.Anchorage : h.Approach; return true;
         }
-        // The lane picked between two regions at a departure (Fleet.DepartSteps).
         internal static void OnDepart(BoatState b, double time)
         {
             int choices = LaneMap.Loaded ? LaneMap.Choices(b.origin, b.destination) : 0;
             b.lane = Rules.PickLane(b.id, time, choices);
         }
 
-        // ---- Real and shifted places ----
-        // The game's conversion (FloatingOriginManager, its offset) plus any move the game has already made to the shifting world but not yet to
-        // its offset: a world shift moves every child of the shifting world and updates the offset, with a physics step between the two only when
-        // the manager's waitForFixedBefore or waitForFixedAfter is on (FloatingOriginManager.NewShift). The scene has both off, so on 0.39.2 the
-        // lag is always zero; kept as a guard should a mod turn them on. A marker under the shifting world is moved with it, so in such a step it
-        // stands one shift away from where the offset puts it.
         private static Transform marker;
         private static int lagSteps;
-        // Update's traders read the lag and the player's place once for the frame (Frame): nothing in that part moves the world or the
-        // player (each trader read them two or three times a frame); outside it they are read at each call.
         private static bool framed; private static Vector3 frameLag; private static Vector2 framePlayer;
         private static void Frame(bool on)
         {
@@ -3778,7 +3244,6 @@ namespace EconomyOverhaul
             var lag = marker.position - origin; lag.y = 0;
             return lag.sqrMagnitude < 1e-4f ? Vector3.zero : lag;
         }
-        // Once a physics step: a lag kept over 5 steps is not a shift under way (the marker was put down inside one): put it again.
         private static void CheckMarker()
         {
             if (WorldLag() == Vector3.zero) { lagSteps = 0; return; }
@@ -3790,102 +3255,34 @@ namespace EconomyOverhaul
             var p = FloatingOriginManager.instance.ShiftingPosToRealPos(Refs.observerMirror.transform.position - WorldLag());
             return new Vector2(p.x, p.z);
         }
-        private static Vector3 Shift(Vector2 real, float y = 0) => Shifted(new Vector3(real.x, y, real.y));
+        internal static Vector3 Shift(Vector2 real, float y = 0) => Shifted(new Vector3(real.x, y, real.y));
         internal static Vector3 Shifted(Vector3 real) => FloatingOriginManager.instance.RealPosToShiftingPos(real) + WorldLag();
-        // A trader's drawn place from its exact one (Pose's TX, TZ), as Shifted does (the real place plus the world's offset): the offset is a
-        // float of whole 512 m shifts, exact in a double, so the small shifted place keeps the double's precision far from the real origin
-        // (through Shifted(TargetReal) the hull would move in 6.25 cm steps there).
         private static Vector3 ShiftedTarget(Visual v)
         {
             var o = FloatingOriginManager.instance.outCurrentOffset; var lag = WorldLag();
             return new Vector3((float)(v.TX + o.x) + lag.x, v.TargetReal.y + o.y + lag.y, (float)(v.TZ + o.z) + lag.z);
         }
-        private static float YawOf(Vector2 d) => Mathf.Atan2(d.x, d.y) * Mathf.Rad2Deg;
-        private static Vector2 DirOf(float yaw) => new Vector2(Mathf.Sin(yaw * Mathf.Deg2Rad), Mathf.Cos(yaw * Mathf.Deg2Rad));
-        private static Vector2 WindBlows()
+        internal static float YawOf(Vector2 d) => Mathf.Atan2(d.x, d.y) * Mathf.Rad2Deg;
+        internal static Vector2 DirOf(float yaw) => new Vector2(Mathf.Sin(yaw * Mathf.Deg2Rad), Mathf.Cos(yaw * Mathf.Deg2Rad));
+        internal static Vector2 WindBlows()
         {
             var w = new Vector2(global::Wind.currentWind.x, global::Wind.currentWind.z);
             return w.sqrMagnitude > 1e-4f ? w.normalized : Vector2.up;
         }
 
-        // The setting (on by default; off: the fleet as today, unseen).
         internal static void SettingChanged()
         {
             if (!Settings.VisibleTradersEnabled) Off();
         }
-        internal static void Off() { ReleaseAll(); TraderHulls.ClearPool(); NpcBoats(false); }
-
-        // ---- The game's own NPC boats: off while visible traders are on ----
-        // Switched off whole (their objects inactive), checked every 5 s; the game still saves and loads their data
-        // (SaveLoadManager.npcBoats: GetSaveData and LoadSaveData read only fields). Back on with the setting off, after "Prepare to
-        // uninstall", or under Scrambled Seas until the routes for its map are ready (for that whole game if they fail); with the mod
-        // removed the scene has them on.
-        private static readonly List<GameObject> npcOff = new List<GameObject>(), npcBoats = new List<GameObject>();
-        private static float nextNpc;
-        private static System.Reflection.FieldInfo npcField;
-        internal static int NpcBoatsOff => npcOff.Count(g => g && !g.activeSelf);
-        // The game's own BoatHorizonPerformanceSwitcher sets every ship on or off each frame by its distance (on within 3 km, so the NPC
-        // boats would come back): its SetHidden keeps an NPC boat off while this is true (NpcBoatHiddenPatch).
-        internal static bool NpcBoatsHidden { get; private set; }
-        // Every 5 s; true when it looked this call (Update then leaves the scan and the next trader to the next frame).
-        private static bool NpcBoats(bool off)
-        {
-            NpcBoatsHidden = off;
-            if (!off)
-            {
-                foreach (var g in npcOff) if (g) g.SetActive(true);
-                npcOff.Clear(); nextNpc = 0; return false;
-            }
-            if (Time.realtimeSinceStartup < nextNpc) return false;
-            nextNpc = Time.realtimeSinceStartup + 5f;
-            if (npcField == null) npcField = AccessTools.Field(typeof(SaveLoadManager), "npcBoats");
-            npcBoats.Clear();
-            if (SaveLoadManager.instance && npcField?.GetValue(SaveLoadManager.instance) is NPCBoatController[] registered)
-                foreach (var b in registered) if (b) npcBoats.Add(b.gameObject);
-            // the scene's fishing boats and the NPC boats not in the save manager's list (2 of them): the active ones directly under the shifting
-            // world, by its children (about 140 in the scene; the same boats a search of the whole scene finds, FindObjectsOfType, which takes
-            // 4-9 ms). One switched off in between is kept off by the game's distance switcher's prefix (NpcBoatHiddenPatch).
-            var world = Refs.shiftingWorld;
-            if (world)
-                for (int i = 0; i < world.childCount; i++)
-                {
-                    var c = world.GetChild(i);
-                    if (c.gameObject.activeSelf && (c.GetComponent<NPCFishingBoat>() || c.GetComponent<NPCBoatController>())) npcBoats.Add(c.gameObject);
-                }
-            foreach (var g in npcBoats)
-            {
-                if (!g || !g.activeSelf || OtherModsBoat(g.transform)) continue;
-                g.SetActive(false);
-                if (!npcOff.Contains(g)) npcOff.Add(g);
-            }
-            return true;
-        }
-        // BetterNPCBoats' fishing boats stay on. Its boats are copies of the game's NPC boats with the NPCBoatController taken off and its own
-        // BetterNPCFishingBoat added, lying under an island (its FishingBoats.CreateBoat, FishingBoatScenes.SceneLoaded), so the
-        // shifting-world checks above already pass them by; this keeps them off the list whatever a later version parents them to.
-        internal static bool OtherModsBoat(Transform boat) => boat && boat.GetComponent("BetterNPCFishingBoat");
-        // Whether a ship is one of the game's NPC boats kept off (NpcBoatHiddenPatch): its parts looked at once a ship (the game's
-        // switcher asks each frame for every ship near the player), forgotten at a load.
-        private static readonly Dictionary<int, bool> npcBoatOf = new Dictionary<int, bool>();
-        internal static bool GameNpcBoat(Transform boat)
-        {
-            int id = boat.GetInstanceID();
-            if (npcBoatOf.TryGetValue(id, out bool known)) return known;
-            if (npcBoatOf.Count > 4096) npcBoatOf.Clear();
-            return npcBoatOf[id] = (boat.GetComponent<NPCBoatController>() || boat.GetComponent<NPCFishingBoat>()) && !OtherModsBoat(boat);
-        }
-        // At a load or a new game: the registered ships looked up again, and an error logged again (once a game). The copies' marks
-        // of the ships they passed through stay (Meet: a ship the player owns since is made solid again).
+        internal static void Off() { ReleaseAll(); TraderPool.ClearPool(); TraderContacts.NpcBoats(false); }
         internal static void Reset()
         {
-            ReleaseAll(); TraderHulls.FleetAbort(); TraderRep.Reset(); keptBerth.Clear(); scrambled = null; askedEarly = false; islandOf.Clear(); islandMiss.Clear(); failedOnce = false; nextRegistered = 0; nextHulls = -1; hullPartOf.Clear(); npcBoatOf.Clear();
-            // a scrambled map's routes under way are dropped, and the vanilla lanes are used until the next first scan decides
-            ScrambledLanes.Cancel(); LaneMap.Use(null);
+            ReleaseAll(); FleetCopies.FleetAbort(); TraderRep.Reset(); keptBerth.Clear(); scrambled = null; askedEarly = false; islandOf.Clear(); TraderPlaces.islandMiss.Clear(); failedOnce = false; TraderContacts.nextRegistered = 0; TraderContacts.nextHulls = -1; TraderContacts.hullPartOf.Clear(); TraderContacts.npcBoatOf.Clear();
+            TraderEntry.ScrambledLanes.Cancel(); LaneMap.Use(null);
         }
         private static void ReleaseAll() { foreach (var v in shown.Values.ToList()) Release(v); berthHolders.Clear(); anchorPlaces.Clear(); toBegin.Clear(); }
-        // The traders the last scan picked to be drawn, nearest first, not yet taken from the pool (Update takes one a frame).
         private static readonly List<BoatState> toBegin = new List<BoatState>();
-        private static readonly List<Visual> stepping = new List<Visual>();   // the drawn traders stepped this frame
+        private static readonly List<Visual> stepping = new List<Visual>();
 
         internal static void Update()
         {
@@ -3893,90 +3290,75 @@ namespace EconomyOverhaul
             try { UpdateParts(); TraderRep.Tick(); TraderBubble.Step(); }
             finally { FrameParts.End(t0, shown.Count); }
         }
-        // On a scrambled map the routes are asked for as soon as the islands are moved, while the game loads or prepares its economy (8-9 s at a
-        // new game), not at the first scan after; that scan asks again and the work under way for the same islands' places goes on
-        // (ScrambledLanes.Request). Looked at twice a second, only while a game starts.
         private static void AskEarly()
         {
             if (askedEarly || scrambled != null || !(Startup.IsPreparing || GameState.currentlyLoading || World.Loading)) return;
-            if (!FloatingOriginManager.instance || !LaneMap.Loaded || Refs.islands == null || Time.realtimeSinceStartup < nextEarly) return;
-            nextEarly = Time.realtimeSinceStartup + .5f;
-            double moved = MapStretch.MaxMove(); if (moved <= 50) return;
+            if (!FloatingOriginManager.instance || !LaneMap.Loaded || Refs.islands == null || Clock.Real < nextEarly) return;
+            nextEarly = Clock.Real + .5f;
+            double moved = TraderEntry.MapStretch.MaxMove(); if (moved <= 50) return;
             askedEarly = true;
             Plugin.Log?.LogInfo("Visible traders: the ports are moved (by " + moved.ToString("F0") + " m) while the game " + (Startup.IsPreparing ? "prepares its economy" : "loads") + ": the routes for this map are asked for now.");
-            try { ScrambledLanes.Request(ScrambledInput.Read()); }
+            try { TraderEntry.ScrambledLanes.Request(TraderEntry.ScrambledInput.Read()); }
             catch (Exception e) { Plugin.Log?.LogError("Visible traders: the routes for this map could not be started early (they are asked for again once play begins): " + e); }
         }
         private static void UpdateParts()
         {
             long tp = FrameParts.Now; TraderHulls.Poll(); FrameParts.Add(FrameParts.Templates, tp);
             double dt = TrafficDt; TrafficDt = 0;
-            // Off with the setting, and after the configurator's "Prepare to uninstall" (the mod stopped: its copies freed and the game's NPC boats
-            // given back, not left off until the game is restarted)
             if (!Settings.VisibleTradersEnabled || Uninstall.Prepared)
             {
-                if (shown.Count > 0 || TraderHulls.HasPool || npcOff.Count > 0 || NpcBoatsHidden) { long r = FrameParts.Now; Off(); FrameParts.Add(FrameParts.Release, r); }
+                if (shown.Count > 0 || TraderPool.HasPool || TraderContacts.npcOff.Count > 0 || TraderContacts.NpcBoatsHidden) { long r = FrameParts.Now; Off(); FrameParts.Add(FrameParts.Release, r); }
                 return;
             }
             if (!TraderHulls.Captured) return;
             long t = FrameParts.Now;
-            if (!TraderHulls.PoolDone && !GameState.currentlyLoading) { TraderHulls.BuildStep(); FrameParts.Add(FrameParts.Build, t); }
-            else if (!TraderHulls.LooksReady && !GameState.currentlyLoading) { TraderHulls.LookStep(); FrameParts.Add(FrameParts.Looks, t); }
+            if (!TraderPool.PoolDone && !GameState.currentlyLoading) { TraderPool.BuildStep(); FrameParts.Add(FrameParts.Build, t); }
+            else if (!TraderPool.LooksReady && !GameState.currentlyLoading) { TraderPool.LookStep(); FrameParts.Add(FrameParts.Looks, t); }
             if (!World.Ready || World.Loading || Startup.BlocksGameplay || GameState.currentlyLoading || !Refs.observerMirror || !FloatingOriginManager.instance || !LaneMap.Loaded)
             { if (shown.Count > 0) ReleaseAll(); AskEarly(); return; }
             if (scrambled == null)
             {
-                // Under Scrambled Seas (a port moved from its vanilla place relative to port 0) the routes for this map are made on a thread
-                // (ScrambledLanes); no trader is drawn until they are ready.
-                double moved = MapStretch.MaxMove();
+                double moved = TraderEntry.MapStretch.MaxMove();
                 scrambled = moved > 50;
                 if (scrambled.Value)
                 {
                     Plugin.Log?.LogInfo("Visible traders: the ports are moved (by " + moved.ToString("F0") + " m): the routes for this map are being made; no trader is drawn until they are ready.");
-                    try { ScrambledLanes.Request(ScrambledInput.Read()); }
+                    try { TraderEntry.ScrambledLanes.Request(TraderEntry.ScrambledInput.Read()); }
                     catch (Exception e) { Plugin.Log?.LogError("Visible traders: the routes for this map could not be started: " + e); }
                 }
-                else { if (askedEarly) ScrambledLanes.Cancel(); LaneMap.Use(null); Plugin.Log?.LogInfo("Visible traders: on."); }
+                else { if (askedEarly) TraderEntry.ScrambledLanes.Cancel(); LaneMap.Use(null); Plugin.Log?.LogInfo("Visible traders: on."); }
             }
             if (scrambled.Value)
             {
-                var map = ScrambledLanes.Ready;
+                var map = TraderEntry.ScrambledLanes.Ready;
                 if (map != null && LaneMap.Scrambled != map)
                 {
                     LaneMap.Use(map);
-                    Plugin.Log?.LogInfo("Visible traders: the routes for this map are ready (" + (Time.realtimeSinceStartup - ScrambledLanes.RequestedAt).ToString("F1") + " s after they were asked for): traders are drawn.");
+                    Plugin.Log?.LogInfo("Visible traders: the routes for this map are ready (" + (Clock.Real - TraderEntry.ScrambledLanes.RequestedAt).ToString("F1") + " s after they were asked for): traders are drawn.");
                 }
-                // (the flag too: a game before in the session may have left it on with no boat in the list, and the game's distance switcher's prefix
-                // would then keep them off here)
                 if (map == null)
                 {
-                    if (ScrambledLanes.Failure != null && !failedOnce) { failedOnce = true; Plugin.Log?.LogError("Visible traders: the routes for this map failed; no trader is drawn in this game: " + ScrambledLanes.Failure); }
-                    if (npcOff.Count > 0 || NpcBoatsHidden) NpcBoats(false);
+                    if (TraderEntry.ScrambledLanes.Failure != null && !failedOnce) { failedOnce = true; Plugin.Log?.LogError("Visible traders: the routes for this map failed; no trader is drawn in this game: " + TraderEntry.ScrambledLanes.Failure); }
+                    if (TraderContacts.npcOff.Count > 0 || TraderContacts.NpcBoatsHidden) TraderContacts.NpcBoats(false);
                     if (shown.Count > 0) ReleaseAll();
                     return;
                 }
             }
-            // the trade fleet's own templates and copies, a step a frame, once the pool and the goods' looks are made, and not in a frame that takes a
-            // trader from the pool (TraderHulls.FleetStep)
-            if (TraderHulls.PoolDone && TraderHulls.LooksReady && toBegin.Count == 0) { t = FrameParts.Now; if (TraderHulls.FleetStep()) FrameParts.Add(FrameParts.Build, t); }
-            t = FrameParts.Now; bool searched = NpcBoats(true); FrameParts.Add(FrameParts.Npc, t);
+            if (TraderPool.PoolDone && TraderPool.LooksReady && toBegin.Count == 0) { t = FrameParts.Now; if (FleetCopies.FleetStep()) FrameParts.Add(FrameParts.Build, t); }
+            t = FrameParts.Now; bool searched = TraderContacts.NpcBoats(true); FrameParts.Add(FrameParts.Npc, t);
             watch.Restart();
             try
             {
                 Frame(true);
-                // the NPC boats' search, a scan and a trader taken from the pool each in a frame of its own (at the game's start all three can
-                // fall in one frame, 9.33 + 7.62 + 3.21 ms); each waits a frame for the one before
                 t = FrameParts.Now; bool scanned = false;
-                if (!searched && Time.realtimeSinceStartup >= nextScan) { nextScan = Time.realtimeSinceStartup + .5f; Scan(); scanned = true; FrameParts.Add(FrameParts.Scan, t); }
-                // one trader taken from the pool a frame, the nearest first (several first drawn in one scan take about 2.5 ms each, all in one frame);
-                // the next scan makes the list again
+                if (!searched && Clock.Real >= nextScan) { nextScan = Clock.Real + .5f; Scan(); scanned = true; FrameParts.Add(FrameParts.Scan, t); }
                 t = FrameParts.Now;
                 while (!scanned && !searched && toBegin.Count > 0) { var b = toBegin[0]; toBegin.RemoveAt(0); if (!shown.ContainsKey(b.id)) { Begin(b); FrameParts.Add(FrameParts.Begin, t); break; } }
                 t = FrameParts.Now;
-                TraderHulls.EnableQueued();   // a hidden copy's cloth the test switched off back on, one a frame (KeepClothsOn)
+                TraderPool.EnableQueued();
                 FrameParts.Add(FrameParts.Cloth, t);
                 float fdt = Time.deltaTime;
-                stepping.Clear(); stepping.AddRange(shown.Values);   // a list kept (was a new one each frame)
+                stepping.Clear(); stepping.AddRange(shown.Values);
                 foreach (var v in stepping)
                 {
                     try { Step(v, (float)dt, fdt); if (shown.ContainsKey(v.Boat.id)) Place(v); }
@@ -3988,8 +3370,6 @@ namespace EconomyOverhaul
             LastFrameMs = watch.Elapsed.TotalMilliseconds; if (LastFrameMs > MaxFrameMs) MaxFrameMs = LastFrameMs;
         }
 
-        // The drawn place, every frame (Update): the copy's transform set where the trader is (no interpolation to blend it across a
-        // world shift). The first time, its body too.
         private static void Place(Visual v)
         {
             var c = v.Copy; if (!c.Go) return;
@@ -3998,8 +3378,6 @@ namespace EconomyOverhaul
             if (!v.Placed && c.Body) { c.Body.position = at; c.Body.rotation = v.TargetRot; }
             v.Placed = true;
         }
-        // The physics step: its kinematic body moved by MovePosition a step ahead along its way, so it meets the player's ships with its own
-        // speed (a wall that pushes them); the next frame's Place draws it where it is.
         internal static void FixedUpdate()
         {
             if (!Settings.VisibleTradersEnabled || !FloatingOriginManager.instance) return;
@@ -4016,8 +3394,6 @@ namespace EconomyOverhaul
             }
         }
 
-        // Which traders are drawn: within 3 km (3.2 km for those already drawn), at most the pool per hull, chosen by Rules.PickDrawn
-        // (one in the player's sight keeps its copy; a swap only out of sight).
         private sealed class Want { internal BoatState B; internal float D; internal int Hull; internal string Key; internal bool Drawn, Sight; }
         private static void Scan()
         {
@@ -4034,12 +3410,10 @@ namespace EconomyOverhaul
                 int hull = HullOf(b); string key = v != null ? v.Key : KeyOf(b); if (hull < 0 || TraderHulls.Template(key) == null) return;
                 want.Add(new Want { B = b, D = d, Hull = hull, Key = key, Drawn = v != null, Sight = seeing && (v != null ? InSight(v) : PlaceInSight(b, hull, at)) });
             }
-            foreach (var b in World.State.fleet) Consider(b);
-            // and the trade offices' own ships (OfficeFleet), each on its own template (a pool of one)
+            foreach (var b in World.State.fleet) if (!TraderEntry.Fleet.LaidUp(b)) Consider(b);
             var mine = World.State.playerFleet;
             if (mine != null) foreach (var b in mine) Consider(b);
             FrameParts.Add(FrameParts.ScanPlaces, t);
-            // at most the pool of a plan (or a hull's stock rig) drawn (Rules.PickDrawn picks which when there are more)
             var keep = new HashSet<int>();
             foreach (var g in want.GroupBy(w => w.Key))
             {
@@ -4053,26 +3427,23 @@ namespace EconomyOverhaul
             toBegin.Clear();
             foreach (var w in want.OrderBy(w => w.D)) if (keep.Contains(w.B.id) && !shown.ContainsKey(w.B.id)) toBegin.Add(w.B);
             t = FrameParts.Now;
-            ReadStorms();
+            TraderSailing.ReadStorms();
             foreach (var v in shown.Values)
             {
-                bool lit = Lit(v.Pos);
-                if (v.Copy.Lit != lit) TraderHulls.SetLit(v.Copy, lit);
+                bool lit = TraderSailing.Lit(v.Pos);
+                if (v.Copy.Lit != lit) TraderPool.SetLit(v.Copy, lit);
                 SetDeck(v);
             }
             FrameParts.Add(FrameParts.LitCargo, t);
         }
 
-        // The most carried good on deck while it carries any, kept on its way in; none while it waits in port (Rules.DeckGood).
         private static void SetDeck(Visual v)
         {
             var b = v.Boat; int main = b.goods != null && b.goods.Length > 0 ? Rules.MainGood(b.goods) : 0;
             if (b.destination >= 0) v.LastGood = main;
-            TraderHulls.SetCargo(v.Copy, Rules.DeckGood(main, b.destination < 0, v.Settled, v.LastGood));
+            TraderPool.SetCargo(v.Copy, Rules.DeckGood(main, b.destination < 0, v.Settled, v.LastGood));
         }
 
-        // In the player's sight: its box (its length round it, 30 m up from under the water) inside the view of the game's camera.
-        // Only the view counts, not what stands in the way (a trader behind an island in that direction counts as in sight).
         private static readonly Plane[] frustum = new Plane[6];
         private static bool InSight(Visual v)
         {
@@ -4081,8 +3452,6 @@ namespace EconomyOverhaul
             var box = new Bounds(v.Copy.Go.transform.position + Vector3.up * 12f, new Vector3(len, 30f, len));
             return GeometryUtility.TestPlanesAABB(frustum, box);
         }
-        // Where a hidden trader would appear: in port anywhere in its harbour (its approach point, its anchorage, every berth: which
-        // it takes is chosen when it is drawn); under way its place on its lanes and the lane's width round it.
         private static bool PlaceInSight(BoatState b, int hull, Vector2 at)
         {
             var size = HullData.Size(hull); float len = Mathf.Max(size.x, size.y);
@@ -4109,7 +3478,7 @@ namespace EconomyOverhaul
         private static void Begin(BoatState b)
         {
             var sw = Stopwatch.StartNew();
-            int hull = HullOf(b); string key = KeyOf(b); var copy = TraderHulls.Take(key); if (copy == null) return;
+            int hull = HullOf(b); string key = KeyOf(b); var copy = TraderPool.Take(key); if (copy == null) return;
             var v = new Visual { Boat = b, Copy = copy, Hull = hull, Key = key, Class = Rules.HullClass(hull), Size = HullData.Size(hull), Draft = HullData.Draft(hull) };
             if (b.destination >= 0)
             {
@@ -4123,42 +3492,33 @@ namespace EconomyOverhaul
             {
                 var h = LaneMap.HarbourOf(b.origin); if (h == null) return;
                 v.Port = b.origin;
-                // first seen in port it is already in its place: the berth it was let go at in this stay while that is free, else a berth while its
-                // island is loaded (a load, the player close by), else the anchorage (the berth only where the island is loaded)
                 var kept = KeptBerth(b);
-                // (not a berth kept for the player from this trader: TraderRep.KeptFor; nor a wharf berth it may not take: OfficeFleet.WharfBerth)
-                if (kept != null && !(berthHolders.TryGetValue(kept.Port * 1000 + kept.Number, out int holder) && holder != b.id) && !ShipIn(kept) && !TraderRep.KeptFor(v, kept) &&
-                    !(kept.FleetOnly && !OfficeFleet.WharfBerth(b, kept.Port)))
+                if (kept != null && !(berthHolders.TryGetValue(kept.Port * 1000 + kept.Number, out int holder) && holder != b.id) && !TraderPlaces.ShipIn(kept) && !TraderRep.KeptFor(v, kept) &&
+                    !(kept.FleetOnly && !OfficeEntry.OfficeFleet.WharfBerth(b, kept.Port)))
                 {
-                    FreePlace(v); v.Berth = kept; berthHolders[kept.Port * 1000 + kept.Number] = b.id;
-                    v.Phase = Phase.Moored; v.Pos = kept.Centre; v.Yaw = BerthYaw(kept, YawOf(kept.InLeg.Direction(kept.InLeg.Length, 10)));
+                    TraderPlaces.FreePlace(v); v.Berth = kept; berthHolders[kept.Port * 1000 + kept.Number] = b.id;
+                    v.Phase = Phase.Moored; v.Pos = kept.Centre; v.Yaw = TraderPlaces.BerthYaw(kept, YawOf(kept.InLeg.Direction(kept.InLeg.Length, 10)));
                 }
-                else if (TakePlace(v, h, PortLoaded(b.origin), false))
+                else if (TraderPlaces.TakePlace(v, h, TraderPlaces.PortLoaded(b.origin), false))
                 {
-                    if (v.Berth != null) { v.Phase = Phase.Moored; v.Pos = v.Berth.Centre; v.Yaw = BerthYaw(v.Berth, YawOf(v.Berth.InLeg.Direction(v.Berth.InLeg.Length, 10))); }
-                    else { v.Phase = Phase.Anchored; v.Yaw = YawOf(-WindBlows()); v.Pos = AnchorPoint(v, h); }
+                    if (v.Berth != null) { v.Phase = Phase.Moored; v.Pos = v.Berth.Centre; v.Yaw = TraderPlaces.BerthYaw(v.Berth, YawOf(v.Berth.InLeg.Direction(v.Berth.InLeg.Length, 10))); }
+                    else { v.Phase = Phase.Anchored; v.Yaw = YawOf(-WindBlows()); v.Pos = TraderPlaces.AnchorPoint(v, h); }
                 }
-                else { v.Phase = Phase.Wait; v.Yaw = YawOf(-WindBlows()); v.Pos = WaitPoint(v, h); }
-                // furled at its berth or the anchorage; square sails only: set while it waits (Rules.SailsOut)
+                else { v.Phase = Phase.Wait; v.Yaw = YawOf(-WindBlows()); v.Pos = TraderPlaces.WaitPoint(v, h); }
                 v.Unroll = Rules.SailsOut(copy.Template.AllSquare, false, v.Phase == Phase.Moored || v.Phase == Phase.Anchored) ? 1 : 0;
             }
             copy.Boat = b; shown[b.id] = v;
             Wear(b, copy);
             v.Placed = false; v.ShowStep = 0;
-            Pose(v, 0, 0, true);
-            // first drawn in port, its wait has been running unseen: it goes on
+            TraderSailing.Pose(v, 0, 0, true);
             if (b.destination < 0) v.Settled = true;
-            ReadStorms(); TraderHulls.SetLit(copy, Lit(v.Pos));
+            TraderSailing.ReadStorms(); TraderPool.SetLit(copy, TraderSailing.Lit(v.Pos));
             SetDeck(v);
-            Trim(v, v.Unroll > .5f, 0f, 1f, true);
-            // at its place now, before its first show step tells its cloth to forget the move (it ran while the copy still lay where
-            // it was parked, 2 km down)
+            TraderSailing.Trim(v, v.Unroll > .5f, 0f, 1f, true);
             Place(v);
             BeginMs = Math.Max(BeginMs, sw.Elapsed.TotalMilliseconds);
         }
 
-        // A trader let go while moored remembers its berth for the rest of that stay (its wait only goes down within a stay): out of
-        // sight it lies there, and drawn again it is put back there if the berth is still free, not at the anchorage.
         private sealed class Kept { internal TraderBerth Berth; internal double Remaining; }
         private static readonly Dictionary<int, Kept> keptBerth = new Dictionary<int, Kept>();
         private static TraderBerth KeptBerth(BoatState b)
@@ -4171,12 +3531,11 @@ namespace EconomyOverhaul
         {
             if (v.Phase == Phase.Moored && v.Berth != null && v.Boat.destination < 0) keptBerth[v.Boat.id] = new Kept { Berth = v.Berth, Remaining = v.Boat.remaining };
             else keptBerth.Remove(v.Boat.id);
-            FreePlace(v);
+            TraderPlaces.FreePlace(v);
             shown.Remove(v.Boat.id);
-            TraderHulls.Give(v.Copy);
+            TraderPool.Give(v.Copy);
         }
 
-        // ---- The clock (Fleet.Tick): a drawn trader under way sets its own timer from its place ----
         internal static bool Clocked(BoatState b, double dt)
         {
             if (shown.Count == 0 || !shown.TryGetValue(b.id, out var v)) return false;
@@ -4188,27 +3547,20 @@ namespace EconomyOverhaul
                     case Phase.Sail:
                         if (b.destination < 0 || v.Path == null || b.origin != v.From || b.destination != v.To) return false;
                         {
-                            // from the exact place while S still holds what the clock stored (S set elsewhere since: from S); backing away
-                            // from the player's ship (TraderRep.Speed: its speed negative) never past its trip's start
                             double s = Math.Max(0, Math.Min((v.S == v.SKept ? v.SExact : v.S) + d, v.Path.Length));
                             v.SExact = s; v.S = v.SKept = (float)s;
                             b.remaining = Rules.TripRemaining(b.trip, s, v.Path.Length);
                         }
                         return true;
                     case Phase.LegOut:
-                        v.U = v.Back ? Mathf.Max(v.BackTo, v.U - d) : Mathf.Clamp(v.U + d, 0f, v.Leg.Length);   // (backing for the player: never past the leg's start)
-                        // the trip's timer starts at the approach point, where the straight line at sea starts
+                        v.U = v.Back ? Mathf.Max(v.BackTo, v.U - d) : Mathf.Clamp(v.U + d, 0f, v.Leg.Length);
                         if (b.destination >= 0) { b.remaining = b.trip; return true; }
-                        // going to the approach point to choose again: its wait held until it is moored or anchored (it runs on for
-                        // one that was: Settled)
                         return Rules.WaitHeld(true, v.Settled);
                     case Phase.LegIn:
                         if (v.Back) v.U = Mathf.Max(v.BackTo, v.U - d);
                         else v.U = Mathf.Clamp(v.U + d * Mathf.Clamp((v.Leg.Length - v.U) / 30f, .25f, 1f), 0f, v.Leg.Length);
                         return Rules.WaitHeld(b.destination < 0, v.Settled);
-                    // waiting at the approach point for its place: held too (the wait starts moored or anchored)
                     case Phase.Wait: return Rules.WaitHeld(b.destination < 0, v.Settled);
-                    // its wait over but no way out clear of the player's ships: it stays, its trip clock held at the full trip
                     case Phase.Moored: case Phase.Anchored:
                         if (b.destination >= 0) { b.remaining = b.trip; return true; }
                         return false;
@@ -4218,126 +3570,96 @@ namespace EconomyOverhaul
             catch { return false; }
         }
 
-        // ---- One frame of a drawn trader ----
         private static void Step(Visual v, float dt, float fdt)
         {
             var b = v.Boat;
             long t = FrameParts.Now;
-            if (v.ShowStep < TraderHulls.ShowSteps(v.Copy) && TraderHulls.MayStep(v.Copy, v.ShowStep))
+            if (v.ShowStep < TraderPool.ShowSteps(v.Copy) && TraderPool.MayStep(v.Copy, v.ShowStep))
             {
-                var sw = Stopwatch.StartNew(); TraderHulls.ShowStep(v.Copy, v.ShowStep);
-                double ms = sw.Elapsed.TotalMilliseconds; int kind = TraderHulls.StepKind(v.Copy, v.ShowStep);
+                var sw = Stopwatch.StartNew(); TraderPool.ShowStep(v.Copy, v.ShowStep);
+                double ms = sw.Elapsed.TotalMilliseconds; int kind = TraderPool.StepKind(v.Copy, v.ShowStep);
                 ShowStepMs[kind] = Math.Max(ShowStepMs[kind], ms); LastShowMs = ms; if (ms > MaxShowMs) MaxShowMs = ms;
                 if (kind == 1 && ClothMs.Count < 60) ClothMs.Add("hull " + v.Hull + " trader " + b.id + " cloth " + v.ShowStep + " of " + v.Copy.Cloths.Length + ": " + ms.ToString("F2") + " ms");
                 v.ShowStep++; ShowStepsRun++;
                 FrameParts.Add(FrameParts.Show, t);
             }
             t = FrameParts.Now;
-            if (Time.time >= v.NextWind) { v.NextWind = Time.time + 2f; v.Wind = Strength(v.Pos); }
+            if (Clock.Now >= v.NextWind) { v.NextWind = Clock.Now + 2f; v.Wind = TraderSailing.Strength(v.Pos); }
             FrameParts.Add(FrameParts.Wind, t); t = FrameParts.Now;
-            // what the fleet's events changed
             if (v.Phase == Phase.Sail && b.destination < 0) Arrived(v);
             else if (v.Phase == Phase.Sail && (b.origin != v.From || b.destination != v.To))
             {
                 if (!SetTrip(v)) { Release(v); return; }
                 v.S = (float)Rules.TripPlace(b.trip, b.remaining, v.Path.Length);
             }
-            // its wait over: out by a clear way (Leave; one with none clear stays at its place, its trip clock held); not while it goes
-            // back to its berth or anchorage on its way out (LegOut, Back), which Leave would turn round again
-            if (b.destination >= 0 && Time.time >= v.NextLeave && (v.Phase == Phase.Wait || v.Phase == Phase.LegIn || v.Phase == Phase.Moored || v.Phase == Phase.Anchored)) { if (!Leave(v)) { Release(v); return; } }
-            if (v.Back && v.U <= v.BackTo + .01f) EndBack(v);
+            if (b.destination >= 0 && Clock.Now >= v.NextLeave && (v.Phase == Phase.Wait || v.Phase == Phase.LegIn || v.Phase == Phase.Moored || v.Phase == Phase.Anchored)) { if (!Leave(v)) { Release(v); return; } }
+            if (v.Back && v.U <= v.BackTo + .01f) TraderPlaces.EndBack(v);
             if (v.Phase == Phase.LegOut && !v.Back && v.U >= v.Leg.Length - .01f)
             {
-                // the place it left (held while it might go back to it) is let go at the approach point
-                if (b.destination >= 0) { FreePlace(v); v.Rep.ToAnchor = false; if (!SetTrip(v)) { Release(v); return; } v.Phase = Phase.Sail; v.S = 0; }
-                else { FreePlace(v); v.Phase = Phase.Wait; v.NextCheck = 0; }
+                if (b.destination >= 0) { TraderPlaces.FreePlace(v); v.Rep.ToAnchor = false; if (!SetTrip(v)) { Release(v); return; } v.Phase = Phase.Sail; v.S = 0; }
+                else { TraderPlaces.FreePlace(v); v.Phase = Phase.Wait; v.NextCheck = 0; }
             }
             FrameParts.Add(FrameParts.Trips, t); t = FrameParts.Now;
-            // waiting at the approach point: a berth while its island is loaded, else the anchorage, each only by a way clear of the player's
-            // ships; none: it waits here with its wait held (its wait counts only from its berth or anchorage), but at a port with neither
-            // (none today)
-            if (v.Phase == Phase.Wait && b.destination < 0 && Time.time >= v.NextCheck)
+            if (v.Phase == Phase.Wait && b.destination < 0 && Clock.Now >= v.NextCheck)
             {
-                v.NextCheck = Time.time + 1f;
+                v.NextCheck = Clock.Now + 1f;
                 var h = LaneMap.HarbourOf(v.Port);
-                // (a trader that yielded its berth to the player by its usual way out goes to the anchorage: TraderRep, YieldBerth)
-                if (h != null && TakePlace(v, h, PortLoaded(v.Port) && !v.Rep.ToAnchor, true)) { v.Rep.ToAnchor = false; StartLeg(v, v.Berth != null ? v.Berth.In(v.Way) : h.AnchorIn(v.Way), v.Way, Phase.LegIn); }
-                // (also a port whose anchorage is closed while its island isn't loaded: Scrambled Seas can close an anchorage and keep berths,
-                // and the trader would wait at the approach point for good, its wait held)
-                else if (h == null || h.AnchorLeg == null && (h.Berths.Count == 0 || !PortLoaded(v.Port))) v.Settled = true;
+                if (h != null && TraderPlaces.TakePlace(v, h, TraderPlaces.PortLoaded(v.Port) && !v.Rep.ToAnchor, true)) { v.Rep.ToAnchor = false; StartLeg(v, v.Berth != null ? v.Berth.In(v.Way) : h.AnchorIn(v.Way), v.Way, Phase.LegIn); }
+                else if (h == null || h.AnchorLeg == null && (h.Berths.Count == 0 || !TraderPlaces.PortLoaded(v.Port))) v.Settled = true;
             }
             if (v.Phase == Phase.LegIn && !v.Back && v.U >= v.Leg.Length - .01f) { v.Phase = v.Berth != null ? Phase.Moored : Phase.Anchored; v.Settled = true; v.HoldAt = -1; }
-            // on a harbour leg: a player's ship in the rest of its way (4 times a second)
-            if ((v.Phase == Phase.LegIn || v.Phase == Phase.LegOut) && Time.time >= v.NextWays) Ways(v);
-            // on its way in it looks at its berth every 2 s, as a moored one does: a ship come into it, and it
-            // goes back to the approach point to choose again; an anchorage slot a player's ship has come into: another slot
-            if (v.Phase == Phase.LegIn && !v.Back && b.destination < 0 && Time.time >= v.NextCheck)
+            if ((v.Phase == Phase.LegIn || v.Phase == Phase.LegOut) && Clock.Now >= v.NextWays) TraderPlaces.Ways(v);
+            if (v.Phase == Phase.LegIn && !v.Back && b.destination < 0 && Clock.Now >= v.NextCheck)
             {
-                v.NextCheck = Time.time + 2f;
+                v.NextCheck = Clock.Now + 2f;
                 var h = LaneMap.HarbourOf(v.Port);
-                // (and at 7-10 a berth by the office kept for the player coming in: no 7-10 trader takes any of those 2 or 3 berths)
-                if (v.Berth != null && (ShipIn(v.Berth) || TraderRep.KeptFor(v, v.Berth))) GoBack(v, 0f);
-                else if (v.Berth == null && v.Slot >= 0 && h != null && PlaceHeld(v, h, v.AnchorAt)) { if (!MovePlace(v, h)) GoBack(v, 0f); }
+                if (v.Berth != null && (TraderPlaces.ShipIn(v.Berth) || TraderRep.KeptFor(v, v.Berth))) TraderPlaces.GoBack(v, 0f);
+                else if (v.Berth == null && v.Slot >= 0 && h != null && TraderPlaces.PlaceHeld(v, h, v.AnchorAt)) { if (!TraderPlaces.MovePlace(v, h)) TraderPlaces.GoBack(v, 0f); }
             }
-            // a ship in a moored trader's berth (a recovery, the player mooring there): it goes to another berth or the anchorage, out by a
-            // clear way; with none clear it stays (and moves nothing into the ship)
-            if (v.Phase == Phase.Moored && b.destination < 0 && Time.time >= v.NextCheck)
+            if (v.Phase == Phase.Moored && b.destination < 0 && Clock.Now >= v.NextCheck)
             {
-                v.NextCheck = Time.time + 2f;
-                int way = ShipIn(v.Berth) ? OutWay(v, 0) : 0;
-                if (way > 0) { var leg = v.Berth.Out(way); FreePlace(v); StartLeg(v, leg, way, Phase.LegOut); }
+                v.NextCheck = Clock.Now + 2f;
+                int way = TraderPlaces.ShipIn(v.Berth) ? TraderContacts.OutWay(v, 0) : 0;
+                if (way > 0) { var leg = v.Berth.Out(way); TraderPlaces.FreePlace(v); StartLeg(v, leg, way, Phase.LegOut); }
             }
-            // at local reputation 7-10, moored in a berth by the port's trade office kept for the player, the player's ship within 60 m: it
-            // yields the berth (looked at twice a second)
             if (v.Phase == Phase.Moored && TraderRep.YieldDue(v)) YieldBerth(v);
-            // anchored while its island was not loaded or the berths were full: once the island is loaded and a berth it fits is free
-            // with a clear way, it goes there by the shorter: its direct way from the anchorage (its slot let go, the berth held), or out to
-            // the approach point to take it there (its anchorage slot held until there, the berth not)
-            if (v.Phase == Phase.Anchored && b.destination < 0 && Time.time >= v.NextCheck)
+            if (v.Phase == Phase.Anchored && b.destination < 0 && Clock.Now >= v.NextCheck)
             {
-                v.NextCheck = Time.time + 2f;
+                v.NextCheck = Clock.Now + 2f;
                 var h = LaneMap.HarbourOf(v.Port); int way = 0;
-                int k = h != null && h.AnchorLeg != null && PortLoaded(v.Port) ? FreeBerthWay(v, h, out way, null, 0, true) : -1;
+                int k = h != null && h.AnchorLeg != null && TraderPlaces.PortLoaded(v.Port) ? TraderPlaces.FreeBerthWay(v, h, out way, null, 0, true) : -1;
                 if (k >= 0 && way == 3)
                 {
-                    FreePlace(v); v.Berth = h.Berths[k]; berthHolders[h.Port * 1000 + v.Berth.Number] = v.Boat.id;
+                    TraderPlaces.FreePlace(v); v.Berth = h.Berths[k]; berthHolders[h.Port * 1000 + v.Berth.Number] = v.Boat.id;
                     StartLeg(v, v.Berth.Direct, 3, Phase.LegIn);
                 }
-                else if (k >= 0) { int outWay = OutWay(v, 0); if (outWay > 0) StartLeg(v, h.AnchorOut(outWay), outWay, Phase.LegOut); }
-                // sharing a place (past the anchorage's places): one that has freed, if any; where the place it shares has no holder left (its
-                // holder gone, its hull too big to take it over), a held one to share
+                else if (k >= 0) { int outWay = TraderContacts.OutWay(v, 0); if (outWay > 0) StartLeg(v, h.AnchorOut(outWay), outWay, Phase.LegOut); }
                 else if (v.Shares && h != null)
                 {
-                    if (FindPlace(v, h, out var freed, out _, false)) { v.AnchorAt = freed; v.Shares = false; }
-                    else if (!anchorPlaces[v.Port].Any(o => !o.Shares && (o.AnchorAt - v.AnchorAt).sqrMagnitude < .01f) && FindPlace(v, h, out var other, out bool still)) { v.AnchorAt = other; v.Shares = still; }
+                    if (TraderPlaces.FindPlace(v, h, out var freed, out _, false)) { v.AnchorAt = freed; v.Shares = false; }
+                    else if (!anchorPlaces[v.Port].Any(o => !o.Shares && (o.AnchorAt - v.AnchorAt).sqrMagnitude < .01f) && TraderPlaces.FindPlace(v, h, out var other, out bool still)) { v.AnchorAt = other; v.Shares = still; }
                 }
             }
             FrameParts.Add(FrameParts.Berths, t); t = FrameParts.Now;
             v.Speed = (float)Rules.TraderSpeed(b.speed, v.Wind, Vector2.Dot(DirOf(v.Yaw), WindBlows()));
             float own = v.Speed;
             if (v.Phase != Phase.Sail && v.Phase != Phase.LegOut && v.Phase != Phase.LegIn) v.Speed = 0;
-            // in port: waiting on its leg it stands; a player's ship blocking the rest of its way, it stops 8 m short
             else if (v.Phase != Phase.Sail && !v.Back)
             {
                 if (v.HoldAt >= 0) v.Speed = 0;
                 else if (v.StopGap >= 0) v.Speed = (float)Rules.InPortSpeed(v.Speed, v.StopGap);
             }
-            // by the player's reputation (TraderRep.Speed): giving way at 7-10 (slowing, stopped 20 m short, backing: negative), stopped short
-            // of a ship it can't get round at sea, gathering speed as its sails set again
             v.Speed = TraderRep.Speed(v, v.Speed, own, dt);
-            // on a harbour way: slower while its bow lags where Pose aims it, stopped beyond 60 degrees, and half its speed while it keeps
-            // the heading it lay at or goes stern first
-            // (on the straight end by its berth: stopped beyond 6 degrees, half speed unless it moves bow first, Rules.StraightSlow)
             if (v.Phase == Phase.LegIn || v.Phase == Phase.LegOut)
             {
-                if (v.Leg.OnStraight(v.U)) v.Speed *= (float)(Rules.StraightSlow(v.AimOff) * StraightShare(v));
+                if (v.Leg.OnStraight(v.U)) v.Speed *= (float)(Rules.StraightSlow(v.AimOff) * TraderPlaces.StraightShare(v));
                 else v.Speed *= (float)(Rules.TurnSlow(v.AimOff) * (v.KeepHeading || v.Sternway ? Rules.SternwayShare : 1));
             }
-            if (Time.time >= v.NextShips) { SaleShips(v); FrameParts.Add(FrameParts.SaleShips, t); t = FrameParts.Now; }
-            if (Time.time >= v.NextContact) { Contacts(v, v.Phase == Phase.Sail || v.Phase == Phase.LegOut || v.Phase == Phase.LegIn); FrameParts.Add(FrameParts.Contacts, t); t = FrameParts.Now; }
-            Pose(v, dt, fdt, false);
+            if (Clock.Now >= v.NextShips) { TraderContacts.SaleShips(v); FrameParts.Add(FrameParts.SaleShips, t); t = FrameParts.Now; }
+            if (Clock.Now >= v.NextContact) { TraderContacts.Contacts(v, v.Phase == Phase.Sail || v.Phase == Phase.LegOut || v.Phase == Phase.LegIn); FrameParts.Add(FrameParts.Contacts, t); t = FrameParts.Now; }
+            TraderSailing.Pose(v, dt, fdt, false);
             FrameParts.Add(FrameParts.Pose, t); t = FrameParts.Now;
-            Sails(v, dt, fdt);
+            TraderSailing.Sails(v, dt, fdt);
             FrameParts.Add(FrameParts.Sails, t);
         }
 
@@ -4345,96 +3667,651 @@ namespace EconomyOverhaul
         {
             v.Phase = Phase.Wait; v.Port = v.Boat.origin; v.Path = null; v.Leg = null; v.NextCheck = 0; v.Settled = false;
         }
-        // The wait is over (the fleet departed it): out by the shorter way clear of the player's ships, then the lanes. With neither
-        // clear it stays at its berth or anchorage (sails furled, its trip clock held at the full trip: Clocked) and looks again
-        // every second. Its place stays held on its way out, so it can go back to it (GoBack); it is let go at the approach point.
         private static bool Leave(Visual v)
         {
             var h = LaneMap.HarbourOf(v.Port);
             switch (v.Phase)
             {
                 case Phase.Wait:
-                    FreePlace(v);
+                    TraderPlaces.FreePlace(v);
                     if (!SetTrip(v)) return false;
                     v.Phase = Phase.Sail; v.S = 0; return true;
                 case Phase.Moored: case Phase.Anchored:
                     {
-                        if (v.Phase == Phase.Anchored && h?.AnchorLeg == null) { FreePlace(v); return false; }
-                        int way = OutWay(v, 0);
-                        if (way == 0) { v.NextLeave = Time.time + 1f; return true; }
+                        if (v.Phase == Phase.Anchored && h?.AnchorLeg == null) { TraderPlaces.FreePlace(v); return false; }
+                        int way = TraderContacts.OutWay(v, 0);
+                        if (way == 0) { v.NextLeave = Clock.Now + 1f; return true; }
                         StartLeg(v, v.Phase == Phase.Moored ? v.Berth.Out(way) : h.AnchorOut(way), way, Phase.LegOut);
                         break;
                     }
-                // on a direct way from the anchorage it goes back there and leaves from it (its way out to the approach point)
-                case Phase.LegIn when v.Way == 3: { if (!v.Back) GoBack(v, 0f); v.NextLeave = Time.time + 1f; break; }
-                case Phase.LegIn: { var leg = v.Leg; float u = v.U; FreePlace(v); StartLeg(v, leg.Reversed(), v.Way, Phase.LegOut, Mathf.Max(0, leg.Length - u)); break; }
+                case Phase.LegIn when v.Way == 3: { if (!v.Back) TraderPlaces.GoBack(v, 0f); v.NextLeave = Clock.Now + 1f; break; }
+                case Phase.LegIn: { var leg = v.Leg; float u = v.U; TraderPlaces.FreePlace(v); StartLeg(v, leg.Reversed(), v.Way, Phase.LegOut, Mathf.Max(0, leg.Length - u)); break; }
             }
             return true;
         }
-        // On a harbour leg from u, nothing of the leg before carried over (going back, waiting, a stop, an aside); its ways looked at
-        // at once.
         private static void StartLeg(Visual v, LanePath leg, int way, Phase phase, float u = 0)
         {
             v.Leg = leg; v.Way = way; v.U = u; v.Phase = phase;
             v.Back = v.Astern = false; v.BackTo = v.HoldAt = v.StopGap = -1; v.Aside = float.NaN; v.NextWays = 0;
-            // where the water is too small to turn in: its heading kept while its bow is over 10 degrees off its way, then stern first while it is
-            // over 90 (Pose ends both); none started on the straight end by its berth, where its aim is along the berth (StraightYaw: a moored
-            // hull already lies so)
-            float off = Mathf.Abs(Mathf.DeltaAngle(v.Yaw, leg.OnStraight(u) ? StraightYaw(v) : YawOf(leg.Direction(u, Span(v)))));
+            float off = Mathf.Abs(Mathf.DeltaAngle(v.Yaw, leg.OnStraight(u) ? TraderPlaces.StraightYaw(v) : YawOf(leg.Direction(u, Span(v)))));
             bool room = TurnRoomAt(v, leg, u);
             v.KeepHeading = !room && off > Rules.KeepHeadingOver; v.KeepFrom = u;
             v.Sternway = !room && off > Rules.SternFirstOver;
             v.AimOff = 0;
         }
-        // The way along a leg at a place, as Pose reads it (smoothed over 60% of the hull's length, at least 8 m).
-        private static float Span(Visual v) => Mathf.Max(8f, v.Size.x * .6f);
-        // Room to turn this hull where it lies on a leg (Rules.TurnRoom: the leg's room and its water each side).
-        private static bool TurnRoomAt(Visual v, LanePath leg, float u)
+        internal static float Span(Visual v) => Mathf.Max(8f, v.Size.x * .6f);
+        internal static bool TurnRoomAt(Visual v, LanePath leg, float u)
         {
             leg.WidthAt(u, out float l, out float r);
             return Rules.TurnRoom(leg.RoomAt(u), l, r, v.Size.x, v.Size.y);
         }
-        // At sea its half-width across the lane, eased to none at the approach points.
         internal static float SeaHalf(Visual v) => LaneMap.HalfWidth(v.Path.At(v.S)) * (float)Rules.LaneEase(v.S, v.Path.Length);
-        // A trader at reputation 7-10 yields a berth by the port's trade office to the player: one of the berth lines shown 30 s, and off to the
-        // anchorage: back along its berth's direct way where that is clear of the player's ships (it walks the way the anchored come in by, its
-        // berth let go at once; BackToAnchorage anchors it), else out by its usual way and in to the anchorage from the approach point
-        // (ToAnchor). With neither clear it stays and looks again (TraderRep.YieldDue). Its wait runs on throughout (time at the anchorage
-        // counts as its wait).
         private static void YieldBerth(Visual v)
         {
             var h = LaneMap.HarbourOf(v.Port); var berth = v.Berth; if (h == null || berth == null || h.AnchorLeg == null) return;
             string how;
-            if (berth.Direct != null && WayClear(v, berth.Direct.Reversed(), true))
+            if (berth.Direct != null && TraderContacts.WayClear(v, berth.Direct.Reversed(), true))
             {
-                FreePlace(v); StartLeg(v, berth.Direct, 3, Phase.LegIn, berth.Direct.Length); GoBack(v, 0f);
+                TraderPlaces.FreePlace(v); StartLeg(v, berth.Direct, 3, Phase.LegIn, berth.Direct.Length); TraderPlaces.GoBack(v, 0f);
                 how = "back along its direct way to the anchorage";
             }
             else
             {
-                int way = OutWay(v, 0); if (way == 0) return;
-                var leg = berth.Out(way); FreePlace(v); StartLeg(v, leg, way, Phase.LegOut); v.Rep.ToAnchor = true;
+                int way = TraderContacts.OutWay(v, 0); if (way == 0) return;
+                var leg = berth.Out(way); TraderPlaces.FreePlace(v); StartLeg(v, leg, way, Phase.LegOut); v.Rep.ToAnchor = true;
                 how = "out by its way " + way + ", then to the anchorage";
             }
             TraderBubble.Say(v, TraderBubble.KindBerth);
             Plugin.Log?.LogInfo("Trader reputation: trader " + v.Boat.id + " (" + v.Boat.group + ", hull " + v.Hull + ") yields berth " + berth.Number + " at port " + v.Port + " to the player: " + how + ".");
         }
+    }
+    internal static class TraderPlaces
+    {
+        private static Vector2 AnchorWorld(TraderHarbour h, Vector2 at) { var into = -VisibleTraders.WindBlows(); return h.Anchorage + Across(into) * at.x + into * at.y; }
+        internal static bool PlaceHeld(VisibleTraders.Visual v, TraderHarbour h, Vector2 at)
+        {
+            var p = AnchorWorld(h, at);
+            foreach (var s in TraderContacts.PlayerHulls()) if (Rules.SlotHeld(p.x, p.y, s, v.Size.x)) return true;
+            return false;
+        }
+        internal static bool FindPlace(VisibleTraders.Visual v, TraderHarbour h, out Vector2 at, out bool shares, bool share = true)
+        {
+            at = Vector2.zero; shares = false;
+            var holders = VisibleTraders.anchorPlaces.TryGetValue(h.Port, out var list) ? list.Where(o => o != v && !o.Shares).ToList() : new List<VisibleTraders.Visual>();
+            var placed = holders.Select(o => new double[] { o.AnchorAt.x, o.AnchorAt.y, o.Size.x / 2, o.Size.y / 2 }).ToList();
+            if (Rules.AnchorPlace(h.AnchorRadius, placed, v.Size.x, v.Size.y, (x, y) => PlaceHeld(v, h, new Vector2((float)x, (float)y)), out double px, out double py))
+            { at = new Vector2((float)px, (float)py); return true; }
+            if (!share) return false;
+            var open = holders.Where(o => !PlaceHeld(v, h, o.AnchorAt)).ToList();
+            if (open.Count == 0) return false;
+            at = open[(v.Boat.id % open.Count + open.Count) % open.Count].AnchorAt; shares = true; return true;
+        }
+        private static void HoldPlace(VisibleTraders.Visual v, int port, Vector2 at, bool shares)
+        {
+            if (!VisibleTraders.anchorPlaces.TryGetValue(port, out var list)) VisibleTraders.anchorPlaces[port] = list = new List<VisibleTraders.Visual>();
+            int n = 0; while (list.Any(o => o.Slot == n)) n++;
+            list.Add(v); v.Slot = n; v.AnchorAt = at; v.Shares = shares;
+        }
+        internal static bool MovePlace(VisibleTraders.Visual v, TraderHarbour h)
+        {
+            FreePlace(v);
+            if (!FindPlace(v, h, out var at, out bool shares)) return false;
+            HoldPlace(v, h.Port, at, shares); return true;
+        }
 
-        // ---- In port: the player's ships ----
-        // The player's ships by their whole hull: every registered ship the player bought, and the one the player is aboard; only these (the
-        // player is not seen, only the player's ships). Each by the box of its hull mesh, the mesh the game's HullPlayerCollider copies for the
-        // swimming player (on every ship, modded ones too), turned with the hull; a ship without one by its Boat-tagged capsule. Looked up again
-        // every 0.5 s, with each ship's velocity (its body's; PlayerVelocities, in the same order), the box of the ship the player is aboard
-        // (Aboard; null when not aboard) and of the last ship the player was aboard while it is still the player's (LastShip, its velocity
-        // LastShipVelocity).
+        internal static void Ways(VisibleTraders.Visual v)
+        {
+            v.NextWays = Clock.Now + .25f;
+            if (v.Back) return;
+            if (TraderRep.PortGiveWay(v)) return;
+            var look = TraderWays.Look(v.Leg, v.U, v.Phase == VisibleTraders.Phase.LegIn, TraderContacts.PlayerHulls(), v.Size.x, v.Size.y, v.Offset, TraderRep.PassMargin(v), TraderRep.Spare(v));
+            if (!look.Blocked)
+            {
+                v.StopGap = -1; v.HoldAt = -1;
+                if (!float.IsNaN(look.Aside)) { v.Aside = look.Aside; v.AsideTill = Clock.Now + 2f; }
+                return;
+            }
+            v.StopGap = Mathf.Max(0, look.At - (v.U + v.Size.x / 2));
+            if (v.StopGap > Rules.StopShort + 1f && v.HoldAt < 0) return;
+            if (Clock.Now < v.NextAlt) return;
+            v.NextAlt = Clock.Now + 1f;
+            if (Alternative(v)) GoBack(v, 0f);
+            else if (look.SingleFile && v.U + v.Size.x / 2 > look.StretchStart) GoBack(v, Mathf.Max(0f, look.StretchStart - v.Size.x / 2 - (float)Rules.WayMargin));
+            else v.HoldAt = v.U;
+        }
+        private static bool Alternative(VisibleTraders.Visual v)
+        {
+            var h = LaneMap.HarbourOf(v.Port); if (h == null) return false;
+            if (v.Phase == VisibleTraders.Phase.LegIn && v.Way == 3) return true;
+            if (v.Phase == VisibleTraders.Phase.LegOut) return (v.Berth != null || v.Slot >= 0) && TraderContacts.OutWay(v, v.Way) > 0;
+            if (PortLoaded(v.Port) && FreeBerthWay(v, h, out _, v.Berth, v.Way) >= 0) return true;
+            if (h.AnchorLeg == null) return false;
+            if (v.Berth == null) return TraderContacts.WayClear(v, h.AnchorIn(v.Way == 2 ? 1 : 2), true);
+            return FindPlace(v, h, out _, out _) && (TraderContacts.WayClear(v, h.AnchorIn(1), true) || TraderContacts.WayClear(v, h.AnchorIn(2), true));
+        }
+        internal static void GoBack(VisibleTraders.Visual v, float to)
+        {
+            v.Back = true; v.BackTo = Mathf.Min(to, v.U); v.HoldAt = -1; v.StopGap = -1; v.Aside = float.NaN;
+            v.Astern = !v.Sternway && TraderWays.BackAstern(v.Leg, v.U);
+        }
+        internal static void EndBack(VisibleTraders.Visual v)
+        {
+            v.Back = false; v.StopGap = -1;
+            if (v.BackTo > .01f) { v.HoldAt = v.U; return; }
+            if (v.Phase == VisibleTraders.Phase.LegIn && v.Way == 3) BackToAnchorage(v);
+            else if (v.Phase == VisibleTraders.Phase.LegIn) { FreePlace(v); v.Phase = VisibleTraders.Phase.Wait; v.NextCheck = 0; v.Leg = null; }
+            else if (v.Berth != null || v.Slot >= 0) { v.Phase = v.Berth != null ? VisibleTraders.Phase.Moored : VisibleTraders.Phase.Anchored; v.NextLeave = 0; v.NextCheck = Clock.Now + 2f; }
+            else v.HoldAt = v.U;
+        }
+        private static void BackToAnchorage(VisibleTraders.Visual v)
+        {
+            var h = LaneMap.HarbourOf(v.Port); var berth = v.Berth;
+            if (h != null && h.AnchorLeg != null && TakePlace(v, h, false, false))
+            {
+                v.Phase = VisibleTraders.Phase.Anchored; v.Leg = null; v.NextLeave = 0; v.NextCheck = Clock.Now + 2f;
+                return;
+            }
+            if (berth != null) { v.Berth = berth; VisibleTraders.berthHolders[berth.Port * 1000 + berth.Number] = v.Boat.id; }
+            v.HoldAt = v.U;
+        }
+
+        internal static bool PortLoaded(int port)
+        {
+            var island = Island(port);
+#pragma warning disable SW012
+            if (!island) { var p = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null; return p && Vector3.Distance(p.transform.position, Refs.observerMirror.transform.position) < 1500; }
+#pragma warning restore SW012
+            if (island.islandIndex > 0 && island.islandIndex < SceneManager.sceneCountInBuildSettings && !SceneManager.GetSceneByBuildIndex(island.islandIndex).isLoaded) return false;
+            var c = island.GetPosition(); var me = Refs.observerMirror.transform.position;
+            return new Vector2(c.x - me.x, c.z - me.z).magnitude <= island.fullyEmergedDistance;
+        }
+        internal static readonly Dictionary<int, float> islandMiss = new Dictionary<int, float>();
+        internal static IslandHorizon Island(int port)
+        {
+            if (VisibleTraders.islandOf.TryGetValue(port, out var h) && h) return h;
+            if (islandMiss.TryGetValue(port, out float retry) && Clock.Real < retry) return null;
+            var p = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null;
+            if (!p || !IslandDistanceTracker.instance) return null;
+            h = IslandDistanceTracker.instance.islands.FirstOrDefault(i => i && p.island && i.economy == p.island);
+            if (h) { VisibleTraders.islandOf[port] = h; islandMiss.Remove(port); } else islandMiss[port] = Clock.Real + 5f;
+            return h;
+        }
+        private static bool BerthTaken(VisibleTraders.Visual v, TraderBerth x) =>
+            x.FleetOnly && !OfficeEntry.OfficeFleet.WharfBerth(v.Boat, x.Port) ||
+            VisibleTraders.berthHolders.TryGetValue(x.Port * 1000 + x.Number, out int id) && id != v.Boat.id || !Rules.BerthFits(x.Length, x.Beam, v.Size.x, v.Size.y) || ShipIn(x) || TraderRep.KeptFor(v, x);
+        private static int WharfFirst(VisibleTraders.Visual v, TraderHarbour h)
+        {
+            for (int i = 0; i < h.Berths.Count; i++) if (h.Berths[i].FleetOnly && OfficeEntry.OfficeFleet.WharfBerth(v.Boat, h.Port)) return i;
+            return -1;
+        }
+        private static int FreeBerth(VisibleTraders.Visual v, TraderHarbour h) => FreeBerthWay(v, h, out _, null, 0);
+        internal static int FreeBerthWay(VisibleTraders.Visual v, TraderHarbour h, out int way, TraderBerth skipBerth, int skipWay, bool anchored = false)
+        {
+            var classes = h.Berths.Select(x => x.Class).ToList();
+            var taken = h.Berths.Select(x => BerthTaken(v, x)).ToList();
+            var ways = new List<double[]>();
+            double outLen = double.NaN;
+            if (anchored) { int o = TraderContacts.OutWay(v, 0); if (o > 0) outLen = h.AnchorOut(o).Length; }
+            for (int i = 0; i < h.Berths.Count; i++)
+            {
+                var len = new[] { double.NaN, double.NaN, double.NaN };
+                if (!taken[i])
+                    for (int w = 1; w <= (anchored ? 3 : 2); w++)
+                    {
+                        var leg = h.Berths[i].In(w);
+                        if (leg == null || h.Berths[i] == skipBerth && w == skipWay || anchored && w < 3 && double.IsNaN(outLen) || !TraderContacts.WayClear(v, leg, true)) continue;
+                        len[w - 1] = (anchored && w < 3 ? outLen : 0) + leg.Length;
+                    }
+                ways.Add(len);
+            }
+            return Rules.PickBerthWayFirst(classes, taken, v.Class, ways, WharfFirst(v, h), out way);
+        }
+        internal static bool TakePlace(VisibleTraders.Visual v, TraderHarbour h, bool berth, bool ways)
+        {
+            FreePlace(v);
+            int way = 1, k = !berth ? -1 : ways ? FreeBerthWay(v, h, out way, null, 0) : Rules.PickBerthFirst(h.Berths.Select(x => x.Class).ToList(), h.Berths.Select(x => BerthTaken(v, x)).ToList(), v.Class, WharfFirst(v, h));
+            if (k >= 0) { v.Berth = h.Berths[k]; VisibleTraders.berthHolders[h.Port * 1000 + v.Berth.Number] = v.Boat.id; v.Port = h.Port; v.Way = Math.Max(1, way); return true; }
+            if (h.AnchorLeg == null) return false;
+            if (ways) way = Rules.ShorterWay(new[] { TraderContacts.WayClear(v, h.AnchorIn(1), true) ? h.AnchorLeg.Length : double.NaN, TraderContacts.WayClear(v, h.AnchorIn(2), true) ? h.AnchorSecond.Length : double.NaN });
+            if (way == 0) return false;
+            if (!FindPlace(v, h, out var at, out bool shares)) return false;
+            HoldPlace(v, h.Port, at, shares);
+            v.Berth = null; v.Port = h.Port; v.Way = way;
+            return true;
+        }
+        internal static void FreePlace(VisibleTraders.Visual v)
+        {
+            if (v.Berth != null && VisibleTraders.berthHolders.TryGetValue(v.Berth.Port * 1000 + v.Berth.Number, out int id) && id == v.Boat.id) VisibleTraders.berthHolders.Remove(v.Berth.Port * 1000 + v.Berth.Number);
+            if (v.Slot >= 0 && v.Port >= 0 && VisibleTraders.anchorPlaces.TryGetValue(v.Port, out var list) && list.Remove(v) && !v.Shares)
+            {
+                var h = LaneMap.HarbourOf(v.Port);
+                var placed = list.Where(o => !o.Shares).Select(o => new double[] { o.AnchorAt.x, o.AnchorAt.y, o.Size.x / 2, o.Size.y / 2 }).ToList();
+                var heir = h == null ? null : list.FirstOrDefault(o => o.Shares && (o.AnchorAt - v.AnchorAt).sqrMagnitude < .01f && Rules.AnchorFits(h.AnchorRadius, placed, o.Size.x, o.Size.y, o.AnchorAt.x, o.AnchorAt.y));
+                if (heir != null) heir.Shares = false;
+            }
+            v.Berth = null; v.Slot = -1; v.Shares = false;
+        }
+        internal static bool ShipIn(TraderBerth berth)
+        {
+            if (berth == null) return false;
+            var box = new HullBox(berth.Centre.x, berth.Centre.y, VisibleTraders.DirOf(berth.Heading).x, VisibleTraders.DirOf(berth.Heading).y, berth.Length / 2, berth.Beam / 2);
+            foreach (var s in TraderContacts.PlayerHulls()) if (Rules.BoxesOverlap(box, s, 2)) return true;
+            var centre = VisibleTraders.Shift(berth.Centre, 1f); var turn = Quaternion.Euler(0, berth.Heading, 0);
+            int n = Physics.OverlapBoxNonAlloc(centre, new Vector3(berth.Beam / 2 + 2, 4f, berth.Length / 2 + 2), VisibleTraders.found, turn, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++) if (VisibleTraders.found[i] && VisibleTraders.found[i].CompareTag("Boat")) return true;
+            var inv = Quaternion.Inverse(turn);
+            foreach (var p in TraderContacts.RegisteredShips())
+            {
+                if (!p) continue;
+                var d = inv * (p.transform.position - centre);
+                if (Mathf.Abs(d.x) <= berth.Beam / 2 + 2 && Mathf.Abs(d.z) <= berth.Length / 2 + 2) return true;
+            }
+            return false;
+        }
+        internal static float PortWeight(VisibleTraders.Visual v)
+        {
+            switch (v.Phase)
+            {
+                case VisibleTraders.Phase.Moored: case VisibleTraders.Phase.Anchored: return 1f;
+                case VisibleTraders.Phase.LegIn when v.Way == 3: return 1f;
+                case VisibleTraders.Phase.LegIn: return v.Leg != null && v.Leg.Length > 0 ? Mathf.Clamp01(v.U / v.Leg.Length) : 0f;
+                case VisibleTraders.Phase.LegOut: return v.Leg != null && v.Leg.Length > 0 ? 1f - Mathf.Clamp01(v.U / v.Leg.Length) : 0f;
+                default: return 0f;
+            }
+        }
+        internal static float BerthYaw(TraderBerth berth, float arriving) => BerthYaw(berth.Heading, arriving);
+        private static float BerthYaw(float heading, float arriving) => Mathf.Abs(Mathf.DeltaAngle(arriving, heading)) <= 90 ? heading : heading + 180;
+        internal static float StraightYaw(VisibleTraders.Visual v) =>
+            v.Leg.StraightAtEnd && !v.Back && !v.Leg.StraightSquare ? VisibleTraders.YawOf(v.Leg.StraightDir) : BerthYaw(v.Leg.StraightHeading, v.Yaw);
+        internal static double StraightShare(VisibleTraders.Visual v)
+        {
+            var moving = v.Back ? -v.Leg.StraightDir : v.Leg.StraightDir;
+            return Mathf.Abs(Mathf.DeltaAngle(StraightYaw(v), VisibleTraders.YawOf(moving))) <= Rules.KeepHeadingOver ? 1 : Rules.SternwayShare;
+        }
+        internal static Vector2 Across(Vector2 d) => new Vector2(d.y, -d.x);
+        internal static Vector2 AnchorPoint(VisibleTraders.Visual v, TraderHarbour h) => AnchorWorld(h, v.AnchorAt);
+        internal static Vector2 WaitPoint(VisibleTraders.Visual v, TraderHarbour h) => h.Approach + Across(-VisibleTraders.WindBlows()) * (float)Rules.LaneShare(v.Boat.id) * 20f;
+    }
+    internal static class TraderSailing
+    {
+        internal static void Pose(VisibleTraders.Visual v, float dt, float fdt, bool snap)
+        {
+            Vector2 at, dir; float half = 0, yawTarget, legTarget = float.NaN; bool held = false;
+            var h = v.Port >= 0 ? LaneMap.HarbourOf(v.Port) : null;
+            float span = VisibleTraders.Span(v);
+            bool onLeg = v.Phase == VisibleTraders.Phase.LegOut || v.Phase == VisibleTraders.Phase.LegIn;
+            bool straight = onLeg && v.Leg.OnStraight(v.U);
+            switch (v.Phase)
+            {
+                case VisibleTraders.Phase.Sail: at = v.Path.At(v.S); dir = v.Path.Direction(v.S, span); half = VisibleTraders.SeaHalf(v); legTarget = TraderRep.SeaTarget(v); break;
+                case VisibleTraders.Phase.LegOut: case VisibleTraders.Phase.LegIn:
+                    {
+                        at = v.Leg.At(v.U); dir = straight ? v.Leg.StraightDir : v.Leg.Direction(v.U, span);
+                        if (v.KeepHeading || v.Sternway)
+                        {
+                            bool turnRoom = VisibleTraders.TurnRoomAt(v, v.Leg, v.U), atEnd = v.Back ? v.U <= .01f : v.U >= v.Leg.Length - .01f;
+                            if (v.KeepHeading && (turnRoom || atEnd || Mathf.Abs(v.U - v.KeepFrom) >= Rules.TurnNeed(v.Size.x, v.Size.y))) v.KeepHeading = false;
+                            if (v.Sternway && !v.KeepHeading && (turnRoom || atEnd)) v.Sternway = false;
+                        }
+                        float fromBerth = v.Phase == VisibleTraders.Phase.LegIn && (v.Berth != null || v.Slot >= 0) ? v.Leg.Length - v.U : v.Phase == VisibleTraders.Phase.LegOut ? v.U : 999f;
+                        if (v.Leg.StraightLength > 0 && fromBerth < 999f) fromBerth = Mathf.Max(0f, fromBerth - v.Leg.StraightLength);
+                        float room = v.Leg.RoomAt(v.U);
+                        half = (float)Rules.LegHalfWidth(fromBerth, room, v.Size.y);
+                        v.Leg.WidthAt(v.U, out float wl, out float wr);
+                        if (!float.IsNaN(v.Aside) && Clock.Now < v.AsideTill)
+                        {
+                            Rules.PortOffsets(fromBerth, wl, wr, v.Size.y / 2, out double min, out double max);
+                            float lim = float.IsPositiveInfinity(room) ? float.PositiveInfinity : Mathf.Max(0f, room - v.Size.y / 2 - (float)Rules.LegRoomSpare);
+                            legTarget = Mathf.Clamp(Mathf.Clamp(v.Aside, (float)min, (float)max), -lim, lim);
+                        }
+                        else if (v.KeepHeading || v.Sternway) legTarget = 0f;
+                        else if (Rules.KeepsRight(wl, wr))
+                        {
+                            float hl = v.Size.x / 2; v.Leg.WidthOver(v.U - hl, v.U + hl + (float)Rules.KeepRightAhead, out float kl, out float kr);
+                            legTarget = (float)Rules.KeepRight(fromBerth, kl, kr, v.Size.y);
+                        }
+                        break;
+                    }
+                case VisibleTraders.Phase.Moored: at = v.Berth.Centre; dir = VisibleTraders.DirOf(TraderPlaces.BerthYaw(v.Berth, v.Yaw)); held = true; break;
+                case VisibleTraders.Phase.Anchored: at = h != null ? TraderPlaces.AnchorPoint(v, h) : v.Pos; dir = -VisibleTraders.WindBlows(); held = true; break;
+                default: at = h != null ? TraderPlaces.WaitPoint(v, h) : v.Pos; dir = -VisibleTraders.WindBlows(); held = true; break;
+            }
+            yawTarget = VisibleTraders.YawOf(dir);
+            if (straight) yawTarget = TraderPlaces.StraightYaw(v);
+            else if (onLeg && v.KeepHeading) yawTarget = v.Yaw;
+            else if (onLeg && v.Sternway) yawTarget = VisibleTraders.YawOf(-dir);
+            else if (v.Back)
+            {
+                if (v.Astern && !TraderWays.BackAstern(v.Leg, v.U)) v.Astern = false;
+                if (!v.Astern) yawTarget = VisibleTraders.YawOf(-dir);
+            }
+            else if (v.Phase == VisibleTraders.Phase.LegIn && v.Berth != null)
+            {
+                float left = v.Leg.Length - v.U;
+                if (left < 30f) yawTarget = Mathf.LerpAngle(TraderPlaces.BerthYaw(v.Berth, yawTarget), yawTarget, left / 30f);
+            }
+            double px, pz; bool bent = false;
+            if (held) { if (snap) { px = at.x; pz = at.y; } else Rules.StepToward(v.PX, v.PZ, at.x, at.y, 1.5 * dt, out px, out pz); }
+            else
+            {
+                float target = !float.IsNaN(legTarget) ? legTarget : Mathf.Clamp((float)Rules.LaneShare(v.Boat.id) * half + v.Avoid, -half, half);
+                if (v.Back) target = v.Offset;
+                float acrossEase = !onLeg ? 1f : (float)(straight ? Rules.StraightSlow(v.AimOff) : Rules.TurnSlow(v.AimOff));
+                v.Offset = snap ? target : Mathf.MoveTowards(v.Offset, target, (1.5f + .2f * Mathf.Abs(v.Speed)) * dt * acrossEase);
+                double ax = at.x, az = at.y;
+                if (v.Phase == VisibleTraders.Phase.Sail && v.S == v.SKept) v.Path.AtExact(v.SExact, out ax, out az);
+                var across = TraderPlaces.Across(dir) * v.Offset; ax += across.x; az += across.y;
+                float toEnd = v.Leg != null ? v.Leg.Length - v.U : 999f, bend = h != null ? Mathf.Clamp(h.AnchorRadius, 1f, 30f) : 0f;
+                if (v.Phase == VisibleTraders.Phase.LegIn && v.Berth == null && v.Slot >= 0 && !v.Back && h != null && toEnd < bend)
+                {
+                    var place = TraderPlaces.AnchorPoint(v, h); double ease = toEnd / bend, legW = ease * ease * (3 - 2 * ease), legDw = 6 * ease * (1 - ease);
+                    double wx = (place.x - ax) * legDw / bend + dir.x * legW, wz = (place.y - az) * legDw / bend + dir.y * legW;
+                    ax = place.x + (ax - place.x) * legW; az = place.y + (az - place.y) * legW; bent = true;
+                    if (!v.KeepHeading && !v.Sternway)
+                    {
+                        if (wx * wx + wz * wz > 1e-9) yawTarget = VisibleTraders.YawOf(new Vector2((float)wx, (float)wz));
+                        if (toEnd < 10f) yawTarget = Mathf.LerpAngle(VisibleTraders.YawOf(-VisibleTraders.WindBlows()), yawTarget, toEnd / 10f);
+                    }
+                }
+                if (snap) { px = ax; pz = az; } else Rules.StepToward(v.PX, v.PZ, ax, az, (Mathf.Abs(v.Speed) + 3f) * dt, out px, out pz);
+            }
+            var pos = new Vector2((float)px, (float)pz);
+            if (!snap && v.BesideCount > 0 && Clock.Now < v.BesideTill)
+            {
+                double mx = px - v.PX, mz = pz - v.PZ; var rb = TraderPlaces.Across(VisibleTraders.DirOf(v.Yaw));
+                Vector2 Toward(Vector2 to) { if (held) return to; float side = Vector2.Dot(to, rb); return Mathf.Abs(side) > .3f ? rb * Mathf.Sign(side) : Vector2.zero; }
+                for (int i = 0; i < v.BesideCount; i++)
+                {
+                    var t = Toward(v.Beside[i]);
+                    if (t != Vector2.zero) Rules.WithoutToward(ref mx, ref mz, t.x, t.y);
+                }
+                bool off = true;
+                for (int i = 0; i < v.BesideCount; i++) { var t = Toward(v.Beside[i]); if (t != Vector2.zero && mx * t.x + mz * t.y > 1e-9) off = false; }
+                if (off) { px = v.PX + mx; pz = v.PZ + mz; } else { px = v.PX; pz = v.PZ; }
+                pos = new Vector2((float)px, (float)pz);
+                yawTarget = v.Yaw;
+                if (!held && !bent) v.Offset = Vector2.Dot(pos - at, TraderPlaces.Across(dir));
+            }
+            if (!snap && fdt > 0) v.Velocity = new Vector2((float)((px - v.PX) / fdt), (float)((pz - v.PZ) / fdt));
+            v.PX = px; v.PZ = pz;
+            v.Yaw = snap ? yawTarget : Mathf.MoveTowardsAngle(v.Yaw, yawTarget, (float)Rules.TurnRate(v.Class) * dt);
+            v.AimOff = Mathf.Abs(Mathf.DeltaAngle(v.Yaw, yawTarget));
+            var player = VisibleTraders.PlayerReal(); float dist = (pos - player).magnitude;
+            var f2 = VisibleTraders.DirOf(v.Yaw); var r2 = TraderPlaces.Across(f2);
+            float sea = Crest.OceanRenderer.Instance ? Crest.OceanRenderer.Instance.SeaLevel : 0f;
+            float hb = sea, hs = sea, hp = sea, hr = sea;
+            if (dist < 1500f && Crest.OceanRenderer.Instance)
+            {
+                float lx = v.Size.x * .4f, bx = v.Size.y * .4f; var w = v.Copy.Water;
+                hb = Sample(w[0], pos + f2 * lx, v.Water, 0, sea); hs = Sample(w[1], pos - f2 * lx, v.Water, 1, sea);
+                hp = Sample(w[2], pos - r2 * bx, v.Water, 2, sea); hr = Sample(w[3], pos + r2 * bx, v.Water, 3, sea);
+            }
+            else for (int i = 0; i < 4; i++) v.Water[i] = float.NaN;
+            float mean = (hb + hs + hp + hr) / 4f;
+            float pitchT = -Mathf.Atan2(hb - hs, v.Size.x * .8f) * Mathf.Rad2Deg, rollT = Mathf.Atan2(hr - hp, v.Size.y * .8f) * Mathf.Rad2Deg;
+            bool still = v.Phase == VisibleTraders.Phase.Moored || v.Phase == VisibleTraders.Phase.Anchored;
+            float k = snap ? 1f : 1f - Mathf.Exp(-fdt / (float)Rules.TiltEase(v.Class, still));
+            v.Pitch += (pitchT - v.Pitch) * k; v.Roll += (rollT - v.Roll) * k;
+            float heaveEase = (float)Rules.HeightEase(still);
+            if (snap || heaveEase <= 0f || float.IsNaN(v.Heave)) v.Heave = mean;
+            else v.Heave += (mean - v.Heave) * (1f - Mathf.Exp(-fdt / heaveEase));
+            mean = v.Heave;
+            float camY = Refs.ovrCameraRig ? Refs.ovrCameraRig.position.y : 2f;
+            float drop = (float)Rules.HorizonDrop(dist, camY), weight = TraderPlaces.PortWeight(v);
+            if (weight > 0f)
+            {
+                var island = TraderPlaces.Island(v.Port);
+                if (island)
+                {
+                    var c = island.GetPosition(); var me = Refs.observerMirror.transform.position;
+                    float fromIsland = new Vector2(c.x - me.x, c.z - me.z).magnitude;
+                    drop = Mathf.Lerp(drop, (float)Rules.HorizonDrop(fromIsland, camY, island.fullyEmergedDistance), weight);
+                }
+            }
+            var goods = v.Boat.goods;
+            if (!ReferenceEquals(goods, v.SinkGoods) && PrefabsDirectory.instance) { v.SinkGoods = goods; v.SinkTarget = (float)Rules.CargoSink(CargoMass(goods), HullData.ForceMultiplier(v.Hull)); }
+            v.Sink = snap || float.IsNaN(v.Sink) ? v.SinkTarget : v.Sink + (v.SinkTarget - v.Sink) * (1f - Mathf.Exp(-fdt / (float)Rules.CargoSinkEase));
+            float y = mean + v.Draft - v.Sink - drop;
+            v.TargetReal = new Vector3(pos.x, y, pos.y); v.TX = px; v.TZ = pz;
+            v.TargetRot = Quaternion.Euler(v.Pitch, v.Yaw, v.Roll);
+            if (snap) v.Placed = false;
+        }
+        private static double CargoMass(int[] goods)
+        {
+            var directory = PrefabsDirectory.instance; if (goods == null || !directory) return 0;
+            double mass = 0;
+            foreach (int g in goods) { var item = directory.GetGood(g); if (item) mass += item.mass; }
+            return mass;
+        }
+        private static float Sample(Crest.SampleHeightHelper helper, Vector2 real, float[] last, int i, float sea)
+        {
+            helper.Init(VisibleTraders.Shift(real), .5f, false, null);
+            if (helper.Sample(out float h)) { last[i] = h; return h; }
+            return float.IsNaN(last[i]) ? sea : last[i];
+        }
+
+        internal static void Sails(VisibleTraders.Visual v, float dt, float fdt)
+        {
+            bool moving = Rules.SailsOut(v.Copy.Template.AllSquare, v.Phase == VisibleTraders.Phase.Sail || (v.Phase == VisibleTraders.Phase.LegOut || v.Phase == VisibleTraders.Phase.LegIn) && v.HoldAt < 0,
+                v.Phase == VisibleTraders.Phase.Moored || v.Phase == VisibleTraders.Phase.Anchored);
+            moving = TraderRep.SailsSet(v, moving);
+            v.Unroll = Mathf.MoveTowards(v.Unroll, moving ? 1f : 0f, (float)Rules.FurlRate * dt);
+            if (!moving && v.Unroll < .04f)
+            {
+                if (v.FurledSince < 0) v.FurledSince = Clock.Now;
+                else if (!v.SailsParked && Clock.Now - v.FurledSince > 1f && v.ShowStep >= TraderPool.ShowSteps(v.Copy)) { TraderPool.ParkSails(v.Copy); v.SailsParked = true; }
+            }
+            else
+            {
+                v.FurledSince = -1;
+                if (v.SailsParked) { TraderPool.UnparkSails(v.Copy); v.SailsParked = false; }
+            }
+            float clock = fdt > 0 ? dt / fdt : 0f;
+            TraderPool.ClothClock(v.Copy, clock);
+            Trim(v, moving, dt, clock, false);
+        }
+
+        internal static void Trim(VisibleTraders.Visual v, bool moving, float dt, float clock, bool snap)
+        {
+            var c = v.Copy; var rigs = c.Template.Sails; int n = c.SailT.Length;
+            var through = v.Velocity * (float)Rules.SailingSpeed(1, clock);
+            var blows = VisibleTraders.WindBlows();
+            var wind = new Vector3(blows.x, 0, blows.y) * v.Wind - new Vector3(through.x, 0, through.y);
+            v.Apparent = wind;
+            Vector2 f = VisibleTraders.DirOf(v.Yaw), from = wind.sqrMagnitude > .0001f ? new Vector2(-wind.x, -wind.z) : -blows;
+            if (from.sqrMagnitude > 1e-8f) v.Awa = Vector2.Angle(f, from) * (Vector2.Dot(from, TraderPlaces.Across(f)) <= 0 ? 1f : -1f);
+            float awa = Mathf.Abs(v.Awa); bool atSea = v.Phase == VisibleTraders.Phase.Sail;
+            if (v.SailSides == null || v.SailSides.Length != n) { v.SailSides = new int[n]; v.SailSideFor = new float[n]; }
+            int pose;
+            if (moving && (v.Unroll > .02f || snap))
+            {
+                if (v.Side == 0 || snap) { v.Side = Rules.Leeward(v.Awa); v.SideFor = 0; }
+                v.SideFor = Rules.SidePast(v.Side, v.Awa, 0) ? v.SideFor + dt : 0;
+                int was = v.Side; v.Side = Rules.SailSideHeld(v.Side, v.Awa, 0, v.SideFor); if (v.Side != was) v.SideFor = 0;
+                v.GooseFor = Rules.GooseTurns(v.Goose, awa) ? v.GooseFor + dt : 0;
+                bool goose = !snap && Rules.GooseHeld(v.Goose, awa, v.GooseFor, atSea);
+                if (goose != v.Goose)
+                {
+                    v.Goose = goose; v.GooseFor = 0;
+                    if (goose) { v.GooseSide = v.Side; for (int i = 0; i < n && i < rigs.Count; i++) if (rigs[i].Order == 0 && v.SailSides[i] != 0) v.GooseSide = v.SailSides[i]; }
+                    else { v.Side = Rules.Leeward(v.Awa); v.SideFor = 0; for (int i = 0; i < n; i++) { v.SailSides[i] = v.Side; v.SailSideFor[i] = 0; } }
+                }
+                for (int i = 0; i < n && i < rigs.Count; i++)
+                {
+                    var rig = rigs[i];
+                    if (v.Goose && rig.Order >= 0) { v.SailSides[i] = Rules.GooseSide(rig.Order, v.GooseSide); v.SailSideFor[i] = 0; continue; }
+                    if (v.SailSides[i] == 0 || snap) { v.SailSides[i] = Rules.Leeward(v.Awa); v.SailSideFor[i] = 0; }
+                    double line = rig.Kind == 1 || rig.Kind == 2 ? rig.Closest : 0;
+                    v.SailSideFor[i] = Rules.SidePast(v.SailSides[i], v.Awa, line) ? v.SailSideFor[i] + dt : 0;
+                    int s0 = v.SailSides[i]; v.SailSides[i] = Rules.SailSideHeld(s0, v.Awa, line, v.SailSideFor[i]); if (v.SailSides[i] != s0) v.SailSideFor[i] = 0;
+                }
+                pose = v.Side;
+            }
+            else if (v.Unroll > .5f && v.Side != 0) pose = v.Side;
+            else
+            {
+                pose = 0; v.Side = 0; v.Goose = false; v.GooseFor = 0;
+                for (int i = 0; i < n; i++) { v.SailSides[i] = 0; v.SailSideFor[i] = 0; }
+            }
+            bool keptSet = c.Template.AllSquare || c.Template.SquaresKept && (v.Phase == VisibleTraders.Phase.LegOut || v.Phase == VisibleTraders.Phase.LegIn);
+            if (snap || (atSea && v.TrimPhase != VisibleTraders.Phase.Sail)) { v.SquareSet = keptSet || atSea && Rules.SquareAtApproach(awa); v.SquareFor = 0; }
+            else
+            {
+                v.SquareFor = Rules.SquareTurns(v.SquareSet, awa) ? v.SquareFor + dt : 0;
+                bool set = Rules.SquareSet(v.SquareSet, awa, v.SquareFor, atSea, keptSet); if (set != v.SquareSet) { v.SquareSet = set; v.SquareFor = 0; }
+            }
+            v.TrimPhase = v.Phase;
+            v.SquareUnroll = snap ? (v.SquareSet ? 1f : 0f) : Mathf.MoveTowards(v.SquareUnroll, v.SquareSet ? 1f : 0f, (float)Rules.FurlRate * dt);
+            TraderPool.PoseSails(c, pose, awa, snap ? 1f : 1f - Mathf.Exp(-dt / .8f), v.SailSides, !snap);
+            var hull = c.Go.transform; Vector3 hullFwd = hull.forward, hullRight = hull.right;
+            float strength = wind.magnitude; var blow = strength > 1e-4f ? wind / strength : Vector3.zero;
+            for (int i = 0; i < c.Sails.Length && i < rigs.Count; i++)
+            {
+                var s = c.Sails[i]; if (!s) continue;
+                var rig = rigs[i];
+                s.currentUnroll = rig.Kind == 3 ? Mathf.Min(v.Unroll, v.SquareUnroll) : v.Unroll;
+                int side = pose == 0 ? 0 : v.SailSides[i] != 0 ? v.SailSides[i] : pose;
+                if (side == 0 || strength <= 1e-4f || !c.SailT[i]) { s.apparentWind = wind; continue; }
+                var face = c.SailT[i].rotation * rig.Face;
+                if (Vector3.Dot(face, rig.Kind == 3 ? hullFwd : hullRight * side) < 0) face = -face;
+                float attack = Mathf.Asin(Mathf.Clamp(Vector3.Dot(blow, face), -1f, 1f)) * Mathf.Rad2Deg;
+                s.apparentWind = face * (strength * (float)Rules.PushShare(attack));
+            }
+            var flags = c.Template.Flags; var trueWind = new Vector3(blows.x, 0, blows.y) * v.Wind;
+            for (int i = 0; i < c.FlagCloths.Length && i < flags.Count; i++)
+            {
+                var k = c.FlagCloths[i]; if (!k) continue; var flag = flags[i];
+                var by = flag.Drive == 0 ? wind : flag.Drive == 1 && flag.Sail < c.Sails.Length && c.Sails[flag.Sail] ? c.Sails[flag.Sail].apparentWind : trueWind;
+                k.externalAcceleration = by * flag.Mult;
+            }
+        }
+
+        private static readonly List<Vector3> stormAt = new List<Vector3>();
+        private static readonly List<float> stormRadius = new List<float>();
+        private static float stormRange;
+        private static System.Reflection.FieldInfo stormsField;
+        internal static void ReadStorms()
+        {
+            stormAt.Clear(); stormRadius.Clear();
+            var ws = WeatherStorms.instance; if (!ws) return;
+            if (stormsField == null) stormsField = AccessTools.Field(typeof(WeatherStorms), "storms");
+            var storms = stormsField?.GetValue(ws) as WanderingStorm[]; if (storms == null) return;
+            stormRange = Weather.instance && Weather.instance.currentRegion ? Weather.instance.currentRegion.stormRange : 0f;
+            foreach (var s in storms)
+            {
+                if (!s || !s.active) continue;
+                stormAt.Add(s.transform.position); stormRadius.Add(s.GetRadius());
+            }
+        }
+        internal static bool Lit(Vector2 real)
+        {
+            bool storm = false;
+            if (stormAt.Count > 0)
+            {
+                var at = VisibleTraders.Shift(real);
+                for (int i = 0; i < stormAt.Count && !storm; i++) storm = Rules.InStormRain(new Vector2(stormAt[i].x - at.x, stormAt[i].z - at.z).magnitude, stormRadius[i], stormRange);
+            }
+            return Rules.LanternsLit(Sun.sun ? Sun.sun.localTime : 12f, storm);
+        }
+
+        internal static float Strength(Vector2 at)
+        {
+            float wind = global::Wind.currentWind.magnitude;
+            if (!global::Wind.instance) return wind;
+            if (VisibleTraders.windTarget == null) VisibleTraders.windTarget = AccessTools.Field(typeof(global::Wind), "currentWindTarget");
+            float target = VisibleTraders.windTarget != null ? ((Vector3)VisibleTraders.windTarget.GetValue(global::Wind.instance)).magnitude : 0f;
+            float dp = GameState.distanceToLand;
+            if (target <= .01f || dp >= 999999f) return wind;
+            float baseWind = global::Wind.currentBaseWind.magnitude, dt = LandDistance(at);
+            float mine = target - baseWind * .66f * Ocean(dp) + baseWind * .66f * Ocean(dt);
+            return Mathf.Max(0f, mine) * wind / target;
+        }
+        private static float Ocean(float distance)
+        {
+            LookForChaoticWind();
+            if (VisibleTraders.chaoticLerp != null)
+            {
+                try { return (float)VisibleTraders.chaoticLerp.Invoke(null, new object[] { 1500f, 4000f, distance }); }
+                catch (Exception e)
+                {
+                    VisibleTraders.chaoticLerp = null;
+                    Plugin.Log?.LogWarning("Visible traders: Chaotic Wind's GetConfiguredOceanLerp failed (" + (e.InnerException ?? e).Message + "); the traders' wind uses the game's ocean rule from now on.");
+                }
+            }
+            return (float)Rules.OceanLerp(distance);
+        }
+        internal static void LookForChaoticWind()
+        {
+            if (VisibleTraders.chaoticLooked) return;
+            VisibleTraders.chaoticLooked = true;
+            var type = FleetCompat.TypeOf("ChaoticWind.ChaoticWindPlugin");
+            VisibleTraders.chaoticLerp = type != null ? AccessTools.Method(type, "GetConfiguredOceanLerp", new[] { typeof(float), typeof(float), typeof(float) }) : null;
+        }
+        private static float LandDistance(Vector2 at)
+        {
+            if (!IslandDistanceTracker.instance) return 999999f;
+            var s = VisibleTraders.Shift(at); float best = 999999f;
+            foreach (var i in IslandDistanceTracker.instance.islands)
+            {
+                if (!i) continue; var c = i.GetPosition();
+                float d = new Vector2(c.x - s.x, c.z - s.z).magnitude; if (d < best) best = d;
+            }
+            return best;
+        }
+    }
+    internal static class TraderContacts
+    {
+        internal static readonly List<GameObject> npcOff = new List<GameObject>(), npcBoats = new List<GameObject>();
+        private static float nextNpc;
+        private static System.Reflection.FieldInfo npcField;
+        internal static int NpcBoatsOff => npcOff.Count(g => g && !g.activeSelf);
+        internal static bool NpcBoatsHidden { get; private set; }
+        internal static bool NpcBoats(bool off)
+        {
+            NpcBoatsHidden = off;
+            if (!off)
+            {
+                foreach (var g in npcOff) if (g) g.SetActive(true);
+                npcOff.Clear(); nextNpc = 0; return false;
+            }
+            if (Clock.Real < nextNpc) return false;
+            nextNpc = Clock.Real + 5f;
+            if (npcField == null) npcField = AccessTools.Field(typeof(SaveLoadManager), "npcBoats");
+            npcBoats.Clear();
+            if (SaveLoadManager.instance && npcField?.GetValue(SaveLoadManager.instance) is NPCBoatController[] registered)
+                foreach (var b in registered) if (b) npcBoats.Add(b.gameObject);
+            var world = Refs.shiftingWorld;
+            if (world)
+                for (int i = 0; i < world.childCount; i++)
+                {
+                    var c = world.GetChild(i);
+                    if (c.gameObject.activeSelf && (c.GetComponent<NPCFishingBoat>() || c.GetComponent<NPCBoatController>())) npcBoats.Add(c.gameObject);
+                }
+            foreach (var g in npcBoats)
+            {
+                if (!g || !g.activeSelf || OtherModsBoat(g.transform)) continue;
+                g.SetActive(false);
+                if (!npcOff.Contains(g)) npcOff.Add(g);
+            }
+            return true;
+        }
+        internal static bool OtherModsBoat(Transform boat) => boat && boat.GetComponent("BetterNPCFishingBoat");
+        internal static readonly Dictionary<int, bool> npcBoatOf = new Dictionary<int, bool>();
+        internal static bool GameNpcBoat(Transform boat)
+        {
+            int id = boat.GetInstanceID();
+            if (npcBoatOf.TryGetValue(id, out bool known)) return known;
+            if (npcBoatOf.Count > 4096) npcBoatOf.Clear();
+            return npcBoatOf[id] = (boat.GetComponent<NPCBoatController>() || boat.GetComponent<NPCFishingBoat>()) && !OtherModsBoat(boat);
+        }
+
         private static readonly List<HullBox> playerHulls = new List<HullBox>();
         private static readonly List<Vector2> playerVelocities = new List<Vector2>();
         private static readonly List<Transform> playerShips = new List<Transform>();
-        private static float nextHulls = -1;
-        private static readonly Dictionary<int, Component> hullPartOf = new Dictionary<int, Component>();
+        internal static float nextHulls = -1;
+        internal static readonly Dictionary<int, Component> hullPartOf = new Dictionary<int, Component>();
         private static readonly Dictionary<int, Rigidbody> bodyOfShip = new Dictionary<int, Rigidbody>();
         private static Transform lastAboard;
-        // how often the list is made (0.5 s); the QA's vtrep sets 0.25 s to compare the built rate with
         internal static float HullsEvery = .5f;
         internal static IList<Vector2> PlayerVelocities => playerVelocities;
         internal static float HullsAt { get; private set; }
@@ -4443,8 +4320,8 @@ namespace EconomyOverhaul
         internal static Vector2 LastShipVelocity { get; private set; }
         internal static List<HullBox> PlayerHulls()
         {
-            if (Time.time < nextHulls) return playerHulls;
-            nextHulls = Time.time + HullsEvery; HullsAt = Time.time; playerHulls.Clear(); playerVelocities.Clear(); playerShips.Clear(); Aboard = LastShip = null; LastShipVelocity = Vector2.zero;
+            if (Clock.Now < nextHulls) return playerHulls;
+            nextHulls = Clock.Now + HullsEvery; HullsAt = Clock.Now; playerHulls.Clear(); playerVelocities.Clear(); playerShips.Clear(); Aboard = LastShip = null; LastShipVelocity = Vector2.zero;
             if (!FloatingOriginManager.instance) return playerHulls;
             foreach (var p in RegisteredShips()) if (p && PlayersShip(p.transform)) playerShips.Add(p.transform);
             var on = GameState.currentBoat; Transform aboard = null;
@@ -4463,7 +4340,6 @@ namespace EconomyOverhaul
             }
             return playerHulls;
         }
-        // A ship's velocity on the water: its own body's, else its mooring ropes' boat body, else the first body under it (as the QA's stand-ins).
         private static Vector2 VelocityOf(Transform ship)
         {
             int id = ship.GetInstanceID();
@@ -4500,28 +4376,23 @@ namespace EconomyOverhaul
             else return null;
             return Box(t, local);
         }
-        // The box on the water of a box in a transform's frame: its middle, and the bounds in the frame of its longest level axis.
         private static HullBox Box(Transform t, Bounds local)
         {
             var c = Real(t.TransformPoint(local.center));
             var e = local.extents; var axes = new[] { t.TransformVector(new Vector3(e.x, 0, 0)), t.TransformVector(new Vector3(0, e.y, 0)), t.TransformVector(new Vector3(0, 0, e.z)) };
             var f = new Vector2(axes[0].x, axes[0].z);
             foreach (var a in axes) if (new Vector2(a.x, a.z).sqrMagnitude > f.sqrMagnitude) f = new Vector2(a.x, a.z);
-            f = f.sqrMagnitude > 1e-6f ? f.normalized : Vector2.up; var r = Across(f);
+            f = f.sqrMagnitude > 1e-6f ? f.normalized : Vector2.up; var r = TraderPlaces.Across(f);
             float ha = 0, hb = 0; foreach (var a in axes) { var h = new Vector2(a.x, a.z); ha += Mathf.Abs(Vector2.Dot(h, f)); hb += Mathf.Abs(Vector2.Dot(h, r)); }
             return new HullBox(c.x, c.y, f.x, f.y, ha, hb);
         }
-        private static Vector2 Real(Vector3 shifted) { var p = FloatingOriginManager.instance.ShiftingPosToRealPos(shifted - WorldLag()); return new Vector2(p.x, p.z); }
-        // The player's distance to a drawn trader's hull box, across the water (TraderBubble's 60 m).
-        internal static double HullDistance(Visual v, Vector2 p) => Rules.BoxDistance(BoxOf(v), p.x, p.y);
-        private static HullBox BoxOf(Visual v) => new HullBox(v.Pos.x, v.Pos.y, DirOf(v.Yaw).x, DirOf(v.Yaw).y, v.Size.x / 2, v.Size.y / 2);
+        private static Vector2 Real(Vector3 shifted) { var p = FloatingOriginManager.instance.ShiftingPosToRealPos(shifted - VisibleTraders.WorldLag()); return new Vector2(p.x, p.z); }
+        internal static double HullDistance(VisibleTraders.Visual v, Vector2 p) => Rules.BoxDistance(BoxOf(v), p.x, p.y);
+        private static HullBox BoxOf(VisibleTraders.Visual v) => new HullBox(v.Pos.x, v.Pos.y, VisibleTraders.DirOf(v.Yaw).x, VisibleTraders.DirOf(v.Yaw).y, v.Size.x / 2, v.Size.y / 2);
 
-        // A way clear of the player's ships from its start: nothing blocking it ahead (TraderWays.Look). placeAtEnd: it ends at
-        // the berth or anchorage (in-bound).
-        private static bool WayClear(Visual v, LanePath leg, bool placeAtEnd) =>
+        internal static bool WayClear(VisibleTraders.Visual v, LanePath leg, bool placeAtEnd) =>
             leg != null && !TraderWays.Look(leg, 0f, placeAtEnd, PlayerHulls(), v.Size.x, v.Size.y, 0f, TraderRep.PassMargin(v), TraderRep.Spare(v)).Blocked;
-        // Out from its berth or anchorage: the shorter clear way, 0 for none; skip: a way not to take (the one it found blocked).
-        private static int OutWay(Visual v, int skip)
+        internal static int OutWay(VisibleTraders.Visual v, int skip)
         {
             var h = LaneMap.HarbourOf(v.Port); if (h == null) return 0;
             var len = new double[2];
@@ -4532,743 +4403,57 @@ namespace EconomyOverhaul
             }
             return Rules.ShorterWay(len);
         }
-        // The anchorage's places: by hull size inside its circle (Rules.AnchorPlace; the three main cities' circles hold 6 medium hulls, the
-        // others 3), never one a player's ship holds. Past them a trader shares a place another holds and they pass through each other (a trader
-        // with no berth still comes in to the anchorage, and traders pass through each other); every sharer is recorded, takes the place over
-        // when its holder leaves (FreePlace), and takes a place that frees (the Anchored check, every 2 s). A place: x across the wind, y along
-        // it, from the anchorage's centre (the places turn with the wind).
-        private static Vector2 AnchorWorld(TraderHarbour h, Vector2 at) { var into = -WindBlows(); return h.Anchorage + Across(into) * at.x + into * at.y; }
-        // a player's ship holds a place when its hull lies within half the trader's length + 2 m of it
-        private static bool PlaceHeld(Visual v, TraderHarbour h, Vector2 at)
-        {
-            var p = AnchorWorld(h, at);
-            foreach (var s in PlayerHulls()) if (Rules.SlotHeld(p.x, p.y, s, v.Size.x)) return true;
-            return false;
-        }
-        // The place this trader would take: a free one for its size, else (share) one another trader holds, picked by its id among
-        // those no player's ship holds; false when the player's ships hold them all (not sharing: when none is free).
-        private static bool FindPlace(Visual v, TraderHarbour h, out Vector2 at, out bool shares, bool share = true)
-        {
-            at = Vector2.zero; shares = false;
-            var holders = anchorPlaces.TryGetValue(h.Port, out var list) ? list.Where(o => o != v && !o.Shares).ToList() : new List<Visual>();
-            var placed = holders.Select(o => new double[] { o.AnchorAt.x, o.AnchorAt.y, o.Size.x / 2, o.Size.y / 2 }).ToList();
-            if (Rules.AnchorPlace(h.AnchorRadius, placed, v.Size.x, v.Size.y, (x, y) => PlaceHeld(v, h, new Vector2((float)x, (float)y)), out double px, out double py))
-            { at = new Vector2((float)px, (float)py); return true; }
-            if (!share) return false;
-            var open = holders.Where(o => !PlaceHeld(v, h, o.AnchorAt)).ToList();
-            if (open.Count == 0) return false;
-            at = open[(v.Boat.id % open.Count + open.Count) % open.Count].AnchorAt; shares = true; return true;
-        }
-        private static void HoldPlace(Visual v, int port, Vector2 at, bool shares)
-        {
-            if (!anchorPlaces.TryGetValue(port, out var list)) anchorPlaces[port] = list = new List<Visual>();
-            int n = 0; while (list.Any(o => o.Slot == n)) n++;
-            list.Add(v); v.Slot = n; v.AnchorAt = at; v.Shares = shares;
-        }
-        // on its way in, a player's ship come into its place: another (false: none, and it goes back)
-        private static bool MovePlace(Visual v, TraderHarbour h)
-        {
-            FreePlace(v);
-            if (!FindPlace(v, h, out var at, out bool shares)) return false;
-            HoldPlace(v, h.Port, at, shares); return true;
-        }
 
-        // The ways check, 4 times a second on a harbour leg: a player's ship it can get round, and it moves aside as far as the water
-        // allows; one blocking the rest of its way, and it stops 8 m short (Step), then goes back to the approach point (in-bound) or its
-        // berth or anchorage (out-bound) when another way, berth or the anchorage is clear there; with none clear it backs out of a
-        // single-file stretch it is in (stern first), else waits where it stopped, looking again every second.
-        private static void Ways(Visual v)
+        internal static void Contacts(VisibleTraders.Visual v, bool ahead)
         {
-            v.NextWays = Time.time + .25f;
-            if (v.Back) return;
-            // at 7-10 it gives way to a player's ship in its way (TraderRep.PortGiveWay); else these harbour rules, at 7-10 with 10 m from the ship
-            // where the water allows and single file sooner
-            if (TraderRep.PortGiveWay(v)) return;
-            var look = TraderWays.Look(v.Leg, v.U, v.Phase == Phase.LegIn, PlayerHulls(), v.Size.x, v.Size.y, v.Offset, TraderRep.PassMargin(v), TraderRep.Spare(v));
-            if (!look.Blocked)
-            {
-                v.StopGap = -1; v.HoldAt = -1;
-                if (!float.IsNaN(look.Aside)) { v.Aside = look.Aside; v.AsideTill = Time.time + 2f; }
-                return;
-            }
-            v.StopGap = Mathf.Max(0, look.At - (v.U + v.Size.x / 2));
-            // still slowing toward it (the speed falls with the gap, so the last metre takes long: it counts as stopped within 1 m)
-            if (v.StopGap > Rules.StopShort + 1f && v.HoldAt < 0) return;
-            if (Time.time < v.NextAlt) return;
-            v.NextAlt = Time.time + 1f;
-            if (Alternative(v)) GoBack(v, 0f);
-            // inside a single-file stretch: out of it behind (its whole hull, and 2 m)
-            else if (look.SingleFile && v.U + v.Size.x / 2 > look.StretchStart) GoBack(v, Mathf.Max(0f, look.StretchStart - v.Size.x / 2 - (float)Rules.WayMargin));
-            else v.HoldAt = v.U;
-        }
-        // Another way from where going back ends: in-bound, from the approach point a berth with a clear way (not the way it is on),
-        // or the anchorage by a clear way with a slot free of the player's ships (by its other way when it is going there now);
-        // out-bound, its berth's or anchorage's other way, while it still holds that place.
-        private static bool Alternative(Visual v)
-        {
-            var h = LaneMap.HarbourOf(v.Port); if (h == null) return false;
-            // on a direct way from the anchorage: back to the anchorage, its own end, to choose again there (BackToAnchorage)
-            if (v.Phase == Phase.LegIn && v.Way == 3) return true;
-            if (v.Phase == Phase.LegOut) return (v.Berth != null || v.Slot >= 0) && OutWay(v, v.Way) > 0;
-            if (PortLoaded(v.Port) && FreeBerthWay(v, h, out _, v.Berth, v.Way) >= 0) return true;
-            if (h.AnchorLeg == null) return false;
-            if (v.Berth == null) return WayClear(v, h.AnchorIn(v.Way == 2 ? 1 : 2), true);
-            return FindPlace(v, h, out _, out _) && (WayClear(v, h.AnchorIn(1), true) || WayClear(v, h.AnchorIn(2), true));
-        }
-        // Back along its leg to `to` (0: its start), stern first while the water is under 40 m wide.
-        private static void GoBack(Visual v, float to)
-        {
-            v.Back = true; v.BackTo = Mathf.Min(to, v.U); v.HoldAt = -1; v.StopGap = -1; v.Aside = float.NaN;
-            v.Astern = !v.Sternway && TraderWays.BackAstern(v.Leg, v.U);   // a hull already stern first on its leg goes back bow first, no turn
-        }
-        // Gone back: at the approach point (in-bound) it chooses again; at its berth or anchorage (out-bound) it lies there and
-        // leaves by another way (Leave); elsewhere on its leg it waits there for its way to clear.
-        private static void EndBack(Visual v)
-        {
-            v.Back = false; v.StopGap = -1;
-            if (v.BackTo > .01f) { v.HoldAt = v.U; return; }
-            if (v.Phase == Phase.LegIn && v.Way == 3) BackToAnchorage(v);
-            else if (v.Phase == Phase.LegIn) { FreePlace(v); v.Phase = Phase.Wait; v.NextCheck = 0; v.Leg = null; }
-            else if (v.Berth != null || v.Slot >= 0) { v.Phase = v.Berth != null ? Phase.Moored : Phase.Anchored; v.NextLeave = 0; v.NextCheck = Time.time + 2f; }
-            else v.HoldAt = v.U;
-        }
-        // Back at the anchorage by a berth's direct way: anchored again in a slot no player's ship holds, the berth let go, and it
-        // chooses again there (or leaves, its wait over); with no slot it waits at the way's start, the berth still held.
-        private static void BackToAnchorage(Visual v)
-        {
-            var h = LaneMap.HarbourOf(v.Port); var berth = v.Berth;
-            if (h != null && h.AnchorLeg != null && TakePlace(v, h, false, false))
-            {
-                v.Phase = Phase.Anchored; v.Leg = null; v.NextLeave = 0; v.NextCheck = Time.time + 2f;
-                return;
-            }
-            if (berth != null) { v.Berth = berth; berthHolders[berth.Port * 1000 + berth.Number] = v.Boat.id; }
-            v.HoldAt = v.U;
-        }
-
-        // ---- In port ----
-        // Fully loaded at normal height: the island's scene loaded and the player within its fully emerged distance of its centre.
-        internal static bool PortLoaded(int port)
-        {
-            var island = Island(port);
-            if (!island) { var p = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null; return p && Vector3.Distance(p.transform.position, Refs.observerMirror.transform.position) < 1500; }
-            // a modded island's index need not be a scene of the game's build (Bottleneck Island's 67 throws "Invalid build index"
-            // here): its scene is not looked at, its distance decides
-            if (island.islandIndex > 0 && island.islandIndex < SceneManager.sceneCountInBuildSettings && !SceneManager.GetSceneByBuildIndex(island.islandIndex).isLoaded) return false;
-            var c = island.GetPosition(); var me = Refs.observerMirror.transform.position;
-            return new Vector2(c.x - me.x, c.z - me.z).magnitude <= island.fullyEmergedDistance;
-        }
-        // A port with no island found is looked for again only after 5 s (it was searched every frame for a trader there).
-        private static readonly Dictionary<int, float> islandMiss = new Dictionary<int, float>();
-        private static IslandHorizon Island(int port)
-        {
-            if (islandOf.TryGetValue(port, out var h) && h) return h;
-            if (islandMiss.TryGetValue(port, out float retry) && Time.realtimeSinceStartup < retry) return null;
-            var p = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null;
-            if (!p || !IslandDistanceTracker.instance) return null;
-            h = IslandDistanceTracker.instance.islands.FirstOrDefault(i => i && p.island && i.economy == p.island);
-            if (h) { islandOf[port] = h; islandMiss.Remove(port); } else islandMiss[port] = Time.realtimeSinceStartup + 5f;
-            return h;
-        }
-        // The free berth this trader would take (the smallest size its hull fits, the lowest number), -1 for none; a berth its hull
-        // is too long or wide for counts as taken (Rules.BerthFits).
-        // Taken for this trader: another trader holds it, its hull does not fit, or a ship lies in it.
-        // A berth by the port's trade office kept for the player counts as taken for a trader at local reputation 7-10 (TraderRep.KeptFor).
-        // A trade office's wharf berth counts as taken for every ship but one OfficeFleet.WharfBerth allows.
-        private static bool BerthTaken(Visual v, TraderBerth x) =>
-            x.FleetOnly && !OfficeFleet.WharfBerth(v.Boat, x.Port) ||
-            berthHolders.TryGetValue(x.Port * 1000 + x.Number, out int id) && id != v.Boat.id || !Rules.BerthFits(x.Length, x.Beam, v.Size.x, v.Size.y) || ShipIn(x) || TraderRep.KeptFor(v, x);
-        // The harbour's wharf berth this ship takes first (OfficeFleet.WharfBerth: a fleet ship in port where a wharf of the player's offices stands, at every stay; the wharf
-        // standing), its index in the harbour's berths; -1 for none.
-        private static int WharfFirst(Visual v, TraderHarbour h)
-        {
-            for (int i = 0; i < h.Berths.Count; i++) if (h.Berths[i].FleetOnly && OfficeFleet.WharfBerth(v.Boat, h.Port)) return i;
-            return -1;
-        }
-        // Only by a way clear of the player's ships (FreeBerthWay; the QA's vtsaleships reads this one).
-        private static int FreeBerth(Visual v, TraderHarbour h) => FreeBerthWay(v, h, out _, null, 0);
-        // The free berth on its way in (PickBerth's rule among the berths with a clear way in, by the shorter clear way, Rules.PickBerthWay);
-        // skipBerth and skipWay: the way it found blocked. anchored: from the anchorage, its ways 1 and 2 counted with the anchorage's shorter
-        // clear way out to the approach point, and way 3 the berth's direct way.
-        private static int FreeBerthWay(Visual v, TraderHarbour h, out int way, TraderBerth skipBerth, int skipWay, bool anchored = false)
-        {
-            var classes = h.Berths.Select(x => x.Class).ToList();
-            var taken = h.Berths.Select(x => BerthTaken(v, x)).ToList();
-            var ways = new List<double[]>();
-            double outLen = double.NaN;
-            if (anchored) { int o = OutWay(v, 0); if (o > 0) outLen = h.AnchorOut(o).Length; }
-            for (int i = 0; i < h.Berths.Count; i++)
-            {
-                var len = new[] { double.NaN, double.NaN, double.NaN };
-                if (!taken[i])
-                    for (int w = 1; w <= (anchored ? 3 : 2); w++)
-                    {
-                        var leg = h.Berths[i].In(w);
-                        if (leg == null || h.Berths[i] == skipBerth && w == skipWay || anchored && w < 3 && double.IsNaN(outLen) || !WayClear(v, leg, true)) continue;
-                        len[w - 1] = (anchored && w < 3 ? outLen : 0) + leg.Length;
-                    }
-                ways.Add(len);
-            }
-            // (a fleet ship where a wharf stands: the wharf berth first)
-            return Rules.PickBerthWayFirst(classes, taken, v.Class, ways, WharfFirst(v, h), out way);
-        }
-        // The berth (when berth: its island loaded), else the anchorage (a place by its size, else a shared one, none a player's ship
-        // holds: FindPlace).
-        // ways: only by a way clear of the player's ships (its first drawing in port puts it at its place, any way); v.Way
-        // set. False when there is none.
-        private static bool TakePlace(Visual v, TraderHarbour h, bool berth, bool ways)
-        {
-            FreePlace(v);
-            int way = 1, k = !berth ? -1 : ways ? FreeBerthWay(v, h, out way, null, 0) : Rules.PickBerthFirst(h.Berths.Select(x => x.Class).ToList(), h.Berths.Select(x => BerthTaken(v, x)).ToList(), v.Class, WharfFirst(v, h));
-            if (k >= 0) { v.Berth = h.Berths[k]; berthHolders[h.Port * 1000 + v.Berth.Number] = v.Boat.id; v.Port = h.Port; v.Way = Math.Max(1, way); return true; }
-            if (h.AnchorLeg == null) return false;
-            if (ways) way = Rules.ShorterWay(new[] { WayClear(v, h.AnchorIn(1), true) ? h.AnchorLeg.Length : double.NaN, WayClear(v, h.AnchorIn(2), true) ? h.AnchorSecond.Length : double.NaN });
-            if (way == 0) return false;
-            // past its places they share them and pass through each other, never one a player's ship holds
-            if (!FindPlace(v, h, out var at, out bool shares)) return false;
-            HoldPlace(v, h.Port, at, shares);
-            v.Berth = null; v.Port = h.Port; v.Way = way;
-            return true;
-        }
-        private static void FreePlace(Visual v)
-        {
-            if (v.Berth != null && berthHolders.TryGetValue(v.Berth.Port * 1000 + v.Berth.Number, out int id) && id == v.Boat.id) berthHolders.Remove(v.Berth.Port * 1000 + v.Berth.Number);
-            // its anchorage place let go; a trader sharing it takes it over where its own hull fits there (else the Anchored check finds
-            // it a place for its hull, or a held one to share)
-            if (v.Slot >= 0 && v.Port >= 0 && anchorPlaces.TryGetValue(v.Port, out var list) && list.Remove(v) && !v.Shares)
-            {
-                var h = LaneMap.HarbourOf(v.Port);
-                var placed = list.Where(o => !o.Shares).Select(o => new double[] { o.AnchorAt.x, o.AnchorAt.y, o.Size.x / 2, o.Size.y / 2 }).ToList();
-                var heir = h == null ? null : list.FirstOrDefault(o => o.Shares && (o.AnchorAt - v.AnchorAt).sqrMagnitude < .01f && Rules.AnchorFits(h.AnchorRadius, placed, o.Size.x, o.Size.y, o.AnchorAt.x, o.AnchorAt.y));
-                if (heir != null) heir.Shares = false;
-            }
-            v.Berth = null; v.Slot = -1; v.Shares = false;
-        }
-        // A berth counts as taken while a ship lies in it (any Boat-tagged collider in its hull's rectangle and 2 m round it), or while a
-        // registered ship's place is in it, switched on or not: a ship for sale far off is switched off until the game's distance check (10-20 s
-        // after a load), and a berth at its spot must not be taken before; once the ship is bought and sailed away, a trader can use it.
-        // The player's ships also by their whole hull's box (a Baghlah's ends reach 7.75 m past its capsule; a ship across two berths takes
-        // both).
-        private static bool ShipIn(TraderBerth berth)
-        {
-            if (berth == null) return false;
-            var box = new HullBox(berth.Centre.x, berth.Centre.y, DirOf(berth.Heading).x, DirOf(berth.Heading).y, berth.Length / 2, berth.Beam / 2);
-            foreach (var s in PlayerHulls()) if (Rules.BoxesOverlap(box, s, 2)) return true;
-            var centre = Shift(berth.Centre, 1f); var turn = Quaternion.Euler(0, berth.Heading, 0);
-            int n = Physics.OverlapBoxNonAlloc(centre, new Vector3(berth.Beam / 2 + 2, 4f, berth.Length / 2 + 2), found, turn, ~0, QueryTriggerInteraction.Ignore);
-            for (int i = 0; i < n; i++) if (found[i] && found[i].CompareTag("Boat")) return true;
-            var inv = Quaternion.Inverse(turn);
-            foreach (var p in RegisteredShips())
-            {
-                if (!p) continue;
-                var d = inv * (p.transform.position - centre);
-                if (Mathf.Abs(d.x) <= berth.Beam / 2 + 2 && Mathf.Abs(d.z) <= berth.Length / 2 + 2) return true;
-            }
-            return false;
-        }
-        // How much of its height a trader in port takes from its island's (the game lowers a far island by the island's own
-        // distance, IslandHorizon): 1 at a berth or the anchorage, along a harbour leg the share of the way from the approach
-        // point, 0 under way and waiting at the approach point (its own distance), so it never jumps between the two.
-        internal static float PortWeight(Visual v)
-        {
-            switch (v.Phase)
-            {
-                case Phase.Moored: case Phase.Anchored: return 1f;
-                case Phase.LegIn when v.Way == 3: return 1f;      // the direct way from the anchorage: in port all along
-                case Phase.LegIn: return v.Leg != null && v.Leg.Length > 0 ? Mathf.Clamp01(v.U / v.Leg.Length) : 0f;
-                case Phase.LegOut: return v.Leg != null && v.Leg.Length > 0 ? 1f - Mathf.Clamp01(v.U / v.Leg.Length) : 0f;
-                default: return 0f;
-            }
-        }
-        // At a berth the bow points the way it came in, along the berth.
-        private static float BerthYaw(TraderBerth berth, float arriving) => BerthYaw(berth.Heading, arriving);
-        private static float BerthYaw(float heading, float arriving) => Mathf.Abs(Mathf.DeltaAngle(arriving, heading)) <= 90 ? heading : heading + 180;
-        // On the straight end (Rules.StraightEnd): into its berth along an axis straight end bow first; else (leaving, going back, or a square
-        // straight end) the berth's heading nearest its own, so it keeps the heading it lies at and moves astern or sideways.
-        private static float StraightYaw(Visual v) =>
-            v.Leg.StraightAtEnd && !v.Back && !v.Leg.StraightSquare ? YawOf(v.Leg.StraightDir) : BerthYaw(v.Leg.StraightHeading, v.Yaw);
-        // Its speed's share there: full where its bow points the way it moves, else SternwayShare (astern or sideways, as when it goes stern first).
-        private static double StraightShare(Visual v)
-        {
-            var moving = v.Back ? -v.Leg.StraightDir : v.Leg.StraightDir;
-            return Mathf.Abs(Mathf.DeltaAngle(StraightYaw(v), YawOf(moving))) <= Rules.KeepHeadingOver ? 1 : Rules.SternwayShare;
-        }
-        private static Vector2 Across(Vector2 d) => new Vector2(d.y, -d.x);
-        private static Vector2 AnchorPoint(Visual v, TraderHarbour h) => AnchorWorld(h, v.AnchorAt);
-        private static Vector2 WaitPoint(Visual v, TraderHarbour h) => h.Approach + Across(-WindBlows()) * (float)Rules.LaneShare(v.Boat.id) * 20f;
-
-        // ---- Where it is, how it lies on the water ----
-        private static void Pose(Visual v, float dt, float fdt, bool snap)
-        {
-            Vector2 at, dir; float half = 0, yawTarget, legTarget = float.NaN; bool held = false;
-            var h = v.Port >= 0 ? LaneMap.HarbourOf(v.Port) : null;
-            float span = Span(v);
-            bool onLeg = v.Phase == Phase.LegOut || v.Phase == Phase.LegIn;
-            bool straight = onLeg && v.Leg.OnStraight(v.U);     // on the straight end by its berth (Rules.StraightEnd)
-            switch (v.Phase)
-            {
-                // (going round a player's ship at 4-10, as far across the lane as that needs: TraderRep.SeaTarget, NaN when not)
-                // (its spread eased to the lane's middle at the approach points: SeaHalf)
-                case Phase.Sail: at = v.Path.At(v.S); dir = v.Path.Direction(v.S, span); half = SeaHalf(v); legTarget = TraderRep.SeaTarget(v); break;
-                case Phase.LegOut: case Phase.LegIn:
-                    {
-                        at = v.Leg.At(v.U); dir = straight ? v.Leg.StraightDir : v.Leg.Direction(v.U, span);
-                        // Where the water is too small to turn in: its heading kept until it is a turn's room along its way, then stern first until there
-                        // is room to turn. Going back (U falling) the same, to the leg's start: back to its berth it returns as it left (the room
-                        // there too small, the way shorter than a turn's room); yielding its berth back along the direct way (YieldBerth) it
-                        // keeps its heading only for a turn's room, not all the way to the anchorage.
-                        if (v.KeepHeading || v.Sternway)
-                        {
-                            bool turnRoom = TurnRoomAt(v, v.Leg, v.U), atEnd = v.Back ? v.U <= .01f : v.U >= v.Leg.Length - .01f;
-                            if (v.KeepHeading && (turnRoom || atEnd || Mathf.Abs(v.U - v.KeepFrom) >= Rules.TurnNeed(v.Size.x, v.Size.y))) v.KeepHeading = false;
-                            if (v.Sternway && !v.KeepHeading && (turnRoom || atEnd)) v.Sternway = false;
-                        }
-                        // traders spread 20 m each side, none within 10-50 m of the berth, and no further than the water there allows
-                        // (Rules.LegHalfWidth: the leg's room)
-                        float fromBerth = v.Phase == Phase.LegIn && (v.Berth != null || v.Slot >= 0) ? v.Leg.Length - v.U : v.Phase == Phase.LegOut ? v.U : 999f;
-                        // (the straight end: none on it, eased from 10 m past it)
-                        if (v.Leg.StraightLength > 0 && fromBerth < 999f) fromBerth = Mathf.Max(0f, fromBerth - v.Leg.StraightLength);
-                        float room = v.Leg.RoomAt(v.U);
-                        half = (float)Rules.LegHalfWidth(fromBerth, room, v.Size.y);
-                        v.Leg.WidthAt(v.U, out float wl, out float wr);
-                        // round a player's ship in its way, as far as the water allows (the room record's limit too, 3 m from rock); else in water
-                        // under 40 m its starboard side 2 m from the edge
-                        if (!float.IsNaN(v.Aside) && Time.time < v.AsideTill)
-                        {
-                            Rules.PortOffsets(fromBerth, wl, wr, v.Size.y / 2, out double min, out double max);
-                            float lim = float.IsPositiveInfinity(room) ? float.PositiveInfinity : Mathf.Max(0f, room - v.Size.y / 2 - (float)Rules.LegRoomSpare);
-                            legTarget = Mathf.Clamp(Mathf.Clamp(v.Aside, (float)min, (float)max), -lim, lim);
-                        }
-                        // at the way's middle while it keeps its heading or goes stern first (where the room to turn is measured)
-                        else if (v.KeepHeading || v.Sternway) legTarget = 0f;
-                        else if (Rules.KeepsRight(wl, wr))
-                        {
-                            // (the edges along its whole length and the stretch ahead it eases over: Rules.KeepRightAhead)
-                            float hl = v.Size.x / 2; v.Leg.WidthOver(v.U - hl, v.U + hl + (float)Rules.KeepRightAhead, out float kl, out float kr);
-                            legTarget = (float)Rules.KeepRight(fromBerth, kl, kr, v.Size.y);
-                        }
-                        break;
-                    }
-                case Phase.Moored: at = v.Berth.Centre; dir = DirOf(BerthYaw(v.Berth, v.Yaw)); held = true; break;
-                case Phase.Anchored: at = h != null ? AnchorPoint(v, h) : v.Pos; dir = -WindBlows(); held = true; break;
-                default: at = h != null ? WaitPoint(v, h) : v.Pos; dir = -WindBlows(); held = true; break;
-            }
-            yawTarget = YawOf(dir);
-            // the straight end: along its berth (StraightYaw), before the kept heading (it never starts on one) and going back
-            if (straight) yawTarget = StraightYaw(v);
-            // too small to turn: the heading it lay at kept; stern first (going back to its place: bow first, the same heading)
-            else if (onLeg && v.KeepHeading) yawTarget = v.Yaw;
-            else if (onLeg && v.Sternway) yawTarget = YawOf(-dir);
-            // going back along its leg: stern first while the water is under 40 m wide, turned round once it is wider
-            else if (v.Back)
-            {
-                if (v.Astern && !TraderWays.BackAstern(v.Leg, v.U)) v.Astern = false;
-                if (!v.Astern) yawTarget = YawOf(-dir);
-            }
-            // coming alongside: the last 30 m turn it along the berth
-            else if (v.Phase == Phase.LegIn && v.Berth != null)
-            {
-                float left = v.Leg.Length - v.U;
-                if (left < 30f) yawTarget = Mathf.LerpAngle(BerthYaw(v.Berth, yawTarget), yawTarget, left / 30f);
-            }
-            // its new place worked out in double (px, pz), from its exact one (Visual.PX: a float place far from the origin moves only in steps); pos is it as floats
-            double px, pz; bool bent = false;
-            if (held) { if (snap) { px = at.x; pz = at.y; } else Rules.StepToward(v.PX, v.PZ, at.x, at.y, 1.5 * dt, out px, out pz); }
-            else
-            {
-                float target = !float.IsNaN(legTarget) ? legTarget : Mathf.Clamp((float)Rules.LaneShare(v.Boat.id) * half + v.Avoid, -half, half);
-                if (v.Back) target = v.Offset;     // going back it keeps its place across the leg
-                // (its speed's size: negative while it backs for the player; on a leg eased by its bow's lag as its speed is: turning where it
-                // lies it does not slide across)
-                float acrossEase = !onLeg ? 1f : (float)(straight ? Rules.StraightSlow(v.AimOff) : Rules.TurnSlow(v.AimOff));
-                v.Offset = snap ? target : Mathf.MoveTowards(v.Offset, target, (1.5f + .2f * Mathf.Abs(v.Speed)) * dt * acrossEase);
-                // on a lane, its point from the exact distance the clock set (SExact, while S still holds what the clock stored)
-                double ax = at.x, az = at.y;
-                if (v.Phase == Phase.Sail && v.S == v.SKept) v.Path.AtExact(v.SExact, out ax, out az);
-                var across = Across(dir) * v.Offset; ax += across.x; az += across.y;
-                // coming to anchor: over the leg's last 30 m (at most the anchorage's radius) its aim bends from the leg to its own place, eased
-                // (smoothstep: no kink where it starts), so the leg ends at its place. The leg's last stretch lies inside the anchorage's circle, as
-                // its place does, so every aim between them does too. Its bow follows the bent way, and over the last 10 m turns into the wind as it
-                // lies anchored.
-                float toEnd = v.Leg != null ? v.Leg.Length - v.U : 999f, bend = h != null ? Mathf.Clamp(h.AnchorRadius, 1f, 30f) : 0f;
-                if (v.Phase == Phase.LegIn && v.Berth == null && v.Slot >= 0 && !v.Back && h != null && toEnd < bend)
-                {
-                    var place = AnchorPoint(v, h); double ease = toEnd / bend, legW = ease * ease * (3 - 2 * ease), legDw = 6 * ease * (1 - ease);
-                    // the way's direction as the leg's end nears: d/d(left) of place + (leg - place)·legW, the leg moving along dir as left falls
-                    double wx = (place.x - ax) * legDw / bend + dir.x * legW, wz = (place.y - az) * legDw / bend + dir.y * legW;
-                    ax = place.x + (ax - place.x) * legW; az = place.y + (az - place.y) * legW; bent = true;
-                    // (not while it keeps its heading or goes stern first)
-                    if (!v.KeepHeading && !v.Sternway)
-                    {
-                        if (wx * wx + wz * wz > 1e-9) yawTarget = YawOf(new Vector2((float)wx, (float)wz));
-                        if (toEnd < 10f) yawTarget = Mathf.LerpAngle(YawOf(-WindBlows()), yawTarget, toEnd / 10f);
-                    }
-                }
-                if (snap) { px = ax; pz = az; } else Rules.StepToward(v.PX, v.PZ, ax, az, (Mathf.Abs(v.Speed) + 3f) * dt, out px, out pz);   // (its speed negative while it backs for the player)
-            }
-            var pos = new Vector2((float)px, (float)pz);
-            // beside a player's ship: the move loses its part toward it (under way only its part across: it still moves along,
-            // and at sea shoves what lies ahead), and it does not turn (its ends would sweep); anchored or waiting it stops
-            // swinging with the wind
-            if (!snap && v.BesideCount > 0 && Time.time < v.BesideTill)
-            {
-                double mx = px - v.PX, mz = pz - v.PZ; var rb = Across(DirOf(v.Yaw));
-                Vector2 Toward(Vector2 to) { if (held) return to; float side = Vector2.Dot(to, rb); return Mathf.Abs(side) > .3f ? rb * Mathf.Sign(side) : Vector2.zero; }
-                for (int i = 0; i < v.BesideCount; i++)
-                {
-                    var t = Toward(v.Beside[i]);
-                    if (t != Vector2.zero) Rules.WithoutToward(ref mx, ref mz, t.x, t.y);
-                }
-                // its place kept in double rounds toward no ship (as floats it would: Rules.NoFloatToward); where the move left still goes toward
-                // one (two ships beside), it stays this frame (over 1e-9 m: not the double's own rounding of a removed part)
-                bool off = true;
-                for (int i = 0; i < v.BesideCount; i++) { var t = Toward(v.Beside[i]); if (t != Vector2.zero && mx * t.x + mz * t.y > 1e-9) off = false; }
-                if (off) { px = v.PX + mx; pz = v.PZ + mz; } else { px = v.PX; pz = v.PZ; }
-                pos = new Vector2((float)px, (float)pz);
-                yawTarget = v.Yaw;
-                // its place across follows where it is (not while coming to anchor: the bend, not Offset, carries it off the leg there)
-                if (!held && !bent) v.Offset = Vector2.Dot(pos - at, Across(dir));
-            }
-            if (!snap && fdt > 0) v.Velocity = new Vector2((float)((px - v.PX) / fdt), (float)((pz - v.PZ) / fdt));
-            v.PX = px; v.PZ = pz;
-            // its moves along and across the lane, its turn and its drift to a held place by the traders' seconds (dt): the same a metre at any
-            // clock (by real seconds a fast clock would turn it too little for its speed and swing its hull into a shore); the velocity per real
-            // second (the body's push, Rules.CopySolid)
-            v.Yaw = snap ? yawTarget : Mathf.MoveTowardsAngle(v.Yaw, yawTarget, (float)Rules.TurnRate(v.Class) * dt);
-            // how far its bow still is off its aim (beside a player's ship, where it does not turn, none), its speed on a leg next frame
-            v.AimOff = Mathf.Abs(Mathf.DeltaAngle(v.Yaw, yawTarget));
-            // the water: four Crest samples (bow, stern, both sides) where the player can see the waves, else the sea level
-            var player = PlayerReal(); float dist = (pos - player).magnitude;
-            var f2 = DirOf(v.Yaw); var r2 = Across(f2);
-            float sea = Crest.OceanRenderer.Instance ? Crest.OceanRenderer.Instance.SeaLevel : 0f;
-            float hb = sea, hs = sea, hp = sea, hr = sea;
-            if (dist < 1500f && Crest.OceanRenderer.Instance)
-            {
-                float lx = v.Size.x * .4f, bx = v.Size.y * .4f; var w = v.Copy.Water;
-                hb = Sample(w[0], pos + f2 * lx, v.Water, 0, sea); hs = Sample(w[1], pos - f2 * lx, v.Water, 1, sea);
-                hp = Sample(w[2], pos - r2 * bx, v.Water, 2, sea); hr = Sample(w[3], pos + r2 * bx, v.Water, 3, sea);
-            }
-            else for (int i = 0; i < 4; i++) v.Water[i] = float.NaN;   // not sampled: no stale height kept for later
-            float mean = (hb + hs + hp + hr) / 4f;
-            float pitchT = -Mathf.Atan2(hb - hs, v.Size.x * .8f) * Mathf.Rad2Deg, rollT = Mathf.Atan2(hr - hp, v.Size.y * .8f) * Mathf.Rad2Deg;
-            // eased: under way its tilt over 0.25 s, its height at once; at a berth or anchored damped by hull size (Rules.TiltEase, HeightEase)
-            bool still = v.Phase == Phase.Moored || v.Phase == Phase.Anchored;
-            float k = snap ? 1f : 1f - Mathf.Exp(-fdt / (float)Rules.TiltEase(v.Class, still));
-            v.Pitch += (pitchT - v.Pitch) * k; v.Roll += (rollT - v.Roll) * k;
-            float heaveEase = (float)Rules.HeightEase(still);
-            if (snap || heaveEase <= 0f || float.IsNaN(v.Heave)) v.Heave = mean;
-            else v.Heave += (mean - v.Heave) * (1f - Mathf.Exp(-fdt / heaveEase));
-            mean = v.Heave;
-            float camY = Refs.ovrCameraRig ? Refs.ovrCameraRig.position.y : 2f;
-            float drop = (float)Rules.HorizonDrop(dist, camY), weight = PortWeight(v);
-            if (weight > 0f)
-            {
-                // in port it sinks with its island (the plan: "at a berth it moves with its island's height")
-                var island = Island(v.Port);
-                if (island)
-                {
-                    var c = island.GetPosition(); var me = Refs.observerMirror.transform.position;
-                    float fromIsland = new Vector2(c.x - me.x, c.z - me.z).magnitude;
-                    drop = Mathf.Lerp(drop, (float)Rules.HorizonDrop(fromIsland, camY, island.fullyEmergedDistance), weight);
-                }
-            }
-            // riding lower with its cargo (Rules.CargoSink), worked out again only when its goods change
-            var goods = v.Boat.goods;
-            if (!ReferenceEquals(goods, v.SinkGoods) && PrefabsDirectory.instance) { v.SinkGoods = goods; v.SinkTarget = (float)Rules.CargoSink(CargoMass(goods), HullData.ForceMultiplier(v.Hull)); }
-            v.Sink = snap || float.IsNaN(v.Sink) ? v.SinkTarget : v.Sink + (v.SinkTarget - v.Sink) * (1f - Mathf.Exp(-fdt / (float)Rules.CargoSinkEase));
-            float y = mean + v.Draft - v.Sink - drop;
-            v.TargetReal = new Vector3(pos.x, y, pos.y); v.TX = px; v.TZ = pz;
-            v.TargetRot = Quaternion.Euler(v.Pitch, v.Yaw, v.Roll);
-            if (snap) v.Placed = false;
-        }
-        // The goods' total mass in lb (each good's ShipItem.mass, as BoatMass counts it aboard a player's ship); 0 before the prefabs load.
-        private static double CargoMass(int[] goods)
-        {
-            var directory = PrefabsDirectory.instance; if (goods == null || !directory) return 0;
-            double mass = 0;
-            foreach (int g in goods) { var item = directory.GetGood(g); if (item) mass += item.mass; }
-            return mass;
-        }
-        // A Crest query that fails (its first after a move, a few in thousands) keeps the point's last good
-        // height, else the sea level.
-        private static float Sample(Crest.SampleHeightHelper helper, Vector2 real, float[] last, int i, float sea)
-        {
-            helper.Init(Shift(real), .5f, false, null);
-            if (helper.Sample(out float h)) { last[i] = h; return h; }
-            return float.IsNaN(last[i]) ? sea : last[i];
-        }
-
-        // Sails unfurled under way and furled while it waits, 0.15 a traders' second as the game's NPC boats; set to leeward. Under a fast clock
-        // (Rules.SailingSpeed, ClothWorldScale) the cloth sees the wind and the hull's movement as at the game's own speed (else, asleep, the sails
-        // would billow as in a gale and furl at their own pace).
-        private static void Sails(Visual v, float dt, float fdt)
-        {
-            // (waiting on its harbour leg for its way to clear it furls them too). A trader with square sails only keeps them set waiting too,
-            // braced to the wind as under way, and furls them at a berth or the anchorage
-            bool moving = Rules.SailsOut(v.Copy.Template.AllSquare, v.Phase == Phase.Sail || (v.Phase == Phase.LegOut || v.Phase == Phase.LegIn) && v.HoldAt < 0,
-                v.Phase == Phase.Moored || v.Phase == Phase.Anchored);
-            // furled while it stands or backs for the player at 7-10, the square-sail Kakam too, or stops short of a player's ship it
-            // can't get round at sea (TraderRep.SailsSet)
-            moving = TraderRep.SailsSet(v, moving);
-            v.Unroll = Mathf.MoveTowards(v.Unroll, moving ? 1f : 0f, (float)Rules.FurlRate * dt);
-            // furled in port its reef animators culled, always animating again as it sets out (TraderHulls.ParkSails)
-            if (!moving && v.Unroll < .04f)
-            {
-                if (v.FurledSince < 0) v.FurledSince = Time.time;
-                else if (!v.SailsParked && Time.time - v.FurledSince > 1f && v.ShowStep >= TraderHulls.ShowSteps(v.Copy)) { TraderHulls.ParkSails(v.Copy); v.SailsParked = true; }
-            }
-            else
-            {
-                v.FurledSince = -1;
-                if (v.SailsParked) { TraderHulls.UnparkSails(v.Copy); v.SailsParked = false; }
-            }
-            float clock = fdt > 0 ? dt / fdt : 0f;   // the traders' seconds a real second
-            TraderHulls.ClothClock(v.Copy, clock);
-            Trim(v, moving, dt, clock, false);
-        }
-
-        // The self-trim (the rules in Rules.TrimOut and on): each sail set to the apparent wind, its cloth pushed onto the face it is set to.
-        // Under way every sail on its own side (the game's rule with the wind's buffer), split in the goosewing band at sea; the square sails set
-        // and furled at sea by the awa, furled on the harbour legs; furling in port the sides kept, furled the rest pose. The speed is not
-        // touched (the trim is only for the look). snap: drawn just now (no buffer, no ease, the square sails at their state at once).
-        private static void Trim(Visual v, bool moving, float dt, float clock, bool snap)
-        {
-            var c = v.Copy; var rigs = c.Template.Sails; int n = c.SailT.Length;
-            var through = v.Velocity * (float)Rules.SailingSpeed(1, clock);
-            var blows = WindBlows();
-            var wind = new Vector3(blows.x, 0, blows.y) * v.Wind - new Vector3(through.x, 0, through.y);
-            v.Apparent = wind;
-            // its angle off the bow, + over the port side (the true wind's way while it has no strength: just drawn)
-            Vector2 f = DirOf(v.Yaw), from = wind.sqrMagnitude > .0001f ? new Vector2(-wind.x, -wind.z) : -blows;
-            if (from.sqrMagnitude > 1e-8f) v.Awa = Vector2.Angle(f, from) * (Vector2.Dot(from, Across(f)) <= 0 ? 1f : -1f);
-            float awa = Mathf.Abs(v.Awa); bool atSea = v.Phase == Phase.Sail;
-            if (v.SailSides == null || v.SailSides.Length != n) { v.SailSides = new int[n]; v.SailSideFor = new float[n]; }
-            int pose;
-            if (moving && (v.Unroll > .02f || snap))
-            {
-                if (v.Side == 0 || snap) { v.Side = Rules.Leeward(v.Awa); v.SideFor = 0; }
-                v.SideFor = Rules.SidePast(v.Side, v.Awa, 0) ? v.SideFor + dt : 0;
-                int was = v.Side; v.Side = Rules.SailSideHeld(v.Side, v.Awa, 0, v.SideFor); if (v.Side != was) v.SideFor = 0;
-                // goosewing at sea only, with its buffer; ended, every sail to leeward at once (at the approach point too)
-                v.GooseFor = Rules.GooseTurns(v.Goose, awa) ? v.GooseFor + dt : 0;
-                bool goose = !snap && Rules.GooseHeld(v.Goose, awa, v.GooseFor, atSea);
-                if (goose != v.Goose)
-                {
-                    v.Goose = goose; v.GooseFor = 0;
-                    if (goose) { v.GooseSide = v.Side; for (int i = 0; i < n && i < rigs.Count; i++) if (rigs[i].Order == 0 && v.SailSides[i] != 0) v.GooseSide = v.SailSides[i]; }
-                    else { v.Side = Rules.Leeward(v.Awa); v.SideFor = 0; for (int i = 0; i < n; i++) { v.SailSides[i] = v.Side; v.SailSideFor[i] = 0; } }
-                }
-                for (int i = 0; i < n && i < rigs.Count; i++)
-                {
-                    var rig = rigs[i];
-                    if (v.Goose && rig.Order >= 0) { v.SailSides[i] = Rules.GooseSide(rig.Order, v.GooseSide); v.SailSideFor[i] = 0; continue; }
-                    if (v.SailSides[i] == 0 || snap) { v.SailSides[i] = Rules.Leeward(v.Awa); v.SailSideFor[i] = 0; }
-                    double line = rig.Kind == 1 || rig.Kind == 2 ? rig.Closest : 0;
-                    v.SailSideFor[i] = Rules.SidePast(v.SailSides[i], v.Awa, line) ? v.SailSideFor[i] + dt : 0;
-                    int s0 = v.SailSides[i]; v.SailSides[i] = Rules.SailSideHeld(s0, v.Awa, line, v.SailSideFor[i]); if (v.SailSides[i] != s0) v.SailSideFor[i] = 0;
-                }
-                pose = v.Side;
-            }
-            else if (v.Unroll > .5f && v.Side != 0) pose = v.Side;   // furling in port: the sides kept
-            else
-            {
-                pose = 0; v.Side = 0; v.Goose = false; v.GooseFor = 0;
-                for (int i = 0; i < n; i++) { v.SailSides[i] = 0; v.SailSideFor[i] = 0; }
-            }
-            // the square sails: at sea set from awa 36 and furled under 33 (7 s held); leaving, set at the approach point at once from
-            // 36; off the sea furled. A trader with square sails only: set always here; at a berth or the anchorage its v.Unroll furls
-            // them (Sails, Rules.SailsOut). One with no jib (Rules.SquaresKept): set on the harbour legs too
-            bool keptSet = c.Template.AllSquare || c.Template.SquaresKept && (v.Phase == Phase.LegOut || v.Phase == Phase.LegIn);
-            if (snap || (atSea && v.TrimPhase != Phase.Sail)) { v.SquareSet = keptSet || atSea && Rules.SquareAtApproach(awa); v.SquareFor = 0; }
-            else
-            {
-                v.SquareFor = Rules.SquareTurns(v.SquareSet, awa) ? v.SquareFor + dt : 0;
-                bool set = Rules.SquareSet(v.SquareSet, awa, v.SquareFor, atSea, keptSet); if (set != v.SquareSet) { v.SquareSet = set; v.SquareFor = 0; }
-            }
-            v.TrimPhase = v.Phase;
-            v.SquareUnroll = snap ? (v.SquareSet ? 1f : 0f) : Mathf.MoveTowards(v.SquareUnroll, v.SquareSet ? 1f : 0f, (float)Rules.FurlRate * dt);
-            TraderHulls.PoseSails(c, pose, awa, snap ? 1f : 1f - Mathf.Exp(-dt / .8f), v.SailSides, !snap);
-            // each cloth pushed onto the face its sail is set to, toward its own side (a square sail's toward the bow), sized as the
-            // part of the game's push that fills a sail the wind meets at that angle (Rules.PushShare); at rest the wind as it is
-            var hull = c.Go.transform; Vector3 hullFwd = hull.forward, hullRight = hull.right;
-            float strength = wind.magnitude; var blow = strength > 1e-4f ? wind / strength : Vector3.zero;
-            for (int i = 0; i < c.Sails.Length && i < rigs.Count; i++)
-            {
-                var s = c.Sails[i]; if (!s) continue;
-                var rig = rigs[i];
-                s.currentUnroll = rig.Kind == 3 ? Mathf.Min(v.Unroll, v.SquareUnroll) : v.Unroll;
-                int side = pose == 0 ? 0 : v.SailSides[i] != 0 ? v.SailSides[i] : pose;
-                if (side == 0 || strength <= 1e-4f || !c.SailT[i]) { s.apparentWind = wind; continue; }
-                var face = c.SailT[i].rotation * rig.Face;
-                if (Vector3.Dot(face, rig.Kind == 3 ? hullFwd : hullRight * side) < 0) face = -face;
-                float attack = Mathf.Asin(Mathf.Clamp(Vector3.Dot(blow, face), -1f, 1f)) * Mathf.Rad2Deg;
-                s.apparentWind = face * (strength * (float)Rules.PushShare(attack));
-            }
-            // its flags as the game's WindClothSimple drives them, by the trader's own wind: its apparent wind (the wind at its place
-            // less its way through the water, as the game takes the wind less the ship's velocity), its sail's push, or the wind
-            var flags = c.Template.Flags; var trueWind = new Vector3(blows.x, 0, blows.y) * v.Wind;
-            for (int i = 0; i < c.FlagCloths.Length && i < flags.Count; i++)
-            {
-                var k = c.FlagCloths[i]; if (!k) continue; var flag = flags[i];
-                var by = flag.Drive == 0 ? wind : flag.Drive == 1 && flag.Sail < c.Sails.Length && c.Sails[flag.Sail] ? c.Sails[flag.Sail].apparentWind : trueWind;
-                k.externalAcceleration = by * flag.Mult;
-            }
-        }
-
-        // ---- Lanterns: the street lights' hours, or in a storm's rain ----
-        // The game's storms are its WanderingStorm objects (Better Storm sets their radius, Climate reads them); the weather turns to
-        // rain within the radius plus 0.33 of the region's storm range (WeatherStorms.ApplyStorm). Read twice a second.
-        private static readonly List<Vector3> stormAt = new List<Vector3>();
-        private static readonly List<float> stormRadius = new List<float>();
-        private static float stormRange;
-        private static System.Reflection.FieldInfo stormsField;
-        private static void ReadStorms()
-        {
-            stormAt.Clear(); stormRadius.Clear();
-            var ws = WeatherStorms.instance; if (!ws) return;
-            if (stormsField == null) stormsField = AccessTools.Field(typeof(WeatherStorms), "storms");
-            var storms = stormsField?.GetValue(ws) as WanderingStorm[]; if (storms == null) return;
-            stormRange = Weather.instance && Weather.instance.currentRegion ? Weather.instance.currentRegion.stormRange : 0f;
-            foreach (var s in storms)
-            {
-                if (!s || !s.active) continue;
-                stormAt.Add(s.transform.position); stormRadius.Add(s.GetRadius());
-            }
-        }
-        private static bool Lit(Vector2 real)
-        {
-            bool storm = false;
-            if (stormAt.Count > 0)
-            {
-                var at = Shift(real);
-                for (int i = 0; i < stormAt.Count && !storm; i++) storm = Rules.InStormRain(new Vector2(stormAt[i].x - at.x, stormAt[i].z - at.z).magnitude, stormRadius[i], stormRange);
-            }
-            return Rules.LanternsLit(Sun.sun ? Sun.sun.localTime : 12f, storm);
-        }
-
-        // ---- The wind at its place ----
-        // The player's wind target with its ocean part worked out at the trader's own distance from land (Chaotic Wind's rule
-        // when it is installed), times the gust of the moment (the player's wind over its target); storms as at the player.
-        // shortcut: a storm counts only as it changes the player's wind (within 3 km a trader is near the player), not by its
-        // own place; replace with Better Storm's storm wind by place if its code gives one.
-        private static float Strength(Vector2 at)
-        {
-            float wind = global::Wind.currentWind.magnitude;
-            if (!global::Wind.instance) return wind;
-            if (windTarget == null) windTarget = AccessTools.Field(typeof(global::Wind), "currentWindTarget");
-            float target = windTarget != null ? ((Vector3)windTarget.GetValue(global::Wind.instance)).magnitude : 0f;
-            float dp = GameState.distanceToLand;
-            if (target <= .01f || dp >= 999999f) return wind;
-            float baseWind = global::Wind.currentBaseWind.magnitude, dt = LandDistance(at);
-            float mine = target - baseWind * .66f * Ocean(dp) + baseWind * .66f * Ocean(dt);
-            return Mathf.Max(0f, mine) * wind / target;
-        }
-        private static float Ocean(float distance)
-        {
-            LookForChaoticWind();
-            if (chaoticLerp != null)
-            {
-                try { return (float)chaoticLerp.Invoke(null, new object[] { 1500f, 4000f, distance }); }
-                catch (Exception e)
-                {
-                    // dropped for good (looked up once): this line is logged once
-                    chaoticLerp = null;
-                    Plugin.Log?.LogWarning("Visible traders: Chaotic Wind's GetConfiguredOceanLerp failed (" + (e.InnerException ?? e).Message + "); the traders' wind uses the game's ocean rule from now on.");
-                }
-            }
-            return (float)Rules.OceanLerp(distance);
-        }
-        // Chaotic Wind's ocean rule, looked up once: AccessTools.TypeByName goes through every loaded assembly's types (about 11 ms in the
-        // frame the first trader is drawn), so it is done at the start menu with the templates (TraderHulls.Capture), and here only if that
-        // did not run.
-        internal static void LookForChaoticWind()
-        {
-            if (chaoticLooked) return;
-            chaoticLooked = true;
-            var type = FleetCompat.TypeOf("ChaoticWind.ChaoticWindPlugin");   // each assembly's own lookup: a miss scans no type list
-            chaoticLerp = type != null ? AccessTools.Method(type, "GetConfiguredOceanLerp", new[] { typeof(float), typeof(float), typeof(float) }) : null;
-        }
-        // Its distance to the nearest island's centre (the game's IslandDistanceTracker measure).
-        private static float LandDistance(Vector2 at)
-        {
-            if (!IslandDistanceTracker.instance) return 999999f;
-            var s = Shift(at); float best = 999999f;
-            foreach (var i in IslandDistanceTracker.instance.islands)
-            {
-                if (!i) continue; var c = i.GetPosition();
-                float d = new Vector2(c.x - s.x, c.z - s.z).magnitude; if (d < best) best = d;
-            }
-            return best;
-        }
-
-        // ---- Contacts (within 1 km) ----
-        // A box ahead of the bow, 4 times a second: another trader, a game NPC boat or another mod's ship in it, and the trader turns aside (its
-        // place across the lane moves to the far side); if they still meet, it passes through them. A player's ship in it is met as a wall but
-        // not turned from: on a harbour leg it is the ways check's (Ways: round it or stop short), at sea TraderRep.Look's (by band: 0-3 holds
-        // its line, 4-10 go round or give way along the lane). The player is not seen, only the player's ships (the copy's hull stays solid to
-        // the swimming player).
-        // ahead: under way (the box ahead and turning aside); in every phase the box round its own hull (3 m clear), so a ship that is not the
-        // player's passes through it whichever way they meet, at a berth too. In every phase, at any distance, the player's ships near its hull
-        // are noted for the beside rule (Pose; the distance by band, TraderRep.BesideGap). Its band by the player's reputation is read first at
-        // each look.
-        private static void Contacts(Visual v, bool ahead)
-        {
-            v.NextContact = Time.time + .25f; met.Clear();
+            v.NextContact = Clock.Now + .25f; met.Clear();
             TraderRep.Read(v);
             Beside(v);
             TraderRep.Look(v);
-            var player = PlayerReal();
-            // far from the player nothing is looked for, but a turn aside still eases off as when nothing is ahead (else it stays aside until the
-            // player comes within 1 km)
-            if ((v.Pos - player).magnitude > Rules.TraderNear) { if (ahead && Time.time > v.AvoidTill) v.Avoid = Mathf.MoveTowards(v.Avoid, 0f, 1f); return; }
-            var f2 = DirOf(v.Yaw); var turn = Quaternion.Euler(0, v.Yaw, 0);
+            var player = VisibleTraders.PlayerReal();
+            if ((v.Pos - player).magnitude > Rules.TraderNear) { if (ahead && Clock.Now > v.AvoidTill) v.Avoid = Mathf.MoveTowards(v.Avoid, 0f, 1f); return; }
+            var f2 = VisibleTraders.DirOf(v.Yaw); var turn = Quaternion.Euler(0, v.Yaw, 0);
             if (ahead)
             {
                 float look = Mathf.Max(20f, v.Speed * 8f);
-                var centre = Shift(v.Pos + f2 * (v.Size.x * .5f + look * .5f), 2f);
-                int n = Physics.OverlapBoxNonAlloc(centre, new Vector3(v.Size.y / 2 + 3f, 8f, look / 2), found, turn, ~0, QueryTriggerInteraction.Ignore);
-                float side = 0; bool any = false; var me = Shift(v.Pos); var right = new Vector3(Across(f2).x, 0, Across(f2).y);
+                var centre = VisibleTraders.Shift(v.Pos + f2 * (v.Size.x * .5f + look * .5f), 2f);
+                int n = Physics.OverlapBoxNonAlloc(centre, new Vector3(v.Size.y / 2 + 3f, 8f, look / 2), VisibleTraders.found, turn, ~0, QueryTriggerInteraction.Ignore);
+                float side = 0; bool any = false; var me = VisibleTraders.Shift(v.Pos); var right = new Vector3(TraderPlaces.Across(f2).x, 0, TraderPlaces.Across(f2).y);
                 for (int i = 0; i < n; i++)
                 {
-                    var c = found[i]; if (!c) continue;
+                    var c = VisibleTraders.found[i]; if (!c) continue;
                     var body = c.attachedRigidbody;
                     if (body && body == v.Copy.Body) continue;
                     bool trader = body && TraderHulls.IsCopy(body);
                     var ship = trader ? null : ShipOf(c);
                     if (!trader && !ship) continue;
                     if (ship && met.Add(ship.GetInstanceID())) Meet(v, ship);
-                    if (ship && PlayersShip(ship)) continue;     // (in port Ways' look, at sea TraderRep.Look's)
+                    if (ship && PlayersShip(ship)) continue;
                     float s = Vector3.Dot(c.bounds.center - me, right);
                     if (!any || Mathf.Abs(s) < Mathf.Abs(side)) side = s;
                     any = true;
                 }
                 if (any)
                 {
-                    // away from it; head-on, to starboard (as ships keep right)
                     float away = Mathf.Abs(side) < 1f ? 1f : -Mathf.Sign(side);
                     v.Avoid = away * Mathf.Max(v.Size.y * 2f, 12f);
-                    v.AvoidTill = Time.time + 6f;
+                    v.AvoidTill = Clock.Now + 6f;
                 }
-                else if (Time.time > v.AvoidTill) v.Avoid = Mathf.MoveTowards(v.Avoid, 0f, 1f);
+                else if (Clock.Now > v.AvoidTill) v.Avoid = Mathf.MoveTowards(v.Avoid, 0f, 1f);
             }
-            int m = Physics.OverlapBoxNonAlloc(Shift(v.Pos, 2f), new Vector3(v.Size.y / 2 + 3f, 8f, v.Size.x / 2 + 3f), found, turn, ~0, QueryTriggerInteraction.Ignore);
+            int m = Physics.OverlapBoxNonAlloc(VisibleTraders.Shift(v.Pos, 2f), new Vector3(v.Size.y / 2 + 3f, 8f, v.Size.x / 2 + 3f), VisibleTraders.found, turn, ~0, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < m; i++)
             {
-                var c = found[i]; if (!c) continue;
+                var c = VisibleTraders.found[i]; if (!c) continue;
                 var body = c.attachedRigidbody;
                 if (body && (body == v.Copy.Body || TraderHulls.IsCopy(body))) continue;
                 var ship = ShipOf(c); if (ship && met.Add(ship.GetInstanceID())) Meet(v, ship);
             }
         }
-        // The ships met in this look: each met once, however many of its colliders lie in the boxes (Meet sets every pair of a ship's
-        // colliders with the copy's, so once is the same).
         private static readonly HashSet<int> met = new HashSet<int>();
-        // The player's ships near its hull (the beside rule, at sea too): the way toward each, hull to hull
-        // (Rules.BoxApart), kept until the next look.
-        private static void Beside(Visual v)
+        private static void Beside(VisibleTraders.Visual v)
         {
-            v.BesideCount = 0; v.BesideTill = Time.time + .5f;
-            // the distance by its band (TraderRep.BesideGap): at sea none at 0-3 (it may turn into the ship), 15 m at 4-10; in port 3 m
+            v.BesideCount = 0; v.BesideTill = Clock.Now + .5f;
             double gap = TraderRep.BesideGap(v); if (double.IsNaN(gap)) return;
             var hulls = PlayerHulls(); if (hulls.Count == 0) return;
             var me = BoxOf(v);
@@ -5279,9 +4464,6 @@ namespace EconomyOverhaul
                 v.Beside[v.BesideCount++] = new Vector2((float)tx, (float)tz);
             }
         }
-        // The ship a collider belongs to: the nearest parent with PurchasableBoat, BoatRefs or NPCBoatController (a sail or boom has a body of
-        // its own, hinged to the hull: its collider's own body is not the ship), or a Boat-tagged collider's body; null for anything else.
-        // Only colliders on a body can be a ship's (docks and land have none); each body's ship is looked up once.
         private static readonly Dictionary<int, Transform> shipOfBody = new Dictionary<int, Transform>();
         private static Transform ShipOf(Collider c)
         {
@@ -5296,9 +4478,7 @@ namespace EconomyOverhaul
             shipOfBody[id] = ship;
             return ship;
         }
-        // A ship met: the player's is a wall, any other passes through, every collider of it (its sails and booms too); a ship passed through
-        // before that is the player's now (bought since, or the player aboard) is a wall again.
-        private static void Meet(Visual v, Transform ship)
+        private static void Meet(VisibleTraders.Visual v, Transform ship)
         {
             if (!PlayersShip(ship)) IgnoreWith(v.Copy, ship);
             else if (v.Copy.Ignored.Remove(ship.GetInstanceID()))
@@ -5316,45 +4496,33 @@ namespace EconomyOverhaul
             var on = GameState.currentBoat;
             return on && (on == ship || on.IsChildOf(ship) || ship.IsChildOf(on));
         }
-        // Set at every look (a ship for sale within 300 m every 2 s, a ship in a contact box four times a second), each pair of the colliders
-        // switched on now (Unity refuses a pair with one switched off): Unity forgets a pair's pass-through whenever one of the two is switched
-        // off, and the game switches a ship's colliders off and on itself (the whole ship by distance, a moored rope end's as it moors,
-        // PickupableBoatMooringRope), so a pair set only once goes stale and a copy can shove the ship. Most of a ship's and a copy's colliders
-        // are switched off (the Sanbuq for sale 5 of 60 on, a Sanbuq copy 4), so a look is ~20 calls.
-        // The mark (Ignored) stays for Meet: a ship passed through that is the player's now is made solid again.
-        // The ship's colliders on active objects (GetComponentsInChildren's own list form: the same ones in the same order as its array,
-        // without a new array at each look; filled again at each use, never while another use reads it).
         private static readonly List<Collider> theirColliders = new List<Collider>();
         private static void IgnoreWith(TraderCopy copy, Transform ship)
         {
-            copy.Ignored[ship.GetInstanceID()] = Time.time;
+            copy.Ignored[ship.GetInstanceID()] = Clock.Now;
             var theirs = theirColliders; theirs.Clear(); ship.GetComponentsInChildren(false, theirs);
             foreach (var a in copy.Colliders)
                 if (a && a.enabled && a.gameObject.activeInHierarchy)
                     foreach (var t in theirs) if (t && t.enabled && !t.isTrigger) Physics.IgnoreCollision(a, t, true);
         }
-        // The ships for sale near a drawn trader pass through it before they meet: within 300 m, set when it is drawn and every 2 s.
         private static readonly List<PurchasableBoat> saleShips = new List<PurchasableBoat>();
-        private static float nextRegistered;
-        // The game's registered ships (its saveable objects with PurchasableBoat, not houses), bought or not; looked up again every 2 s and at a
-        // load (the registry's length never changes, 255 or 2,048 with Shipwright, so it can't tell when a ship, a mod's or a load's, is
-        // registered later).
-        private static List<PurchasableBoat> RegisteredShips()
+        internal static float nextRegistered;
+        internal static List<PurchasableBoat> RegisteredShips()
         {
             var objects = SaveLoadManager.instance ? SaveLoadManager.instance.GetCurrentObjects() : null;
             if (objects == null) { saleShips.Clear(); nextRegistered = 0; return saleShips; }
-            if (Time.realtimeSinceStartup >= nextRegistered)
+            if (Clock.Real >= nextRegistered)
             {
-                nextRegistered = Time.realtimeSinceStartup + 2f; saleShips.Clear();
+                nextRegistered = Clock.Real + 2f; saleShips.Clear();
                 foreach (var o in objects) { var p = o ? o.GetComponent<PurchasableBoat>() : null; if (p && !p.isHouse) saleShips.Add(p); }
             }
             return saleShips;
         }
-        private static void SaleShips(Visual v)
+        internal static void SaleShips(VisibleTraders.Visual v)
         {
-            v.NextShips = Time.time + 2f;
+            v.NextShips = Clock.Now + 2f;
             if (!SaveLoadManager.instance || SaveLoadManager.instance.GetCurrentObjects() == null) return;
-            var me = Shift(v.Pos);
+            var me = VisibleTraders.Shift(v.Pos);
             foreach (var p in RegisteredShips())
             {
                 if (!p || !p.gameObject.activeInHierarchy || PlayersShip(p.transform)) continue;
@@ -5364,11 +4532,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // The visible traders' own time a frame, split by part: a clock read at each part's start and end. The whole Update counts, the hull
-    // templates' build steps and the goods' looks too (MaxFrameMs starts after them). The largest frame's parts and the 20 largest frames
-    // over SlowMs (the largest, not the first: the first are the start's and the test's own rebuilds) are kept for the QA to log, with how
-    // many frames passed SlowMs; nothing is logged by the mod itself. Parts may hold others (the scan holds its places, releases and
-    // lanterns and cargo; a trader's step its show steps, wind, trips, berths, ships for sale, contacts, pose and sails).
     internal static class FrameParts
     {
         internal const int Build = 0, Looks = 1, Npc = 2, Scan = 3, ScanPlaces = 4, Release = 5, LitCargo = 6, Begin = 7, Cloth = 8,
@@ -5379,7 +4542,6 @@ namespace EconomyOverhaul
         internal const double SlowMs = 8;
         internal static double LargestMs; internal static string Largest = ""; internal static int SlowCount;
         private static readonly List<KeyValuePair<double, string>> slow = new List<KeyValuePair<double, string>>();
-        // the 20 largest frames over SlowMs without their build steps, largest first
         internal static IEnumerable<string> Slow => slow.OrderByDescending(x => x.Key).Select(x => x.Value);
         internal static long Now => Stopwatch.GetTimestamp();
         internal static void Add(int part, long since) => cur[part] += (Stopwatch.GetTimestamp() - since) * 1000.0 / Stopwatch.Frequency;
@@ -5387,14 +4549,12 @@ namespace EconomyOverhaul
         {
             double whole = (Stopwatch.GetTimestamp() - since) * 1000.0 / Stopwatch.Frequency;
             if (whole > SlowMs) SlowCount++;
-            // ranked without the templates and the copies' build steps (made at the start menu; the copies again only when the
-            // setting is switched on)
             double rank = whole - cur[Build] - cur[Templates], least = SlowMs;
             if (rank > SlowMs && slow.Count >= 20) { least = slow[0].Key; foreach (var x in slow) if (x.Key < least) least = x.Key; }
             if (whole > LargestMs || rank > least)
             {
                 var s = new System.Text.StringBuilder();
-                s.Append(whole.ToString("F2")).Append(" ms at ").Append(Time.realtimeSinceStartup.ToString("F1")).Append(" s, ").Append(drawn).Append(" drawn:");
+                s.Append(whole.ToString("F2")).Append(" ms at ").Append(Clock.Real.ToString("F1")).Append(" s, ").Append(drawn).Append(" drawn:");
                 for (int i = 0; i < cur.Length; i++) if (cur[i] >= .05) s.Append(' ').Append(names[i]).Append(' ').Append(cur[i].ToString("F2")).Append(',');
                 string line = s.ToString().TrimEnd(',');
                 if (whole > LargestMs) { LargestMs = whole; Largest = line; }
@@ -5408,20 +4568,15 @@ namespace EconomyOverhaul
         }
     }
 
-    // The game's NPC boats stay off while visible traders are on: the game's distance switcher would switch them on again within 3 km of
-    // the player.
     [HarmonyPatch(typeof(BoatHorizonPerformanceSwitcher), "SetHidden")] internal static class NpcBoatHiddenPatch
     {
         static void Prefix(BoatHorizon horizon, ref bool newState)
         {
-            if (!newState || !VisibleTraders.NpcBoatsHidden || !horizon || !horizon.transform.parent) return;
+            if (!newState || !TraderContacts.NpcBoatsHidden || !horizon || !horizon.transform.parent) return;
             var boat = horizon.transform.parent;
-            if (boat.parent == Refs.shiftingWorld && VisibleTraders.GameNpcBoat(boat)) newState = false;
+            if (boat.parent == Refs.shiftingWorld && TraderContacts.GameNpcBoat(boat)) newState = false;
         }
     }
-    // The game's cloth resets skipped on the traders' copies (with them, turning the view away from 7 drawn traders makes frames of up to
-    // 86 ms; with the traders off, none over 10.1 ms). WindCloth.Update switches its cloth off and on the first frame its sail is out of
-    // sight after 3 s in it: a copy's stays marked done. The game's own ships keep both resets.
     [HarmonyPatch(typeof(WindCloth), "Update")] internal static class WindClothResetPatch
     {
         static void Prefix(WindCloth __instance, ref bool ___refreshed, ref float ___refreshTimer)
@@ -5429,24 +4584,13 @@ namespace EconomyOverhaul
             if (TraderHulls.IsCopy(__instance)) { ___refreshed = true; ___refreshTimer = 0f; }
         }
     }
-    // ReefEffectAnimUniversal.RefreshCloth (from its Start, the game's Furl, NANDFixes' Unfurl) switches the cloth off, plays the
-    // set pose, and a frame later switches the cloth on and plays the reef pose again: skipped whole on a copy. Its cloth stays on,
-    // following the reef animator as it moves (Update plays the pose of its unroll each frame); the set pose's jump and back with
-    // the cloth on would fling it.
     [HarmonyPatch(typeof(ReefEffectAnimUniversal), "RefreshCloth")] internal static class ReefClothResetPatch
     {
         static bool Prefix(ReefEffectAnimUniversal __instance) => !TraderHulls.IsCopy(__instance);
     }
-    [HarmonyPatch(typeof(StartMenu), "StartNewGame")] internal static class TraderTemplatesNewGamePatch { [HarmonyPriority(Priority.First)] static void Prefix() => TraderHulls.Capture(); }
-    [HarmonyPatch(typeof(SaveLoadManager), "LoadGame")] internal static class TraderTemplatesLoadPatch { [HarmonyPriority(Priority.First)] static void Prefix() => TraderHulls.Capture(); }
+    internal static class TraderTemplatesNewGamePatch { internal static void Prefix() => TraderHulls.Capture(); }
+    internal static class TraderTemplatesLoadPatch { internal static void Prefix() => TraderHulls.Capture(); }
 
-    // ---- A trader speaks when a player's ship hits it ----
-    // A bubble over the trader's helmsman: its lower edge 2.3 m over his feet, the tavern bubble 12 times over, one size in the world, drawn
-    // over everything (hidden by neither ship nor land), turned to the view each frame as the game turns the tavern's
-    // (TavernRumorsDude.Update). It shows at the first contact between a player's ship and the trader, at any speed, whoever moved (the
-    // game's contact on the ship's body, BoatImpactSoundsCollider.OnCollisionEnter, before its own speed checks), until the player is 60 m
-    // from the trader's hull, then shrinks away with the game's tween; a contact after that gives a new one. One of 17 lines at random,
-    // never the trader's last, on one row, the bubble as long as it needs (Layout). Nothing saved.
     internal static class TraderBubble
     {
         internal static readonly string[] Lines = {
@@ -5467,24 +4611,18 @@ namespace EconomyOverhaul
             "An ambitious approach.",
             "A bold maneuver. Not a good one, but certainly bold.",
             "YE BLIND SWINE! KEEP OFF!" };
-        // Times: the tavern bubble 12 times over, text and backing both; every size below follows it; the lower edge stays 2.3 m.
         internal const float Times = 12f, LowerEdge = 2.3f, Away = 60f, ShrinkTime = .25f;
-        // The text TextTimes over the bubble's Times (the least width with it), the text still 85% of the width (TextShare); the backing
-        // HeightShare of its Times height (4.56 m to 3.24 m: the room over and under the row as at its ends, the row about 0.86 m plus 7.5% of
-        // the least width, 1.19 m, each side).
         internal const float TextTimes = 1.2f, HeightShare = .71f;
-        internal const float TavernWidth = 1.10f, TavernHeight = .38f;   // the tavern backing as drawn
-        // The tavern bubble's look, from the first rumour NPC loaded, by its field TavernRumorsDude.speechUI (never by name: Talkative
-        // NPCs adds a second "speech ui"): the backing's mesh and colour, the text's font, size and colour, both placed as there.
+        internal const float TavernWidth = 1.10f, TavernHeight = .38f;
         private static bool taken; private static Mesh backMesh; private static Color backColour = new Color(.95f, .93f, .86f), textColour = Color.black;
         private static Font font; private static int fontSize; private static float characterSize = 1f, lineSpacing = 1f;
         private static TextAnchor anchor = TextAnchor.MiddleCenter; private static TextAlignment alignment = TextAlignment.Center;
         private static Vector3 backAt, textAt, backScale = Vector3.one, textScale = Vector3.one;
         private static Quaternion backTurn = Quaternion.identity, textTurn = Quaternion.identity;
-        private static float halfHeight = .19f, halfWidth = .55f;   // the tavern backing's (1.10 x 0.38 m) until taken
+        private static float halfHeight = .19f, halfWidth = .55f;
         private static Material backMaterial, textMaterial; private static Texture2D white, rounded;
         internal static string Look { get; private set; } = "none yet";
-        internal static bool KeepForTest;   // the picture test: bubbles shown far from the player stay
+        internal static bool KeepForTest;
         private static readonly Dictionary<int, int> lastLine = new Dictionary<int, int>();
         private static readonly HashSet<int> noted = new HashSet<int>();
         internal static void TakeLook(TavernRumorsDude dude)
@@ -5504,13 +4642,8 @@ namespace EconomyOverhaul
             var centre = inv * (back.transform.TransformPoint(mesh.bounds.center) - su.position);
             backAt = inv * (back.transform.position - su.position) - centre; backTurn = inv * back.transform.rotation; backScale = back.transform.lossyScale;
             textAt = inv * (text.transform.position - su.position) - centre; textTurn = inv * text.transform.rotation; textScale = text.transform.lossyScale;
-            // its width and height: the plate's two longest edges in the world, through its whole matrix (lossyScale gets a turned part under a
-            // parent stretched unevenly wrong; its drawn box at the tavern is about 1.10 by 0.38 m)
             var m4 = back.transform.localToWorldMatrix; var bs = mesh.bounds.size;
             var dims = new[] { m4.MultiplyVector(new Vector3(bs.x, 0, 0)).magnitude, m4.MultiplyVector(new Vector3(0, bs.y, 0)).magnitude, m4.MultiplyVector(new Vector3(0, 0, bs.z)).magnitude }.OrderByDescending(d => d).ToArray();
-            // ... but when it wakes the tavern's backing reads smaller than it is drawn (0.50 x 0.20 m read here, its drawn box 0.38 m tall), its
-            // text not (scaled with it, the text comes out twice the tavern's against its backing): the backing takes the size it is drawn at
-            // (1.10 x 0.38 m, the same at all 18 taverns), the text its own
             float k = dims[1] > 1e-4f ? TavernHeight / dims[1] : 1f;
             backAt *= k; backScale *= k;
             halfWidth = TavernWidth / 2f; halfHeight = TavernHeight / 2f;
@@ -5519,18 +4652,18 @@ namespace EconomyOverhaul
                    " m, colour " + backColour + "; font " + font.name + " size " + fontSize + " x " + characterSize + ", text scale " + textScale.x.ToString("F3") + ", text colour " + textColour + ")";
             Plugin.Log?.LogInfo("Trader bubble: the look taken, " + Look + ".");
         }
-        // Before any tavern is loaded (a save loaded at sea): a plain bubble made in code, with the game's notice font.
         private static void Materials()
         {
             if (backMaterial && textMaterial) return;
             if (!font)
             {
+#pragma warning disable SW014
                 var notice = NotificationUi.instance ? NotificationUi.instance.GetComponentsInChildren<TextMesh>(true).FirstOrDefault(t => t.font) : null;
+#pragma warning restore SW014
                 font = notice ? notice.font : Resources.GetBuiltinResource<Font>("Arial.ttf");
                 fontSize = 64; characterSize = .0115f; textScale = Vector3.one; textColour = Color.black; anchor = TextAnchor.MiddleCenter; alignment = TextAlignment.Center;
                 Look = "plain (no tavern loaded yet; font " + (font ? font.name : "none") + ")";
             }
-            // the game's text shader (GUI/Text Shader: drawn over everything, ZTest Always) for both, the backing just before its text
             var shader = font && font.material ? font.material.shader : Shader.Find("GUI/Text Shader");
             if (!white) { white = new Texture2D(1, 1); white.SetPixel(0, 0, Color.white); white.Apply(); }
             if (!rounded) rounded = RoundedMask(128, 48, 20);
@@ -5555,38 +4688,26 @@ namespace EconomyOverhaul
                               uv = new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(0, 1), new Vector2(1, 1) }, colors = Enumerable.Repeat(Color.white, 4).ToArray(), triangles = new[] { 0, 2, 1, 1, 2, 3 } };
             quad.RecalculateBounds(); return quad;
         }
-        // The bubble's kinds: a collision line (17 of them), an apology (a collision at 7-10, TraderLines.ApologyLines), a greeting (4-6, at
-        // most 2 on screen), a close-by line (7-10, admiring, surprised or honored), a berth line (7-10, its berth yielded to the player; no two
-        // the same at once). Each kind's line is never the trader's last of it. The player's own trade fleet's three, the only lines a fleet
-        // ship says: its greeting, apology and berth line. (Kinds stay under 8: lastLine's key is the boat's id times 8 plus the kind.)
         internal const int KindCollision = 0, KindApology = 1, KindGreet = 2, KindClose = 3, KindBerth = 4, KindFleetGreet = 5, KindFleetApology = 6, KindFleetBerth = 7;
         internal static string[] LinesOf(int kind) => kind == KindApology ? TraderLines.ApologyLines : kind == KindGreet ? TraderLines.GreetLines : kind == KindClose ? TraderLines.CloseLines : kind == KindBerth ? TraderLines.BerthLines :
             kind == KindFleetGreet ? TraderLines.FleetGreetLines : kind == KindFleetApology ? TraderLines.FleetApologyLines : kind == KindFleetBerth ? TraderLines.FleetBerthLines : Lines;
-        // A fleet ship's kind for the one asked: a greeting or close-by line its greeting, a collision line or apology its apology (a fleet ship
-        // reads 7-10, so only the apology is ever asked), a berth line its berth line.
         internal static int FleetKind(int kind) => kind == KindGreet || kind == KindClose ? KindFleetGreet : kind == KindCollision || kind == KindApology ? KindFleetApology : kind == KindBerth ? KindFleetBerth : kind;
-        internal static int KindFor(VisibleTraders.Visual v, int kind) => v != null && OfficeFleet.IndexOf(v.Boat) >= 0 ? FleetKind(kind) : kind;
+        internal static int KindFor(VisibleTraders.Visual v, int kind) => v != null && OfficeEntry.OfficeFleet.IndexOf(v.Boat) >= 0 ? FleetKind(kind) : kind;
         internal static bool IsBerthKind(int kind) => kind == KindBerth || kind == KindFleetBerth;
         internal static bool IsGreetKind(int kind) => kind == KindGreet || kind == KindClose || kind == KindFleetGreet;
         internal static bool IsApologyKind(int kind) => kind == KindApology || kind == KindFleetApology;
-        // A trader's bubble of a kind by the player's reputation (TraderRep), shown its time: a greeting or a close-by line 15 s, a berth line
-        // 30 s (and sooner gone past 60 m, as every bubble); `line` set: that line (the tests).
         internal static void Say(VisibleTraders.Visual v, int kind, int line = -1)
         {
             if (v == null || v.Copy == null) return;
-            // a fleet ship its own set
             kind = KindFor(v, kind);
             var list = LinesOf(kind);
             if (line < 0 && IsBerthKind(kind))
             {
-                // (no two of the same set at once)
                 var taken = new HashSet<int>(VisibleTraders.Shown.Where(o => o != v && o.Copy != null && o.Copy.Bubble && o.Copy.BubbleGone == 0 && o.Copy.BubbleKind == kind).Select(o => o.Copy.BubbleLine));
                 line = Rules.PickLineFree(list.Length, lastLine.TryGetValue(v.Boat.id * 8 + kind, out int was) ? was : -1, UnityEngine.Random.value * .999999, taken);
             }
             Show(v.Copy, v.Boat.id, line, kind, IsBerthKind(kind) ? (float)Rules.BerthLineShow : IsGreetKind(kind) ? (float)Rules.GreetShow : 0f);
         }
-        // A new bubble on a drawn trader, its line chosen; `line` set: that line (the tests). kind: its list (LinesOf); hold: shown that many
-        // seconds (0: until the player is 60 m off).
         internal static void Show(TraderCopy c, int boatId, int line = -1, int kind = KindCollision, float hold = 0f)
         {
             if (c == null || !c.Go) return;
@@ -5602,11 +4723,9 @@ namespace EconomyOverhaul
             var back = new GameObject("backing"); back.transform.SetParent(root.transform, false);
             back.AddComponent<MeshFilter>().sharedMesh = backMesh ? backMesh : Quad();
             if (backMesh) { back.transform.localPosition = backAt * Times; back.transform.localRotation = backTurn; back.transform.localScale = Vector3.Scale(backScale * Times, new Vector3(TextTimes, HeightShare, 1f)); }
-            else back.transform.localScale = new Vector3(halfWidth * Times * TextTimes, halfHeight * Times * HeightShare, 1f);   // (the quad is 2 x 2)
+            else back.transform.localScale = new Vector3(halfWidth * Times * TextTimes, halfHeight * Times * HeightShare, 1f);
             var br = back.AddComponent<MeshRenderer>(); br.sharedMaterial = backMaterial;
             var words = new GameObject("text"); words.transform.SetParent(root.transform, false);
-            // with the game's backing the text placed as in the tavern; on the plain shape at its centre (the tavern's offset, made for its own
-            // mesh, would put the text off the shape)
             if (backMesh) { words.transform.localPosition = textAt * Times; words.transform.localRotation = textTurn; }
             else { anchor = TextAnchor.MiddleCenter; alignment = TextAlignment.Center; }
             words.transform.localScale = textScale * Times * TextTimes;
@@ -5617,13 +4736,11 @@ namespace EconomyOverhaul
             foreach (var r in new Renderer[] { br, tr }) { r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; r.receiveShadows = false; r.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off; r.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off; }
             root.layer = back.layer = words.layer = 0;
             if (Refs.observerMirror) root.transform.rotation = Refs.observerMirror.transform.rotation;
-            c.Bubble = root; c.BubbleGone = 0; c.BubbleLine = line; c.BubbleKind = kind; c.BubbleTill = hold > 0 ? Time.time + hold : 0f;
+            c.Bubble = root; c.BubbleGone = 0; c.BubbleLine = line; c.BubbleKind = kind; c.BubbleTill = hold > 0 ? Clock.Now + hold : 0f;
             if (Juicebox.juice) { root.transform.localScale = Vector3.one * .9f; Juicebox.juice.TweenScale(root, Vector3.one, .1f); }
             Plugin.Log?.LogInfo("Trader bubble: trader " + boatId + " says " + (kind == KindApology ? "apology" : kind == KindGreet ? "greeting" : kind == KindClose ? "close-by line" : kind == KindBerth ? "berth line" :
                 kind == KindFleetGreet ? "fleet greeting" : kind == KindFleetApology ? "fleet apology" : kind == KindFleetBerth ? "fleet berth line" : "line") + " " + (line + 1) + (hold > 0 ? " (" + hold.ToString("F0") + " s)" : "") + ".");
         }
-        // A text's width in metres as drawn at `times` the tavern's: the font's own advances, a TextMesh drawing characterSize / 10 of a
-        // unit a font pixel, times its scale; its widest row.
         internal static float TextMetres(string text, float times)
         {
             Materials();
@@ -5638,9 +4755,6 @@ namespace EconomyOverhaul
             }
             return widest * characterSize * .1f * textScale.x * times;
         }
-        // A line is drawn on one row, the bubble as long as it needs (its text 85% of the width, never narrower than the tavern's Times over),
-        // so no second row holds only a word or two; only a row longer than twice that width splits into two rows of even width
-        // (Rules.EvenRows). The text TextTimes the tavern's size Times over.
         internal const float TextShare = .85f, MostWidth = 2f;
         internal static string Layout(string line, out float width)
         {
@@ -5650,20 +4764,15 @@ namespace EconomyOverhaul
             width = Mathf.Max(baseWidth, TextMetres(text, times) / TextShare);
             return text;
         }
-        // A contact on a ship's body (the game's impact listener): a trader copy met by a player's ship.
         internal static void Contact(Transform at, Rigidbody body)
         {
             Transform ship = null;
             for (var t = at; t && t != Refs.shiftingWorld && !ship; t = t.parent) if (t.GetComponent<PurchasableBoat>() || t.GetComponent<BoatRefs>()) ship = t;
-            if (!ship || !VisibleTraders.PlayersShip(ship)) { if (noted.Add(at.GetInstanceID())) Plugin.Log?.LogInfo("Trader bubble: a trader met by " + at.name + (ship ? ", not the player's ship" : ", no ship") + ": no bubble."); return; }
+            if (!ship || !TraderContacts.PlayersShip(ship)) { if (noted.Add(at.GetInstanceID())) Plugin.Log?.LogInfo("Trader bubble: a trader met by " + at.name + (ship ? ", not the player's ship" : ", no ship") + ": no bubble."); return; }
             var v = VisibleTraders.Shown.FirstOrDefault(x => x.Copy != null && x.Copy.Body == body);
-            // one bubble a trader: contacts while a collision line or an apology shows change nothing; one replaces a greeting, a close-by or a
-            // berth line at once. At 7-10 an apology instead.
             if (v == null || (v.Copy.Bubble && v.Copy.BubbleGone == 0 && (v.Copy.BubbleKind == KindCollision || IsApologyKind(v.Copy.BubbleKind)))) return;
-            // (a fleet ship its own apology)
             Show(v.Copy, v.Boat.id, -1, TraderRep.BandOf(v) >= 2 ? KindFor(v, KindApology) : KindCollision);
         }
-        // Each frame: turned to the view; 60 m from the trader's hull it shrinks away, then goes.
         internal static void Step()
         {
             if (!Refs.observerMirror) return;
@@ -5671,21 +4780,19 @@ namespace EconomyOverhaul
             foreach (var v in VisibleTraders.Shown)
             {
                 var c = v.Copy; if (c == null || !c.Bubble) continue;
-                if (c.BubbleGone > 0) { if (Time.time >= c.BubbleGone) { Object.Destroy(c.Bubble); c.Bubble = null; c.BubbleGone = 0; } continue; }
+                if (c.BubbleGone > 0) { if (Clock.Now >= c.BubbleGone) { Object.Destroy(c.Bubble); c.Bubble = null; c.BubbleGone = 0; } continue; }
                 c.Bubble.transform.rotation = Refs.observerMirror.transform.rotation;
                 if (!known) { player = VisibleTraders.PlayerReal(); known = true; }
-                // (and a greeting, close-by or berth line once its time is up: BubbleTill)
-                if (!KeepForTest && (VisibleTraders.HullDistance(v, player) > Away || c.BubbleTill > 0 && Time.time >= c.BubbleTill))
+                if (!KeepForTest && (TraderContacts.HullDistance(v, player) > Away || c.BubbleTill > 0 && Clock.Now >= c.BubbleTill))
                 {
-                    c.BubbleGone = Time.time + ShrinkTime;
-                    if (Juicebox.juice) Juicebox.juice.TweenScale(c.Bubble, Vector3.zero, ShrinkTime); else c.BubbleGone = Time.time;
+                    c.BubbleGone = Clock.Now + ShrinkTime;
+                    if (Juicebox.juice) Juicebox.juice.TweenScale(c.Bubble, Vector3.zero, ShrinkTime); else c.BubbleGone = Clock.Now;
                 }
             }
         }
     }
-    [HarmonyPatch(typeof(TavernRumorsDude), "Awake")] internal static class TraderBubbleLookPatch
-    { static void Postfix(TavernRumorsDude __instance) { try { TraderBubble.TakeLook(__instance); } catch (Exception e) { Plugin.Log?.LogWarning("Trader bubble: the tavern's look not taken: " + e.Message); } } }
-    // A prefix: the game's method then calls its sounds, which a ship without them would stop with an error before a postfix.
+    internal static class TraderBubbleLookPatch
+    { internal static void Postfix(TavernRumorsDude __instance) { try { TraderBubble.TakeLook(__instance); } catch (Exception e) { Plugin.Log?.LogWarning("Trader bubble: the tavern's look not taken: " + e.Message); } } }
     [HarmonyPatch(typeof(BoatImpactSoundsCollider), "OnCollisionEnter")] internal static class TraderBubbleContactPatch
     {
         private static bool warned;
@@ -5696,59 +4803,30 @@ namespace EconomyOverhaul
         }
     }
 
-    // ======== The visible traders by local reputation ========
-    // Each drawn trader reads one reputation (its home region's; an independent's where it is; a trade office ship always 7-10) and acts
-    // by its band: 0-3 holds its line at sea, 4-6 goes round the player's ships everywhere and greets, 7-10 gives way (stops 20 m short,
-    // furls, backs off), steers clear further and yields the berths nearest the port's own trade office. The rules are here; the
-    // runtime is TraderRep below, called from VisibleTraders (above). Nothing saved.
     public static partial class Rules
     {
-        // The band of a reputation level: 0 for 0-3, 1 for 4-6, 2 for 7-10.
         public static int RepBand(int level) => level >= 7 ? 2 : level >= 4 ? 1 : 0;
-        // Whose reputation a trader reads: its home region's (0 Al'Ankh,
-        // 1 Emerald, 2 Aestrin), the Chronos traders their home port's region (their home is a port: Gold Rock City, Dragon Cliffs, Fort
-        // Aestrin); -1 for an independent, which reads where it is (PlaceAccount).
-        public static int HomeAccount(string group, int home, Func<int, int> portRegion)
-        {
-            if (group == "independent") return -1;
-            if (group == "chronos") return portRegion != null && home >= 0 ? portRegion(home) : -1;
-            return home >= 0 && home < 3 ? home : -1;
-        }
-        // An independent's account: in port its port's (Chronos' own at Chronos: Reputations.Account), under way the nearer end of
-        // its trip, its origin over the first half and its destination over the second.
         public static int PlaceAccount(bool inPort, int port, int origin, int destination, double trip, double remaining, Func<int, int> portAccount)
         {
             int at = inPort ? port : trip > 0 && remaining > trip / 2 ? origin : destination;
             return at >= 0 && portAccount != null ? portAccount(at) : -1;
         }
-        // In the way: a player's ship whose box (a moving one's stretched along its own way over the next 8 s) comes within
-        // the trader's half beam + 3 m (rep 4-6) or + 10 m (rep 7-10) of its way over the next 8 s of it, at least 60 m and at most
-        // 300 m past its bow.
         public const double RepLookSeconds = 8, RepLookLeast = 60, RepLookMost = 300, RepCorridorMid = 3, RepCorridorHigh = 10;
         public static double RepLookAhead(double speed) => Clamp(speed * RepLookSeconds, RepLookLeast, RepLookMost);
         public static double RepCorridor(int band) => band >= 2 ? RepCorridorHigh : RepCorridorMid;
-        // A ship moving under 0.3 m a second counts as lying still.
         public const double StillUnder = .3;
-        // A moving ship's box over the next `seconds`: stretched along its velocity in its own frame, its middle moved half way.
         public static HullBox Stretched(HullBox h, double vx, double vz, double seconds)
         {
             double sx = vx * seconds, sz = vz * seconds, along = sx * h.Fx + sz * h.Fz, across = sx * h.Rx + sz * h.Rz;
             return new HullBox(h.X + sx / 2, h.Z + sz / 2, h.Fx, h.Fz, h.A + Math.Abs(along) / 2, h.B + Math.Abs(across) / 2);
         }
-        // How far across its lane a trader goes round a player's ship at sea: up to the lane's clearance (120 m from its centre at
-        // sea, 40 m in the lagoon: twice the traders' usual spread, the lane map's rule) less half its beam and 3 m; on a Scrambled Seas map
-        // only up to the lane's own half-width (60 m, 20 m near a lagoon port: its ways keep less land clear near the ports).
         public const double RepAsideSpare = 3;
         public static double RepAsideMost(double halfWidth, double beam, bool scrambled) => Math.Max(0, (scrambled ? halfWidth : 2 * halfWidth) - beam / 2 - RepAsideSpare);
-        // Passing a player's ship: the harbour margin (WayMargin), 10 m from it at rep 7-10 where the water allows (never closer
-        // than WayMargin; the plain harbour rules where even that is not there).
         public const double RepClearHigh = 10;
         public static double RepPassMargin(int band) => band >= 2 ? RepClearHigh : WayMargin;
-        // Single file at rep 7-10: water narrower than both beams + 10 m (+ 6 m at the other bands), so it waits outside a narrow stretch sooner.
         public const double SingleFileSpareHigh = 10;
         public static double RepSingleFileSpare(int band) => band >= 2 ? SingleFileSpareHigh : SingleFileSpare;
         public static bool SingleFile(double width, double beamA, double beamB, double spare) => width < beamA + beamB + spare;
-        // PassOffset with a wider margin from the ship where the water allows it, else the plain one.
         public static double PassOffset(double min, double max, double lo, double hi, double halfBeam, double at, double margin)
         {
             double best = PassOffsetBy(min, max, lo, hi, halfBeam, at, margin);
@@ -5761,14 +4839,8 @@ namespace EconomyOverhaul
             if (Math.Max(min, b) <= max) { double r = Clamp(at, Math.Max(min, b), max); if (double.IsNaN(best) || Math.Abs(r - at) < Math.Abs(best - at)) best = r; }
             return best;
         }
-        // The beside rule's distance (else 3 m, BesideGap): at sea none at rep 0-3 (it may still turn into the player's ship in open sea),
-        // 15 m at rep 4-10 (its ends sweep 6-18 m from its middle as it turns); in port 3 m at every band (its berths lie 4 m apart). NaN: no
-        // beside rule.
         public const double BesideGapSea = 15;
         public static double RepBesideGap(int band, bool atSea) => !atSea ? BesideGap : band == 0 ? double.NaN : BesideGapSea;
-        // Going round: the offset across the way, within min..max, that keeps `margin` from a ship lying lo..hi across it (+ to
-        // starboard); `at` itself where it is clear already. Head-on (the ship's middle within 1 m of `at`) to starboard, else away from the
-        // side it lies on (as the bow box's step aside), the other side where that one has no room. NaN: neither side.
         public static double GoRound(double min, double max, double lo, double hi, double halfBeam, double at, double margin)
         {
             double a = lo - halfBeam - margin, b = hi + halfBeam + margin;
@@ -5779,36 +4851,20 @@ namespace EconomyOverhaul
             if (starboard) return rightOk ? right : leftOk ? left : double.NaN;
             return leftOk ? left : rightOk ? right : double.NaN;
         }
-        // Giving way at rep 7-10: slowing from 60 m, stopped
-        // 20 m short (bow to the ship's box); stopped, a ship that keeps coming within 12 m and it goes astern at a quarter of its speed (at
-        // most 1 m a second), within 8 m at 75% of its speed, until the gap is 20 m again, at most its own length in one meeting; on 3 s after
-        // the ship has left its way; a ship lying still in its way 60 s, and it goes round it.
         public const double GiveSlowFrom = 60, GiveStop = 20, GiveBackUnder = 12, GiveBackFastUnder = 8, GiveBackShare = .25, GiveBackMost = 1, GiveBackFast = .75, GiveClear = 3, StillWait = 60;
         public static double GiveSpeed(double speed, double gap) => speed * Clamp((gap - GiveStop) / (GiveSlowFrom - GiveStop), 0, 1);
         public static bool BackStarts(double gap) => gap < GiveBackUnder;
         public static bool BackEnds(double gap, double backed, double length) => gap >= GiveStop || backed >= length;
-        // its speed astern while it backs (a positive number)
         public static double BackSpeed(double speed, double gap) => gap < GiveBackFastUnder ? speed * GiveBackFast : Math.Min(GiveBackMost, speed * GiveBackShare);
-        // The greeting: the ship the player is aboard within 40 m
-        // of a drawn trader's hull (hull to hull); shown 15 s; that trader again only once the ship has been 300 m from it; at most 2
-        // greetings on screen at rep 4-6, none capped at 7-10. The berth line shown 30 s.
         public const double GreetWithin = 40, GreetAgain = 300, GreetShow = 15, BerthLineShow = 30; public const int GreetMost = 2;
-        // The berths a port's 7-10 traders yield (Neverdin: its three small ones, a large ship fitting their water): the nearest the port's
-        // trade office (its PortDude), by the straight distance from each berth's centre; 2 where those two are both medium or larger, else 3
-        // (every one a port has where it has fewer). The berths' indices, nearest first.
         public static List<int> OfficeBerths(IList<int> classes, IList<double> distance)
         {
             var order = Enumerable.Range(0, classes.Count).OrderBy(i => distance[i]).ThenBy(i => i).ToList();
             int n = order.Count >= 2 && classes[order[0]] >= 1 && classes[order[1]] >= 1 ? 2 : 3;
             return order.Take(n).ToList();
         }
-        // The berths are kept for the player: from when the ship the player is aboard
-        // comes into the harbour (nearer the port than its approach point is, + 50 m; moving 0.5 m a second or more; the island loaded) until
-        // that ship has lain still in the harbour 600 s or has left it; a 7-10 trader moored in one leaves within 60 m of it (hull to hull).
         public const double HarbourSpare = 50, ComingIn = .5, YieldWithin = 60, KeptStill = 600;
         public static bool InHarbour(double shipToPort, double approachToPort) => shipToPort < approachToPort + HarbourSpare;
-        // A bubble's line from `count`, never the trader's last, never one in `taken` (the berth lines shown by other traders now: "no two of
-        // them the same at once"), the roll in [0, 1); where every line is excluded, PickLine's.
         public static int PickLineFree(int count, int last, double roll, ICollection<int> taken)
         {
             var free = Enumerable.Range(0, Math.Max(0, count)).Where(i => i != last && (taken == null || !taken.Contains(i))).ToList();
@@ -5818,7 +4874,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // The lines (the tests check them word for word).
     internal static class TraderLines
     {
         internal static readonly string[] GreetLines = {
@@ -5902,10 +4957,7 @@ namespace EconomyOverhaul
             "All yers, cap'n! We'll bob about at anchor.",
             "Clear the dock, ye lubbers! Cap'n's comin'!",
             "Here, have me spot! I owe ye one!" };
-        // The 27 close-by lines at rep 7-10, one at random from all of them: admiring, surprised, honored.
         internal static readonly string[] CloseLines = AdmireLines.Concat(SurpriseLines).Concat(HonorLines).ToArray();
-        // The player's own trade fleet's lines: a fleet ship says only these, its greeting in place of the close-by lines (no cap on screen),
-        // its apology and its berth line in place of the others' (TraderBubble.FleetKind).
         internal static readonly string[] FleetGreetLines = {
             "Ahoy, boss! Your fleet salutes you!",
             "Fair winds, boss! The hold is full!",
@@ -5935,66 +4987,49 @@ namespace EconomyOverhaul
             "Oi, lads! Boss is here! Off to anchor, quick!" };
     }
 
-    // The runtime: each drawn trader's band and its state against the player's ships, the berths kept for the player, the greetings.
     internal static class TraderRep
     {
         internal sealed class State
         {
             internal int Band;
-            // at sea: its place across the lane that gets round a player's ship (NaN: none), until AsideTill; the gap from its bow to one in
-            // its way that it can't get round (-1: none; it stops 8 m short as on a harbour leg)
             internal float Aside = float.NaN, AsideTill, BlockGap = -1;
-            // giving way (7-10): on, the gap from its bow to the ship in its way, the hull gap (for backing), when a ship was last in its way,
-            // held (the way clear under 3 s), going astern and how far in this meeting, how long the ships in its way have lain still, a ship
-            // astern in the way back, gathering speed again as its sails set
             internal bool Giving, Hold, Backing, AsternBlocked, Resume;
             internal float GiveGap = -1, Gap = 999f, LastInWay = -999f, LastNear = -999f, Backed, StillFor, LastLook = -1;
             internal bool Rounding, Greeted, ToAnchor;
             internal float RoundGap = -1;
             internal float NextYield;
         }
-        // The QA's level for every trader (-1: the game's reputation), and its shorter wait for the kept berths (-1: Rules.KeptStill, 600 s).
         internal static int TestLevel = -1;
         internal static float TestKeptStill = -1;
         private static int PortRegion(int port) => Port.ports != null && port >= 0 && port < Port.ports.Length && Port.ports[port] ? (int)Port.ports[port].region : -1;
-        private static int PortAccount(int port) => Port.ports != null && port >= 0 && port < Port.ports.Length && Port.ports[port] ? Reputations.Account(Port.ports[port]) : -1;
-        // Its band now: the trade office's own ships always 7-10; else its account's level.
+        private static int PortAccount(int port) => Port.ports != null && port >= 0 && port < Port.ports.Length && Port.ports[port] ? MarketEntry.Reputations.Account(Port.ports[port]) : -1;
         internal static int BandOf(VisibleTraders.Visual v)
         {
             var b = v.Boat;
-            if (OfficeFleet.IndexOf(b) >= 0) return 2;
+            if (OfficeEntry.OfficeFleet.IndexOf(b) >= 0) return 2;
             if (TestLevel >= 0) return Rules.RepBand(TestLevel);
             int account = Rules.HomeAccount(b.group, b.home, PortRegion);
-            // (in port: any phase but under way, or waiting with no trip, as when it is first drawn in port before its phase is set)
             if (account < 0) account = Rules.PlaceAccount(v.Phase != VisibleTraders.Phase.Sail || b.destination < 0, v.Port >= 0 ? v.Port : b.origin, b.origin, b.destination, b.trip, b.remaining, PortAccount);
-            return account < 0 ? 0 : Rules.RepBand(Reputations.Level(account));
+            return account < 0 ? 0 : Rules.RepBand(MarketEntry.Reputations.Level(account));
         }
         private static HullBox BoxOf(VisibleTraders.Visual v) => new HullBox(v.PX, v.PZ, Mathf.Sin(v.Yaw * Mathf.Deg2Rad), Mathf.Cos(v.Yaw * Mathf.Deg2Rad), v.Size.x / 2, v.Size.y / 2);
         internal static double Gap(HullBox p, HullBox q) => Rules.BoxApart(p, q, out _, out _);
         private static string Name(VisibleTraders.Visual v) => "trader " + v.Boat.id + " (" + v.Boat.group + ", hull " + v.Hull + ", rep band " + (v.Rep.Band == 2 ? "7-10" : v.Rep.Band == 1 ? "4-6" : "0-3") + ")";
 
-        // ---- At each look (VisibleTraders.Contacts, 4 times a second) ----
-        // The band read again (a reputation gained in port changes the traders there at once), then at sea the look along its lane.
         internal static void Read(VisibleTraders.Visual v) { v.Rep.Band = BandOf(v); }
         internal static double BesideGap(VisibleTraders.Visual v) => Rules.RepBesideGap(v.Rep.Band, v.Phase == VisibleTraders.Phase.Sail);
         internal static double PassMargin(VisibleTraders.Visual v) => Rules.RepPassMargin(v.Rep.Band);
         internal static double Spare(VisibleTraders.Visual v) => Rules.RepSingleFileSpare(v.Rep.Band);
 
-        // The player's ships against a trader's way: each ship near its stretch (stern to `ahead` m past its bow) by its span across the way
-        // (lo..hi, + to starboard), whether that comes into its corridor, the first place past the bow it does (m from the bow), its hull gap
-        // to the trader and whether it moves. A ship's box is moved by its velocity over the time since the list was made (made every 0.5 s),
-        // and a moving one's stretched along its way over the next 8 s.
         private struct Span { internal double Lo, Hi, Gap; internal float First; internal bool InWay, Moving; }
         private static readonly List<Span> spans = new List<Span>();
         private static void Scan(VisibleTraders.Visual v, LanePath way, float place, double corridor, float ahead)
         {
             spans.Clear(); v.Rep.AsternBlocked = false;
-            var hulls = VisibleTraders.PlayerHulls(); var vels = VisibleTraders.PlayerVelocities;
+            var hulls = TraderContacts.PlayerHulls(); var vels = TraderContacts.PlayerVelocities;
             if (hulls.Count == 0 || way == null) return;
             float L = v.Size.x, B = v.Size.y, bow = place + L / 2, stern = Mathf.Max(0f, place - L / 2), end = Mathf.Min(way.Length, bow + ahead);
-            var me = BoxOf(v); float age = Mathf.Max(0f, Time.time - VisibleTraders.HullsAt);
-            // its bow on the way (its place across it): the gap to a ship ahead is measured from here to the ship's box, exactly (the samples
-            // every 5 m alone put a stop 17.5-22.5 m short)
+            var me = BoxOf(v); float age = Mathf.Max(0f, Clock.Now - TraderContacts.HullsAt);
             var bowDir = way.Direction(Mathf.Min(bow, way.Length), TraderWays.Step); var bowAt = way.At(Mathf.Min(bow, way.Length)) + new Vector2(bowDir.y, -bowDir.x) * v.Offset;
             for (int i = 0; i < hulls.Count; i++)
             {
@@ -6011,7 +5046,6 @@ namespace EconomyOverhaul
                     sp.Lo = Math.Min(sp.Lo, lo); sp.Hi = Math.Max(sp.Hi, hi);
                     if (hi >= v.Offset - B / 2 - corridor && lo <= v.Offset + B / 2 + corridor) { sp.InWay = true; if (s >= bow - TraderWays.Band) sp.First = Mathf.Min(sp.First, (float)Rules.BoxDistance(box, bowAt.x, bowAt.y)); }
                 }
-                // a box astern (its stern to 20 m behind it), its beam + 3 m each side: no backing into it
                 for (float k = Mathf.Max(0f, stern - 20f); k < stern; k += TraderWays.Step)
                 {
                     var p = way.At(k); var d = way.Direction(k, TraderWays.Step);
@@ -6021,27 +5055,19 @@ namespace EconomyOverhaul
             }
         }
 
-        // At sea: rep 4-6 goes round a player's ship in its way (or stops 8 m short where it can't); rep 7-10 gives way to one ahead that
-        // moves or has lain still under 60 s, and goes round one lying still longer or beside its way, 10 m clear where the lane allows.
-        // Rep 0-3: nothing (the player's ships are not in its bow box at sea).
         internal static void Look(VisibleTraders.Visual v)
         {
             var st = v.Rep;
-            // (before the step is taken: on a harbour leg LastLook is PortGiveWay's, which runs on its own 0.25 s timer; set here too, it would
-            // leave PortGiveWay only the time since this look, and a ship lying still in its way would count its 60 s up to 15 times too slowly)
             if (v.Phase != VisibleTraders.Phase.Sail || st.Band == 0 || v.Path == null) { EndSea(v); return; }
-            float now = Time.time, step = st.LastLook < 0 ? .25f : Mathf.Clamp(now - st.LastLook, 0f, 1f); st.LastLook = now;
+            float now = Clock.Now, step = st.LastLook < 0 ? .25f : Mathf.Clamp(now - st.LastLook, 0f, 1f); st.LastLook = now;
             Scan(v, v.Path, v.S, Rules.RepCorridor(st.Band), (float)Rules.RepLookAhead(Mathf.Max(0f, v.Speed)));
             if (st.Band >= 2 && Give(v, step)) { st.Aside = float.NaN; st.BlockGap = -1; st.Rounding = false; return; }
-            // its band fallen below 7-10 while it gave way (an independent past its trip's middle reads its destination's reputation): it stops
-            // giving way, else Speed would keep it stopped at sea on its last gap for good
             if (st.Giving) { st.Giving = st.Hold = st.Backing = false; st.Resume = true; Plugin.Log?.LogInfo("Trader reputation: " + Name(v) + " stops giving way: its band is no longer 7-10."); }
             Round(v, Rules.RepAsideMost(LaneMap.HalfWidth(v.Path.At(v.S)), v.Size.y, LaneMap.Scrambled != null));
         }
-        // Giving way (7-10), at sea and on a harbour leg: true while it gives way (the speed then Speed's).
         private static bool Give(VisibleTraders.Visual v, float step)
         {
-            var st = v.Rep; float now = Time.time; bool any = false, near = false, still = true; float first = float.PositiveInfinity; double gap = 999;
+            var st = v.Rep; float now = Clock.Now; bool any = false, near = false, still = true; float first = float.PositiveInfinity; double gap = 999;
             foreach (var sp in spans)
             {
                 if (!sp.InWay) continue;
@@ -6050,11 +5076,6 @@ namespace EconomyOverhaul
                 any = true; first = Mathf.Min(first, sp.First);
             }
             st.Gap = (float)gap;
-            // how long the player's ships in its way have lain still, for one meeting: counted while one lies ahead, kept while it lies beside
-            // (going round it), started again when one moves or none has been in its way for 3 s (not when the ship comes beside: the trader would
-            // give way again in the middle of going round it)
-            // (counted only while it stands for the ship, stopped short or backing: counted from first seen 60 m ahead, a slow trader would
-            // reach 60 s on its way and go round without stopping)
             if (near) st.LastNear = now;
             if (!still) st.StillFor = 0f; else if (any && st.Giving && first <= Rules.GiveStop + 1) st.StillFor += step; else if (!any && now - st.LastNear >= Rules.GiveClear) st.StillFor = 0f;
             if (any)
@@ -6075,15 +5096,11 @@ namespace EconomyOverhaul
             Plugin.Log?.LogInfo("Trader reputation: " + Name(v) + " goes on, its way clear for " + Rules.GiveClear + " s (backed " + st.Backed.ToString("F1") + " m).");
             return false;
         }
-        // Going round at sea: its own place across the lane (as Pose takes it with no ship) where that keeps clear of every ship's span over its
-        // stretch, else the side GoRound picks from where it is now, kept until its stern has passed (the stretch starts at its stern).
         private static void Round(VisibleTraders.Visual v, double most)
         {
             var st = v.Rep; double hb = v.Size.y / 2, margin = Rules.RepPassMargin(st.Band);
-            // (its own place as Pose puts it: the spread eased at the approach points)
             float half = VisibleTraders.SeaHalf(v);
             double home = Mathf.Clamp((float)Rules.LaneShare(v.Boat.id) * half + v.Avoid, -half, half);
-            // (a loop, as All reads it: no lambda and enumerator made at each look while a player's ship is near its way)
             bool Clear(double at, double m) { foreach (var sp in spans) if (!(at <= sp.Lo - hb - m || at >= sp.Hi + hb + m)) return false; return true; }
             st.BlockGap = -1;
             if (spans.Count == 0 || Clear(home, margin)) { if (st.Rounding) { st.Rounding = false; Plugin.Log?.LogInfo("Trader reputation: " + Name(v) + " is past the player's ship, back to its place in the lane."); } st.Aside = float.NaN; return; }
@@ -6105,12 +5122,9 @@ namespace EconomyOverhaul
                 return;
             }
             if (!st.Rounding) { st.Rounding = true; Plugin.Log?.LogInfo("Trader reputation: " + Name(v) + " goes round the player's ship at sea, to " + target.ToString("F1") + " m across its lane (from " + v.Offset.ToString("F1") + ")."); }
-            st.Aside = (float)target; st.AsideTill = Time.time + .6f;
-            // the nearest ship ahead it is not yet clear of where it is now: until out at its place across, it slows from 28 m and stops 8 m
-            // short of it (Speed), so it never passes inside its margin while still moving across
+            st.Aside = (float)target; st.AsideTill = Clock.Now + .6f;
             st.RoundGap = -1;
             foreach (var sp in spans)
-                // (not yet clear by its band's margin, 10 m at 7-10, so it never passes inside it)
                 if (!float.IsPositiveInfinity(sp.First) && !(v.Offset <= sp.Lo - hb - margin + .5 || v.Offset >= sp.Hi + hb + margin - .5) && (st.RoundGap < 0 || sp.First < st.RoundGap)) st.RoundGap = sp.First;
         }
         private static void EndSea(VisibleTraders.Visual v)
@@ -6118,22 +5132,16 @@ namespace EconomyOverhaul
             var st = v.Rep; st.Aside = float.NaN; st.BlockGap = -1; st.Rounding = false;
             if (v.Phase == VisibleTraders.Phase.Sail && st.Giving) { st.Giving = st.Hold = st.Backing = false; st.Resume = true; }
         }
-        // On a harbour leg (VisibleTraders.Ways, 4 times a second): rep 7-10 gives way to a player's ship in its way that moves or has lain
-        // still under 60 s (true: the harbour leg's own look waits); else the harbour rules, with its wider margins (PassMargin, Spare).
         internal static bool PortGiveWay(VisibleTraders.Visual v)
         {
-            var st = v.Rep; float now = Time.time, step = st.LastLook < 0 ? .25f : Mathf.Clamp(now - st.LastLook, 0f, 1f); st.LastLook = now;
+            var st = v.Rep; float now = Clock.Now, step = st.LastLook < 0 ? .25f : Mathf.Clamp(now - st.LastLook, 0f, 1f); st.LastLook = now;
             if (st.Band < 2 || v.Leg == null) { if (st.Giving) { st.Giving = st.Hold = st.Backing = false; st.Resume = true; } return false; }
             Scan(v, v.Leg, v.U, Rules.RepCorridorHigh, (float)Rules.RepLookAhead(Mathf.Max(0f, v.Speed)));
             if (!Give(v, step)) return false;
             v.StopGap = -1; v.HoldAt = -1; v.Aside = float.NaN;
             return true;
         }
-        // Where Pose puts it across its lane at sea while it goes round (NaN: as today).
-        internal static float SeaTarget(VisibleTraders.Visual v) => v.Phase == VisibleTraders.Phase.Sail && !float.IsNaN(v.Rep.Aside) && Time.time < v.Rep.AsideTill ? v.Rep.Aside : float.NaN;
-        // Its speed (Step, after the harbour rules): giving way it slows from 60 m and stops 20 m short, backs off a ship that keeps coming
-        // (negative: astern; never past its leg's or trip's start, never into a ship astern, at most its own length a meeting), and gathers
-        // speed again as its sails set; at sea a ship it can't get round, and it stops 8 m short. own: its speed by the speed rule.
+        internal static float SeaTarget(VisibleTraders.Visual v) => v.Phase == VisibleTraders.Phase.Sail && !float.IsNaN(v.Rep.Aside) && Clock.Now < v.Rep.AsideTill ? v.Rep.Aside : float.NaN;
         internal static float Speed(VisibleTraders.Visual v, float speed, float own, float dt)
         {
             var st = v.Rep; bool sea = v.Phase == VisibleTraders.Phase.Sail, leg = v.Phase == VisibleTraders.Phase.LegIn || v.Phase == VisibleTraders.Phase.LegOut;
@@ -6150,14 +5158,10 @@ namespace EconomyOverhaul
                 return st.Hold ? 0f : (float)Rules.GiveSpeed(own, st.GiveGap);
             }
             if (sea && st.BlockGap >= 0) return (float)Rules.InPortSpeed(speed, st.BlockGap);
-            // going round, not yet out at its place across with a ship near ahead: slowing from 28 m, stopped 8 m short until it is (the
-            // harbour rule's numbers)
             if (sea && st.Rounding && !float.IsNaN(st.Aside) && st.RoundGap >= 0 && Mathf.Abs(v.Offset - st.Aside) > 1f) return (float)Rules.InPortSpeed(speed, st.RoundGap);
             if (st.Resume) { if (v.Unroll >= .99f) st.Resume = false; else return speed * Mathf.Max(.1f, v.Unroll); }
             return speed;
         }
-        // Its sails (Sails): furled while it stands or backs for the player at 7-10 (the square-sail Kakam too), and stopped short of a
-        // ship it can't get round at sea.
         internal static bool SailsSet(VisibleTraders.Visual v, bool moving)
         {
             var st = v.Rep;
@@ -6166,13 +5170,10 @@ namespace EconomyOverhaul
             return moving;
         }
 
-        // ---- The berths kept for the player ----
         private static int keptPort = -1, visitPort = -1; private static bool doneThisVisit; private static float stillFor, nextTick, lastTick;
         private static readonly Dictionary<TraderHarbour, List<TraderBerth>> officeBerths = new Dictionary<TraderHarbour, List<TraderBerth>>();
         internal static int KeptPort => keptPort;
         internal static void Reset() { keptPort = visitPort = -1; doneThisVisit = false; stillFor = 0; officeBerths.Clear(); }
-        // The berths nearest a port's trade office (Rules.OfficeBerths), from the game's own record of its office NPC (Port.GetDude, set in
-        // PortDude.Awake); none where it has none yet (looked for again next time).
         internal static List<TraderBerth> OfficeBerths(TraderHarbour h)
         {
             if (h == null) return null;
@@ -6181,30 +5182,26 @@ namespace EconomyOverhaul
             var dude = port ? port.GetDude() : null;
             if (!dude || !FloatingOriginManager.instance) return null;
             var at = FloatingOriginManager.instance.ShiftingPosToRealPos(dude.transform.position - VisibleTraders.WorldLag());
-            // (never a trade office's wharf berth: no NPC trader takes it)
             var open = h.Berths.Where(b => !b.FleetOnly).ToList();
             var picked = Rules.OfficeBerths(open.Select(b => b.Class).ToList(), open.Select(b => (double)Vector2.Distance(b.Centre, new Vector2(at.x, at.z))).ToList()).Select(i => open[i]).ToList();
             officeBerths[h] = picked;
             Plugin.Log?.LogInfo("Trader reputation: " + port.GetPortName() + "'s berths nearest its trade office (" + dude.name + "): " + string.Join(", ", picked.Select(b => b.Number + " (" + (b.Class == 0 ? "small" : b.Class == 1 ? "medium" : "large") + ", " + Vector2.Distance(b.Centre, new Vector2(at.x, at.z)).ToString("F0") + " m)").ToArray()) + ".");
             return picked;
         }
-        // A berth kept from this trader: a kept berth at the port the player comes into, the trader at 7-10 (each trader by its own band).
         internal static bool KeptFor(VisibleTraders.Visual v, TraderBerth x)
         {
             if (keptPort < 0 || x == null || x.Port != keptPort) return false;
             var list = OfficeBerths(LaneMap.HarbourOf(keptPort));
             return list != null && list.Contains(x) && BandOf(v) >= 2;
         }
-        // A 7-10 trader moored in a kept berth, the player's ship within 60 m of its hull (looked at twice a second): it yields the berth.
         internal static bool YieldDue(VisibleTraders.Visual v)
         {
             var st = v.Rep;
-            if (v.Phase != VisibleTraders.Phase.Moored || v.Berth == null || v.Boat.destination >= 0 || Time.time < st.NextYield) return false;
-            st.NextYield = Time.time + .5f;
-            var ship = VisibleTraders.LastShip;
+            if (v.Phase != VisibleTraders.Phase.Moored || v.Berth == null || v.Boat.destination >= 0 || Clock.Now < st.NextYield) return false;
+            st.NextYield = Clock.Now + .5f;
+            var ship = TraderContacts.LastShip;
             return ship != null && KeptFor(v, v.Berth) && Gap(ship, BoxOf(v)) <= Rules.YieldWithin;
         }
-        // The harbour the player's ship is in (the nearest port it is within its approach point's distance + 50 m of), -1 none.
         private static int HarbourAt(double x, double z)
         {
             int best = -1; double bestD = double.MaxValue;
@@ -6217,7 +5214,7 @@ namespace EconomyOverhaul
         }
         private static void Kept(float dt)
         {
-            var ship = VisibleTraders.LastShip; if (ship == null) return;
+            var ship = TraderContacts.LastShip; if (ship == null) return;
             int port = HarbourAt(ship.X, ship.Z);
             if (port < 0)
             {
@@ -6225,8 +5222,8 @@ namespace EconomyOverhaul
                 keptPort = visitPort = -1; doneThisVisit = false; stillFor = 0; return;
             }
             if (port != visitPort) { visitPort = port; doneThisVisit = false; stillFor = 0; if (keptPort >= 0 && keptPort != port) keptPort = -1; }
-            float speed = VisibleTraders.LastShipVelocity.magnitude;
-            if (keptPort < 0 && !doneThisVisit && speed >= Rules.ComingIn && VisibleTraders.PortLoaded(port))
+            float speed = TraderContacts.LastShipVelocity.magnitude;
+            if (keptPort < 0 && !doneThisVisit && speed >= Rules.ComingIn && TraderPlaces.PortLoaded(port))
             {
                 var list = OfficeBerths(LaneMap.HarbourOf(port));
                 if (list == null || list.Count == 0) return;
@@ -6239,22 +5236,19 @@ namespace EconomyOverhaul
             if (stillFor >= wait) { keptPort = -1; doneThisVisit = true; Plugin.Log?.LogInfo("Trader reputation: the player's ship has lain still " + wait + " s in port " + port + "'s harbour: its berths by the office are free again."); }
         }
 
-        // ---- Four times a second (VisibleTraders.Update): the kept berths and the greetings ----
         internal static void Tick()
         {
-            if (!Settings.VisibleTradersEnabled || Time.time < nextTick) return;
-            float dt = lastTick > 0 ? Mathf.Clamp(Time.time - lastTick, 0f, 2f) : 0f; lastTick = Time.time; nextTick = Time.time + .25f;
+            if (!Settings.VisibleTradersEnabled || Clock.Now < nextTick) return;
+            float dt = lastTick > 0 ? Mathf.Clamp(Clock.Now - lastTick, 0f, 2f) : 0f; lastTick = Clock.Now; nextTick = Clock.Now + .25f;
             if (!FloatingOriginManager.instance || !Refs.observerMirror || !LaneMap.Loaded) return;
-            VisibleTraders.PlayerHulls();
+            TraderContacts.PlayerHulls();
             Kept(dt);
             Greet();
         }
-        // The greetings: the ship the player is aboard within 40 m of a drawn trader at 4-6 or 7-10 that has not greeted since the
-        // ship was last 300 m from it; at 4-6 the nearest first, at most 2 on screen; at 7-10 every one (no cap). Not over a bubble showing.
         private static readonly List<KeyValuePair<VisibleTraders.Visual, double>> mid = new List<KeyValuePair<VisibleTraders.Visual, double>>();
         private static void Greet()
         {
-            var aboard = VisibleTraders.Aboard; if (aboard == null) return;
+            var aboard = TraderContacts.Aboard; if (aboard == null) return;
             mid.Clear();
             foreach (var v in VisibleTraders.Shown)
             {

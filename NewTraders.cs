@@ -13,139 +13,252 @@ using Object = UnityEngine.Object;
 
 namespace EconomyOverhaul
 {
-    // ---- Rules ----
     public static partial class Rules
     {
-        // Trade book. A delivered report unlocks with the player's rep in the delivering boat's home region (TradeBook.BookGroup): rep 1, three (two
-        // in Emerald and Aestrin) of each region's small locals ("small") and Emerald's two FFL small locals; rep 2, two more small locals ("small2"),
-        // the mediums, the first Aestrin heavy ("heavy"), the FFL-Emerald shuttle; rep 3, the other small locals ("small3"), the second heavy
-        // ("heavy2"), the regionals and the Happy Bay trader (rep 3 in any region); rep 4, one group of three independents per region (home = the
-        // independent's group, 0-2); rep 5, the region's Chronos trader.
-        public static int BookTier(string group) => group == "small" ? 1 : group == "small2" || group == "medium" || group == "heavy" || group == "shuttle" ? 2 :
-            group == "small3" || group == "heavy2" || group == "regional" || group == "happy" ? 3 : group == "independent" ? 4 : group == "chronos" ? 5 : int.MaxValue;
+        public static int BookTier(string group) => FleetDefinitions.BookTier(group);
+        internal static string BookGroup(FleetDefinition d, int rank)
+        {
+            int tier = d.Book.Count(start => rank >= start);
+            return tier == 0 ? d.Group : d.Group + (tier + 1);
+        }
         public static bool BookUnlocked(string group, int home, int[] reps)
         {
-            if (group == "happy") { foreach (int r in reps) if (r >= BookTier(group)) return true; return false; }
-            if (group == "independent") { int count = 0; foreach (int r in reps) if (r >= 4) count++; return home >= 0 && count > home; }
-            return home >= 0 && home < reps.Length && reps[home] >= BookTier(group);
+            var kind = FleetDefinitions.BookKind(group); int tier = BookTier(group);
+            if (kind != null && kind.Unlock == BookUnlock.Any) { foreach (int r in reps) if (r >= tier) return true; return false; }
+            if (kind != null && kind.Unlock == BookUnlock.Regions) { int count = 0; foreach (int r in reps) if (r >= tier) count++; return home >= 0 && count > home; }
+            return home >= 0 && home < reps.Length && reps[home] >= tier;
         }
-        // Whether a port releases trader reports to the player at midnight: not where the player has rep 0. Reports are not held back by reputation
-        // otherwise.
         public static bool BookReleases(int portLevel) => portLevel > 0;
-        // A level up releases the trade-book reports at once instead of at the next midnight: whether any account's level is above its last known one.
         public static bool LevelRose(int[] before, int[] now)
         {
             if (before == null || now == null) return false;
             for (int i = 0; i < Math.Min(before.Length, now.Length); i++) if (now[i] > before[i]) return true;
             return false;
         }
-        // Whether a report delivered by boat kind f is unlocked whenever one delivered by kind e is (so a newer f replaces an older e).
         public static bool BookCovers(string fg, int fh, string eg, int eh)
         {
-            if (fg == "happy") return BookTier(eg) >= BookTier(fg);   // any region at the Happy Bay tier or more unlocks it
-            if (fg == "independent") return eg == "independent" && eh >= fh || fh == 0 && eg == "chronos";
-            if (eg == "happy" || eg == "independent") return false;
+            var f = FleetDefinitions.BookKind(fg); var e = FleetDefinitions.BookKind(eg);
+            if (f != null && f.Unlock == BookUnlock.Any) return BookTier(eg) >= BookTier(fg);
+            if (f != null && f.Unlock == BookUnlock.Regions) return eg == fg && eh >= fh || fh == 0 && e != null && e.Unlock == BookUnlock.Home && BookTier(eg) >= BookTier(fg);
+            if (e != null && e.Unlock != BookUnlock.Home) return false;
             return fh == eh && BookTier(fg) <= BookTier(eg);
         }
-        // Tavern rumours by drink (the game's liquid number): rum, wine and coconut wine (2-4) buy the boat type and
-        // the load size; mead, honey beer, rice beer and cider (5-8) the boat type; coffee and teas (10-13) basic news.
-        // Water (1) and sea water (9) are refused.
-        // Port capacity a trader adds at each end of a trip.
         public const float TraderCapacity = .25f;
         public static bool RumorAccepted(int drink) => drink >= 2 && drink <= 13 && drink != 9;
         public static bool RumorBoatType(int drink) => drink >= 2 && drink <= 8;
         public static bool RumorLoadSize(int drink) => drink >= 2 && drink <= 4;
-        // The pull toward a port no trader has called at lately: a plan's percent grows with the age of the trader's report of that port, so a port
-        // with nothing worth carrying stays at 0.
         public const double QuietPortPull = .05;
         public static double ReportPull(double percent, int ageDays, double perDay) => percent * (1 + perDay * Math.Max(0, ageDays));
-        // forEvent: a trip toward a dynamic demand event the trader knows (to its producer, or with its good to its demanding port);
-        // eventRegion: the region both of that event's ports are in, -1 when they are in two regions.
         public static bool ValidRoute(string group, int origin, int destination, int home, int originRegion, int destinationRegion, double distance,
             bool forEvent = false, int eventRegion = -1)
         {
-            if (origin == destination || destination == 7 || destination == 33) return false;
-            // A Chronos trader sails between its home capital and Chronos; one elsewhere (a trade fleet ship given the Chronos route at an office outside
-            // its region's capital, or switched to it there) first sails home (else no trip from there is valid and it waits for good).
-            if (group == "chronos") return (origin == 21 && destination == home) || (origin == home && destination == 21) || (origin != 21 && origin != home && destination == home);
-            // Only Chronos traders sail to Chronos.
-            if (destination == 21) return false;
-            // Every Happy Bay trader route has Happy Bay at exactly one end.
-            if (group == "happy") return (origin == 20) != (destination == 20);
-            // Heavy routes must touch Eastwind, Aestra Abbey or Firefly Grotto.
-            // This also filters the empty nearest-port fallback before it is chosen.
-            if (group == "heavy")
-                return origin == 19 || origin == 26 || origin == 28 || destination == 19 || destination == 26 || destination == 28;
-            // An event's trips at any range: an independent anywhere; a regional only for an event whose two ports are both in its home region, to a port
-            // there (inside it too).
-            if (forEvent && (group == "independent" || group == "regional" && eventRegion == home && destinationRegion == home)) return true;
-            if (group == "regional" || group == "independent")
-                return distance > 140 && (group == "independent" || (originRegion == home) != (destinationRegion == home));
-            if (group == "shuttle") return (origin >= 22 && origin <= 25) != (destination >= 22 && destination <= 25);
-            return true; // Local destination networks are filtered before calling.
+            if (origin == destination || !DestinationPort(destination)) return false;
+            var kind = FleetDefinitions.Kind(group);
+            if (kind != null && kind.HubTrips) return (HubPort(origin) && destination == home) || (origin == home && HubPort(destination)) || (!HubPort(origin) && origin != home && destination == home);
+            if (HubPort(destination)) return false;
+            if (kind == null) return true;
+            if (kind.OwnEnd == OwnEnd.Alternate) return FleetDefinitions.OwnPort(group, origin) != FleetDefinitions.OwnPort(group, destination);
+            if (kind.OwnEnd == OwnEnd.Either) return FleetDefinitions.OwnPort(group, origin) || FleetDefinitions.OwnPort(group, destination);
+            if (forEvent && (kind.Events == EventTrips.Any || kind.Events == EventTrips.Home && eventRegion == home && destinationRegion == home)) return true;
+            if (kind.MinDistance > 0 || kind.CrossHome)
+                return distance > kind.MinDistance && (!kind.CrossHome || (originRegion == home) != (destinationRegion == home));
+            if (kind.LagoonEnd) return LagoonPort(origin) != LagoonPort(destination);
+            return true;
+        }
+        public static int HomeAccount(string group, int home, Func<int, int> portRegion)
+        {
+            var kind = FleetDefinitions.Kind(group);
+            if (kind != null && kind.Account == KindAccount.Place) return -1;
+            if (kind != null && kind.Account == KindAccount.HomePort) return portRegion != null && home >= 0 ? portRegion(home) : -1;
+            var row = Content.Region(home);
+            return row != null && !row.OwnRep ? row.Account : -1;
+        }
+        public const int BookPageRows = 9;
+        public static int BookShiftRows(int ports) => ports > BookPageRows ? 1 : 0;
+    }
+
+    internal static class TraderEntry
+    {
+        internal static class FleetDefinitions
+        {
+            internal static FleetDefinition[] Current => global::EconomyOverhaul.FleetDefinitions.Current;
+            internal static FleetDefinition Look(string group, int home, bool ffl) => global::EconomyOverhaul.FleetDefinitions.Look(group, home, ffl);
+            internal static bool HasLagoonRow(string group) => global::EconomyOverhaul.FleetDefinitions.HasLagoonRow(group);
+            internal static int Place(BoatState b, List<BoatState> fleet) => global::EconomyOverhaul.FleetDefinitions.Place(b, fleet);
+        }
+        internal static class MapStretch
+        {
+            internal static double MaxMove() => global::EconomyOverhaul.MapStretch.MaxMove();
+        }
+        internal static class Fleet
+        {
+            internal static ReportState Report(List<ReportState> reports, int port) => global::EconomyOverhaul.Fleet.Report(reports, port);
+            internal static void PutReport(List<ReportState> reports, ReportState report) => global::EconomyOverhaul.Fleet.PutReport(reports, report);
+            internal static double Distance(int a, int b) => global::EconomyOverhaul.Fleet.Distance(a, b);
+            internal static void ClerkShips(int port, out string left, out string expected) => global::EconomyOverhaul.Fleet.ClerkShips(port, out left, out expected);
+            internal static bool LaidUp(BoatState b) => global::EconomyOverhaul.Fleet.LaidUp(b);
+        }
+        internal static class ScrambledInput
+        {
+            internal static global::EconomyOverhaul.ScrambledInput Read() => global::EconomyOverhaul.ScrambledInput.Read();
+        }
+        internal static class ScrambledLanes
+        {
+            internal static string Failure => global::EconomyOverhaul.ScrambledLanes.Failure;
+            internal static float RequestedAt => global::EconomyOverhaul.ScrambledLanes.RequestedAt;
+            internal static void Cancel() => global::EconomyOverhaul.ScrambledLanes.Cancel();
+            internal static void Request(global::EconomyOverhaul.ScrambledInput input) => global::EconomyOverhaul.ScrambledLanes.Request(input);
+            internal static ScrambledMap Ready => global::EconomyOverhaul.ScrambledLanes.Ready;
         }
     }
 
-    // ---- Fleet and tavern rumours ----
+    internal enum BookUnlock { Home, Any, Regions }
+    internal enum BookHome { Home, HomePort, None, Rank }
+    internal enum KindAccount { Home, HomePort, Place }
+    internal enum OwnEnd { None, Either, Alternate }
+    internal enum EventTrips { None, Any, Home }
+    internal enum NetworkScope { Home, All, Hub }
+    internal sealed class TraderKind
+    {
+        internal const int Columns = 12;
+        internal readonly int Tier, BookStep, MaxUnits;
+        internal readonly double MinDistance;
+        internal readonly bool CrossHome, LagoonEnd, HubTrips;
+        internal readonly BookUnlock Unlock;
+        internal readonly BookHome BookHome;
+        internal readonly KindAccount Account;
+        internal readonly OwnEnd OwnEnd;
+        internal readonly EventTrips Events;
+        internal readonly string Vessel, Text;
+        internal TraderKind(string[] c, int at)
+        {
+            Text = string.Join(",", c, at, Columns);
+            Tier = int.Parse(c[at], System.Globalization.CultureInfo.InvariantCulture);
+            Unlock = (BookUnlock)Choice(c[at + 1], "unlock", "home", "any", "regions");
+            if (c[at + 2].StartsWith("rank/", StringComparison.Ordinal)) { BookHome = BookHome.Rank; BookStep = int.Parse(c[at + 2].Substring(5), System.Globalization.CultureInfo.InvariantCulture); }
+            else BookHome = (BookHome)Choice(c[at + 2], "bookhome", "home", "homeport", "none");
+            Account = (KindAccount)Choice(c[at + 3], "account", "home", "homeport", "place");
+            Vessel = c[at + 4];
+            MaxUnits = int.Parse(c[at + 5], System.Globalization.CultureInfo.InvariantCulture);
+            MinDistance = double.Parse(c[at + 6], System.Globalization.CultureInfo.InvariantCulture);
+            CrossHome = Choice(c[at + 7], "crosshome", "0", "1") == 1;
+            OwnEnd = (OwnEnd)Choice(c[at + 8], "ownend", "none", "either", "alternate");
+            LagoonEnd = Choice(c[at + 9], "lagoonend", "0", "1") == 1;
+            HubTrips = Choice(c[at + 10], "hub", "none", "trips") == 1;
+            Events = (EventTrips)Choice(c[at + 11], "events", "none", "any", "home");
+            if (Tier < 1 || BookHome == BookHome.Rank && BookStep < 1 || MaxUnits < 1) throw new System.IO.InvalidDataException("fleet.csv: a kind with tier " + Tier + ", book step " + BookStep + ", cargo cap " + MaxUnits);
+        }
+        internal static int Choice(string value, string column, params string[] options)
+        {
+            int i = Array.IndexOf(options, value);
+            if (i < 0) throw new System.IO.InvalidDataException("The column " + column + "'s \"" + value + "\" is none of " + string.Join(", ", options));
+            return i;
+        }
+    }
+
     internal sealed class FleetDefinition
     {
         internal readonly string Group;
-        internal readonly int Home, Count, Units, Weight, MinimumMass, StartPort;
-        internal readonly int[] StartPorts;
+        internal readonly int Home, Count, Units, Weight, MinimumMass, StartPort, Pool;
+        internal readonly int[] StartPorts, Own, Adds, Leaves, Hulls, Outside, Book;
+        internal readonly string[] Plans;
+        internal readonly string OutfitName;
         internal readonly float Speed, Wait;
-        internal readonly bool Ffl;
-        internal FleetDefinition(string group, int home, int count, int units, int weight, float speed, float hours, bool ffl = false, int minimumMass = 0, int startPort = -1, int[] startPorts = null)
-        { Group = group; Home = home; Count = count; Units = units; Weight = weight; Speed = speed; Wait = hours / .008f; Ffl = ffl; MinimumMass = minimumMass; StartPorts = startPorts; StartPort = startPorts != null && startPorts.Length > 0 ? startPorts[0] : startPort; }
-        internal bool Matches(BoatState b) => b.group == Group && b.home == Home &&
-            (Group != "small" || b.network.Any(p => p >= 22 && p <= 25) == Ffl);
-        // The n-th boat of this definition starts at the n-th listed port (cycling); otherwise at StartPort or a random network port.
+        internal readonly bool Ffl, NoLagoon;
+        internal readonly TraderKind Kind;
+        internal readonly NetworkScope Scope;
+        internal readonly ContentPack Pack;
+        internal FleetDefinition(string group, int home, int count, int units, int weight, float speed, float hours, bool ffl = false, int minimumMass = 0, int startPort = -1, int[] startPorts = null,
+            int[] own = null, int[] adds = null, int[] leaves = null, int[] hulls = null, string[] plans = null, string outfit = "", int[] outside = null, bool noLagoon = false, int[] book = null,
+            TraderKind kind = null, NetworkScope scope = NetworkScope.Home, ContentPack pack = null, int pool = 1)
+        {
+            NoLagoon = noLagoon; Book = book ?? Array.Empty<int>(); Kind = kind; Scope = scope; Pack = pack; Pool = pool;
+            Group = group; Home = home; Count = count; Units = units; Weight = weight; Speed = speed; Wait = hours / .008f; Ffl = ffl; MinimumMass = minimumMass; StartPorts = startPorts; StartPort = startPorts != null && startPorts.Length > 0 ? startPorts[0] : startPort;
+            Own = own ?? Array.Empty<int>(); Adds = adds ?? Array.Empty<int>(); Leaves = leaves ?? Array.Empty<int>();
+            Hulls = hulls ?? Array.Empty<int>(); Plans = plans ?? Array.Empty<string>(); OutfitName = outfit ?? ""; Outside = outside ?? Array.Empty<int>();
+        }
+        internal bool Matches(BoatState b) => Matches(b.group, b.home, b.network);
+        internal bool Matches(string group, int home, int[] network) => group == Group && home == Home &&
+            (!FleetDefinitions.HasLagoonRow(Group) || (network != null && network.Any(p => Rules.LagoonPort(p))) == Ffl);
         internal int Origin(int index, int[] network) => StartPorts != null && StartPorts.Length > 0 ? StartPorts[index % StartPorts.Length] :
             StartPort >= 0 ? StartPort : RandomPort(network);
-        // Kept separate so the listed-port path never needs Unity's native random call (the standalone tests run outside Unity).
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static int RandomPort(int[] network) => network[UnityEngine.Random.Range(0, network.Length)];
         internal int[] Network()
         {
-            // Happy Bay, Emerald (with FFL) and Aestrin, and of Al'Ankh Oasis and Mirage Mountain; every route touches Happy Bay (Rules.ValidRoute).
-            // Chronos and Saffron excluded.
-            if (Group == "happy") return Supply.ManagedRows().Where(p => p.Port != 21 && p.Port != 33 && (p.Region != 0 || HappyAlAnkh.Contains(p.Port))).Select(p => p.Port).OrderBy(p => p).ToArray();
-            if (Group == "chronos") return new[] { Home, 21 };
-            if (Ffl) return new[] { 22, 23, 24, 25 };
-            return Supply.ManagedRows().Where(p => p.Port != 21 && p.Port != 33 &&
-                (Group == "regional" || Group == "independent" || p.Region == Home) &&
-                !(Home == 2 && (Group == "small" || Group == "heavy" || Group == "medium") && p.Port == 20) &&
-                !(Home == 1 && Group == "small" && p.Port >= 22 && p.Port <= 25)).Select(p => p.Port).OrderBy(p => p).ToArray();
+            if (Scope == NetworkScope.Hub) return new[] { Home, Rules.Hub() };
+            if (Ffl) return MarketEntry.Supply.ManagedRows().Where(p => Rules.LagoonPort(p.Port)).Select(p => p.Port).OrderBy(p => p).ToArray();
+            return MarketEntry.Supply.ManagedRows().Where(p => Rules.NetworkPort(p.Port) &&
+                (Scope == NetworkScope.All || p.Region == Home) &&
+                (!Outside.Contains(p.Region) || Adds.Contains(p.Port)) &&
+                !Leaves.Contains(p.Port) &&
+                !(NoLagoon && Rules.LagoonPort(p.Port))).Select(p => p.Port).OrderBy(p => p).ToArray();
+        }
+        internal int[] NewNetwork()
+        {
+            var network = Network();
+            if (network.Length > 0 || Pack == null) return network;
+            var home = Pack.Ports.Where(p => p.Region == Home).Select(p => p.Port).OrderBy(p => p).ToArray();
+            return home.Length > 0 ? home : Pack.Ports.Select(p => p.Port).OrderBy(p => p).ToArray();
         }
         internal void Apply(BoatState b) { b.units = Units; b.weight = Weight; b.speed = Speed; b.wait = Wait; }
-        internal static readonly int[] HappyAlAnkh = { 6, 32 };   // Oasis, Mirage Mountain
     }
     internal static class FleetDefinitions
     {
-        // Speeds are m/s, converted from knots and rounded to two decimals: small locals 5 knots, heavies 4, medium locals 5.5 (5 h wait), the Happy
-        // Bay trader 6.5 (7 h wait). A save's traders take these speeds and waits when it loads (StateCodec.Finish).
-        internal static readonly FleetDefinition[] Current = {
-            // 53 traders. A save with fewer (1.1.5 and older 52, 1.0.2 and older 51) gets the missing ones at load (Fleet.TopUp).
-            new FleetDefinition("small", 0, 8, 20, 1000, 2.57f, 2.5f),
-            new FleetDefinition("small", 1, 7, 20, 1000, 2.57f, 2.5f),
-            new FleetDefinition("small", 2, 7, 20, 1000, 2.57f, 2.5f),
-            new FleetDefinition("small", 1, 2, 20, 1000, 2.57f, 2.5f, ffl: true),
-            new FleetDefinition("heavy", 2, 2, 30, 10000, 2.06f, 24, minimumMass: 220, startPorts: new[] { 19, 28 }),
-            new FleetDefinition("medium", 0, 2, 40, 4000, 2.83f, 5),
-            new FleetDefinition("medium", 1, 1, 40, 4000, 2.83f, 5),
-            new FleetDefinition("medium", 2, 1, 40, 4000, 2.83f, 5),
-            // Regionals carry 55 units (at 40 they filled 96% of their slots but 27% of their weight limit). A saved game's regionals take it at the load
-            // (StateCodec.Finish).
-            new FleetDefinition("regional", 0, 3, 55, 10000, 3.60f, 8),
-            new FleetDefinition("regional", 1, 3, 55, 10000, 3.60f, 8),
-            new FleetDefinition("regional", 2, 3, 55, 10000, 3.60f, 8),
-            new FleetDefinition("independent", -1, 9, 70, 10000, 4.12f, 12),
-            new FleetDefinition("shuttle", 1, 1, 40, 5000, 3.09f, 6.5f),
-            new FleetDefinition("happy", 2, 1, 40, 5000, 3.34f, 7, startPort: 20),
-            new FleetDefinition("chronos", 0, 1, 130, 13000, 4.37f, 48),
-            new FleetDefinition("chronos", 9, 1, 130, 13000, 4.37f, 48),
-            new FleetDefinition("chronos", 15, 1, 130, 13000, 4.37f, 48)
-        };
-        internal static int Total => Current.Sum(d => d.Count);
+        internal static readonly FleetDefinition[] Current = Content.Fleet();
+        private static readonly Dictionary<string, TraderKind> kinds = Current.GroupBy(d => d.Group).ToDictionary(g => g.Key, g => g.First().Kind);
+        private static readonly HashSet<string> lagoonGroups = new HashSet<string>(Current.Where(d => d.Ffl).Select(d => d.Group));
+        private static readonly Dictionary<string, (TraderKind Kind, int Tier)> bookNames = BookNames();
+        private static Dictionary<string, (TraderKind, int)> BookNames()
+        {
+            var all = new Dictionary<string, (TraderKind, int)>();
+            foreach (var d in Current) if (d.Kind != null && !all.ContainsKey(d.Group)) all.Add(d.Group, (d.Kind, d.Kind.Tier));
+            foreach (var d in Current)
+                for (int step = 1; d.Kind != null && step <= d.Book.Length; step++)
+                {
+                    string name = d.Group + (step + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!all.ContainsKey(name)) all.Add(name, (d.Kind, d.Kind.Tier + step));
+                }
+            return all;
+        }
+        internal static TraderKind Kind(string group) => group != null && kinds.TryGetValue(group, out var k) ? k : null;
+        internal static TraderKind BookKind(string name) => name != null && bookNames.TryGetValue(name, out var b) ? b.Kind : null;
+        internal static int BookTier(string name) => name != null && bookNames.TryGetValue(name, out var b) ? b.Tier : int.MaxValue;
+        internal static bool KnownBookGroup(string name) => name != null && bookNames.ContainsKey(name);
+        internal static bool HasLagoonRow(string group) => group != null && lagoonGroups.Contains(group);
+        private static readonly Dictionary<string, ContentPack> packOf = Current.Where(d => d.Pack != null).GroupBy(d => d.Group).ToDictionary(g => g.Key, g => g.First().Pack);
+        internal static bool LaidUp(string group) => group != null && (packOf.Count > 0 && packOf.TryGetValue(group, out var pack) && !Content.IsLive(pack) || HullDown().Contains(group));
+        private static object hullDownFor; private static HashSet<string> hullDown;
+        private static HashSet<string> HullDown()
+        {
+            if (hullDown != null && ReferenceEquals(hullDownFor, Current)) return hullDown;
+            hullDownFor = Current;
+            return hullDown = new HashSet<string>(Current.Where(d => d.Hulls.Any(n => { var h = Content.Hull(n); return h != null && h.Mod.Length > 0 && !Content.Live(h); })).Select(d => d.Group));
+        }
+        internal static bool PackGroup(string group) => packOf.Count > 0 && group != null && packOf.ContainsKey(group);
+        internal static bool Present(FleetDefinition d) => d.Pack == null || Content.PackPresent(d.Pack);
+        internal static bool Absent(string group) => packOf.Count > 0 && group != null && packOf.TryGetValue(group, out var pack) && !Content.PackPresent(pack);
+        internal static int Place(BoatState b, List<BoatState> fleet)
+        {
+            var d = Current.FirstOrDefault(x => x.Matches(b));
+            return d == null || fleet == null ? -1 : fleet.Where(d.Matches).OrderBy(x => x.id).ToList().FindIndex(x => x.id == b.id);
+        }
+        private static readonly Dictionary<string, int[]> own = ByGroup(d => d.Own), adds = ByGroup(d => d.Adds);
+        private static Dictionary<string, int[]> ByGroup(Func<FleetDefinition, int[]> ports) =>
+            Current.GroupBy(d => d.Group).ToDictionary(g => g.Key, g => g.SelectMany(ports).Distinct().ToArray());
+        internal static bool OwnPort(string group, int port) => group != null && own.TryGetValue(group, out var ports) && Array.IndexOf(ports, port) >= 0;
+        internal static int[] Adds(string group) => group != null && adds.TryGetValue(group, out var ports) ? ports : Array.Empty<int>();
+        private static readonly HashSet<string> booked = new HashSet<string>(Current.Where(d => d.Book.Length > 0).Select(d => d.Group));
+        internal static bool Booked(string group) => group != null && booked.Contains(group);
+        private static readonly Dictionary<(string, int, bool), FleetDefinition> looks = Looks();
+        private static Dictionary<(string, int, bool), FleetDefinition> Looks()
+        {
+            var all = new Dictionary<(string, int, bool), FleetDefinition>();
+            foreach (var d in Current) if (!all.ContainsKey((d.Group, d.Home, d.Ffl))) all.Add((d.Group, d.Home, d.Ffl), d);
+            return all;
+        }
+        internal static FleetDefinition Look(string group, int home, bool ffl) => group != null && looks.TryGetValue((group, home, ffl), out var d) ? d : null;
+        internal static int Total => Current.Where(Present).Sum(d => d.Count);
         internal static FleetDefinition For(BoatState b) => Current.First(d => d.Matches(b));
         internal static int MinimumMass(string group) => Current.FirstOrDefault(d => d.Group == group)?.MinimumMass ?? 0;
         internal static bool KnownGroup(string group) => Current.Any(d => d.Group == group);
@@ -160,28 +273,16 @@ namespace EconomyOverhaul
         public double remaining, trip;
         public int[] network, goods = new int[0];
         public List<ReportState> reports = new List<ReportState>();
-        // Trade-book snapshots carried for the ports on this boat's route, newest per port.
         public List<int> book = new List<int>();
-        // Dynamic demand events this trader knows of (learnt at their ports): optional, none in older saves.
         [System.Runtime.Serialization.OptionalField] public List<int> knownEvents;
-        // Visible traders: which of a pair's two or three lanes between regions this trip takes, picked at its departure; optional, 0 (the first
-        // lane) in older saves.
         [System.Runtime.Serialization.OptionalField] public int lane;
-        // State version 6 (SaveState.reportTable): reports written as numbers into the save's report table; null in memory, and in
-        // a version-4 or -5 save.
         [System.Runtime.Serialization.OptionalField] public int[] reportIds;
         internal BoatState Copy() => (BoatState)MemberwiseClone();
     }
 
-    // The map's stretch (a map mod such as Scrambled Seas spreads the islands): the vanilla ports' live distances, all pairs
-    // summed, over the same pairs on the vanilla map (Reference). Under 1.05 it is 1. Traders sail distances divided by it
-    // (Fleet.Distance), so trade keeps the vanilla pace on a bigger map. Nothing saved: worked out at most once a frame.
-    // Distances across the water (x, z): the game sinks each island by its distance from the player (IslandHorizon), so
-    // heights change as the player sails. Chronos (a lone far outlier) and the test port 7 are left out.
     internal static class MapStretch
     {
         internal const double DeadBand = 1.05;
-        // Port index, then x and z from port 0, in Sailwind 0.39.2 (-economicMapReference measures it).
         private static readonly float[] Reference = {
             0, 0.0f, 0.0f, 1, -5397.4f, 1166.5f, 2, -5248.4f, -1884.0f, 3, 3166.7f, -2574.5f, 4, -183.1f, -3884.3f, 5, -4672.7f, 3778.7f,
             6, -2057.0f, 14801.7f, 9, 86582.0f, 2186.5f, 10, 89814.6f, 6992.6f, 11, 87622.1f, 5294.4f, 12, 86291.2f, 9046.2f,
@@ -199,8 +300,6 @@ namespace EconomyOverhaul
                 for (int j = i + 1; j < live.Count; j++) { sumLive += Vector2.Distance(live[i], live[j]); sumVanilla += Vector2.Distance(vanilla[i], vanilla[j]); }
             return sumVanilla > 0 ? sumLive / sumVanilla : 1;
         }
-        // How far the ports the map has now lie from their vanilla places, relative to port 0 (the largest, m; 0 with no port 0). Visible traders
-        // take a moved map for Scrambled Seas' and make routes for it (ScrambledLanes).
         internal static double MaxMove()
         {
             var zero = Port.ports != null && Port.ports.Length > 0 ? Port.ports[0] : null;
@@ -216,7 +315,6 @@ namespace EconomyOverhaul
             }
             return most;
         }
-        // The raw ratio over the reference ports the map has now (each at its own index).
         internal static double Measure()
         {
             var live = new List<Vector2>(); var vanilla = new List<Vector2>();
@@ -247,6 +345,7 @@ namespace EconomyOverhaul
         private static double EventTime => eventTime ?? World.State.trafficTime;
         internal static float RecoveryAfter;
         internal static void BeginRegistrationGrace() => RecoveryAfter = Time.realtimeSinceStartup + 5;
+        internal static bool LaidUp(BoatState b) => FleetDefinitions.LaidUp(b.group);
         internal static ReportState Report(List<ReportState> reports, int port) => reports.Find(r => r.port == port);
         internal static void PutReport(List<ReportState> reports, ReportState report)
         {
@@ -254,45 +353,52 @@ namespace EconomyOverhaul
             int i = reports.FindIndex(r => r.port == report.port);
             if (i < 0) reports.Add(report); else if (reports[i].day <= report.day) reports[i] = report;
         }
-        internal static void ReconcileNetworks(bool bottleneckAvailable)
+        internal static void ReconcileNetworks()
         {
             if (World.State?.fleet == null) return;
+            var mine = World.State.playerFleet;
             foreach (var boat in World.State.fleet)
             {
-                boat.network = ReconcileNetwork(boat.network, boat.group, boat.home, bottleneckAvailable);
+                if (LaidUp(boat)) continue;
+                var own = FleetDefinitions.PackGroup(boat.group) ? FleetDefinitions.Current.FirstOrDefault(d => d.Matches(boat)) : null;
+                boat.network = own != null ? own.Network() : ReconcileNetwork(boat.network, boat.group, boat.home);
             }
-            if (bottleneckAvailable && World.Ready)
+            if (mine != null) foreach (var boat in mine) if (boat.network != null) boat.network = ReconcileNetwork(boat.network, boat.group, boat.home);
+            if (!World.Ready) return;
+            foreach (int port in Content.LivePorts)
             {
-                var market = World.Market(BottleneckCompatibility.PortId);
-                if (!market || !Supply.Contains(BottleneckCompatibility.PortId)) return;
-                Economy.Refresh(market);
-                var report = Report(World.MarketData(BottleneckCompatibility.PortId).reports, BottleneckCompatibility.PortId);
-                if (report != null)
+                var market = World.Market(port);
+                if (!market || !MarketEntry.Supply.Contains(port)) continue;
+                MarketEntry.Economy.Refresh(market);
+                var report = Report(World.MarketData(port).reports, port);
+                if (report == null) continue;
+                foreach (var row in MarketEntry.Supply.ManagedRows())
                 {
-                    // Traders plan with their port's report, so a port that has never heard of the island learns its
-                    // opening prices; ports and boats that already know it keep what traders brought.
-                    foreach (var row in Supply.ManagedRows())
-                    {
-                        if (row.Port == BottleneckCompatibility.PortId) continue;
-                        var data = World.MarketData(row.Port); var m = World.Market(row.Port);
-                        if (m && Report(data.reports, BottleneckCompatibility.PortId) == null) Publish(m, data, report);
-                    }
-                    foreach (var boat in World.State.fleet)
-                        if (boat.network.Contains(BottleneckCompatibility.PortId) && Report(boat.reports, BottleneckCompatibility.PortId) == null) PutReport(boat.reports, report);
+                    if (row.Port == port) continue;
+                    var data = World.MarketData(row.Port); var m = World.Market(row.Port);
+                    if (m && Report(data.reports, port) == null) Publish(m, data, report);
                 }
+                foreach (var boat in World.State.fleet)
+                    if (boat.network.Contains(port) && Report(boat.reports, port) == null) PutReport(boat.reports, report);
+                if (mine != null)
+                    foreach (var boat in mine)
+                        if (boat.network != null && boat.network.Contains(port) && Report(boat.reports, port) == null) PutReport(boat.reports, report);
             }
         }
-        internal static int[] ReconcileNetwork(int[] network, string group, int home, bool bottleneckAvailable)
+        internal static int[] ReconcileNetwork(int[] network, string group, int home)
         {
-            // a Happy Bay trader saved before the sail plans gains Oasis and Mirage Mountain (FleetDefinition.Network)
-            if (group == "happy") { var missing = FleetDefinition.HappyAlAnkh.Where(p => !network.Contains(p)).ToArray(); if (missing.Length > 0) network = network.Concat(missing).ToArray(); }
-            bool emeraldSmall = group == "small" && home == 1 && !network.Any(p => p >= 22 && p <= 25);
-            bool eligible = emeraldSmall || group == "medium" && home == 1 || group == "regional" || group == "independent" || group == "shuttle" || group == "happy";
-            bool include = bottleneckAvailable && eligible;
-            int occurrences = network.Count(p => p == BottleneckCompatibility.PortId);
-            if (include && occurrences == 1 || !include && occurrences == 0) return network;
-            if (include) return network.Where(p => p != BottleneckCompatibility.PortId).Concat(new[] { BottleneckCompatibility.PortId }).ToArray();
-            return network.Where(p => p != BottleneckCompatibility.PortId).ToArray();
+            var missing = FleetDefinitions.Adds(group).Where(p => !network.Contains(p)).ToArray(); if (missing.Length > 0) network = network.Concat(missing).ToArray();
+            var packPorts = Content.PackPorts; if (packPorts.Length == 0) return network;
+            var definition = FleetDefinitions.Current.FirstOrDefault(d => d.Matches(group, home, network));
+            int[] wanted = definition != null ? definition.Network() : Array.Empty<int>();
+            foreach (int port in packPorts)
+            {
+                bool include = Array.IndexOf(wanted, port) >= 0;
+                int occurrences = network.Count(p => p == port);
+                if (include && occurrences == 1 || !include && occurrences == 0) continue;
+                network = include ? network.Where(p => p != port).Concat(new[] { port }).ToArray() : network.Where(p => p != port).ToArray();
+            }
+            return network;
         }
         internal static void Initialize()
         {
@@ -303,36 +409,47 @@ namespace EconomyOverhaul
         {
             World.State.fleet.Clear();
             foreach (var definition in FleetDefinitions.Current)
+            {
+                if (!FleetDefinitions.Present(definition)) continue;
                 for (int i = 0; i < definition.Count; i++) { Add(definition, 1); yield return null; }
+            }
         }
         private static void Add(FleetDefinition definition, int count)
         {
-            int[] network = definition.Network();
+            int[] network = definition.NewNetwork();
             for (int j = 0; j < count; j++)
             {
+#pragma warning disable SW058
                 var b = new BoatState { id = World.State.fleet.Count == 0 ? 0 : World.State.fleet.Max(boat => boat.id) + 1, group = definition.Group, home = definition.Home, network = network,
                     origin = definition.Origin(World.State.fleet.Count(definition.Matches), network), remaining = 1.25 };
+#pragma warning restore SW058
                 definition.Apply(b);
                 foreach (int p in network)
                 {
                     var m = World.Market(p); if (!m) continue;
-                    if (!Startup.Running) Economy.Refresh(m); var r = Report(World.MarketData(p).reports, p); if (r != null) PutReport(b.reports, r);
+                    if (!Startup.Running) MarketEntry.Economy.Refresh(m); var r = Report(World.MarketData(p).reports, p); if (r != null) PutReport(b.reports, r);
                 }
                 World.State.fleet.Add(b);
             }
         }
-        // A save made with fewer traders than the table (a game of 1.1.5 or older has 7 Al'Ankh small locals, the table 8; of 1.0.2 or older 1
-        // Al'Ankh medium local, the table 2): each definition short of its count gets new traders with the next ids, waiting at a port of its network
-        // (in turn), the hold empty, given each network port's own report from the save's markets, as a new game's traders are. Only while the fleet
-        // is short of the table's total (a made-up fleet of that total, as the tests build, is left alone).
+        internal static List<BoatState> DropAbsent(SaveState s)
+        {
+            var gone = new List<BoatState>();
+            if (s?.fleet == null) return gone;
+            gone.AddRange(s.fleet.Where(b => b != null && FleetDefinitions.Absent(b.group)));
+            if (gone.Count > 0) s.fleet.RemoveAll(gone.Contains);
+            return gone;
+        }
         internal static int TopUp(SaveState s)
         {
-            if (s?.fleet == null || s.markets == null || s.fleet.Any(b => b?.network == null) || s.fleet.Count >= FleetDefinitions.Total) return 0;
+            int total = FleetDefinitions.Total;
+            if (s?.fleet == null || s.markets == null || s.fleet.Any(b => b?.network == null) || s.fleet.Count >= total) return 0;
             int added = 0;
             foreach (var d in FleetDefinitions.Current)
             {
-                int have = s.fleet.Count(d.Matches); var network = d.Network();
-                for (; have < d.Count && s.fleet.Count < FleetDefinitions.Total && network.Length > 0; have++, added++)
+                if (!FleetDefinitions.Present(d)) continue;
+                int have = s.fleet.Count(d.Matches); var network = d.NewNetwork();
+                for (; have < d.Count && s.fleet.Count < total && network.Length > 0; have++, added++)
                 {
                     var b = new BoatState { id = s.fleet.Count == 0 ? 0 : s.fleet.Max(x => x.id) + 1, group = d.Group, home = d.Home, network = network,
                         origin = network[have % network.Length], remaining = 1.25 };
@@ -348,36 +465,30 @@ namespace EconomyOverhaul
             return added;
         }
         private static Port LivePort(int port) => Port.ports != null && port >= 0 && port < Port.ports.Length && Port.ports[port] && Port.ports[port].portIndex == port ? Port.ports[port] : null;
-        // A trader's distance: the map's over its stretch (trip times and the route rules keep their vanilla scale).
         internal static double Distance(int a, int b)
         {
             var from = LivePort(a); var to = LivePort(b);
             return from && to ? Mission.GetDistance(from, to) / MapStretch.Current : double.PositiveInfinity;
         }
-        private static bool Available(int port) => LivePort(port) && World.Market(port) && Supply.Contains(port);
+        private static bool Available(int port) => LivePort(port) && World.Market(port) && MarketEntry.Supply.Contains(port);
         private static bool RegistrationPending(BoatState b) => Time.realtimeSinceStartup < RecoveryAfter &&
             (!Available(b.origin) || b.destination >= 0 && !Available(b.destination));
         internal static void Tick(double dt)
         {
             var fleet = World.State.fleet;
-            // A trader drawn and under way sets its own timer from its place along its lanes (VisibleTraders.Clocked).
-            foreach (var b in fleet) if (!RegistrationPending(b) && !VisibleTraders.Clocked(b, dt)) b.remaining -= dt;
-            // The trade offices' own ships (TradeOffice.cs, OfficeFleet): one held in port (OfficeFleet.Held: no route yet, its office not at work, or
-            // its fee unpaid) waits; drawn and under way it sets its own timer as the traders do.
+            foreach (var b in fleet) if (!LaidUp(b) && !RegistrationPending(b) && !VisibleTraderEntry.VisibleTraders.Clocked(b, dt)) b.remaining -= dt;
             var mine = World.State.playerFleet;
-            if (mine != null) foreach (var b in mine) if (!RegistrationPending(b) && !OfficeFleet.Held(b) && !VisibleTraders.Clocked(b, dt)) b.remaining -= dt;
-            // Process the earliest event across the fleet first. This preserves event order
-            // across frame sizes; the bounded backlog remains in saved remaining timers.
+            if (mine != null) foreach (var b in mine) if (!RegistrationPending(b) && !OfficeEntry.OfficeFleet.Held(b) && !VisibleTraderEntry.VisibleTraders.Clocked(b, dt)) b.remaining -= dt;
             try
             {
                 for (int count = 0; count < SimulationClock.FleetEventBudget; count++)
                 {
                     BoatState next = null;
                     foreach (var b in fleet)
-                        if (b.remaining <= 0 && !RegistrationPending(b) && (next == null || b.remaining < next.remaining || b.remaining == next.remaining && b.id < next.id)) next = b;
+                        if (b.remaining <= 0 && !LaidUp(b) && !RegistrationPending(b) && (next == null || b.remaining < next.remaining || b.remaining == next.remaining && b.id < next.id)) next = b;
                     if (mine != null)
                         foreach (var b in mine)
-                            if (b.remaining <= 0 && !RegistrationPending(b) && !OfficeFleet.Held(b) && (next == null || b.remaining < next.remaining || b.remaining == next.remaining && b.id < next.id)) next = b;
+                            if (b.remaining <= 0 && !RegistrationPending(b) && !OfficeEntry.OfficeFleet.Held(b) && (next == null || b.remaining < next.remaining || b.remaining == next.remaining && b.id < next.id)) next = b;
                     if (next == null) break;
                     double overdue = next.remaining;
                     eventTime = World.State.trafficTime + overdue;
@@ -403,54 +514,45 @@ namespace EconomyOverhaul
             if (b.destination >= 0 && Available(b.destination)) return true;
             if (b.destination < 0 && Available(b.origin))
             {
-                // A recovery completed at its origin can still have cargo to unload.
                 if (b.goods.Length > 0) b.destination = b.origin;
                 return true;
             }
             int fallback = Available(b.origin) ? b.origin : b.network.Where(Available).OrderBy(p => p).DefaultIfEmpty(-1).First();
-            if (fallback < 0) return false; // Keep cargo until a permitted port exists again.
+            if (fallback < 0) return false;
             Plugin.Log?.LogWarning($"Trader {b.id}: unavailable port; recovering {b.goods.Length} cargo at port {fallback}.");
-            // A vanished endpoint has no coordinates to sail from. Resolve at the valid
-            // origin (or deterministic network port); delivery below still happens once.
             b.destination = fallback;
             return true;
         }
         private static void Arrive(BoatState b)
         {
             var m = World.Market(b.destination);
-            if (!m || !Supply.Contains(b.destination)) { b.remaining = b.wait; return; }
-            bool mine = OfficeFleet.Is(b);
-            Economy.BatchDepth++;
-            try { foreach (int g in b.goods) { double coins = Fx.NpcQuote(m, g, false); m.SellGood(g); Fx.Record(Fx.Currency(m), coins, false, TradeSource.Npc); OnTrade?.Invoke(b, Fx.Currency(m), coins, false); if (mine) OfficeFleet.Trade(b, Fx.Currency(m), coins, false, g); } }
-            finally { Economy.BatchDepth--; }
-            if (mine) OfficeFleet.Arrived(b, Fx.Currency(m));
+            if (!m || !MarketEntry.Supply.Contains(b.destination)) { b.remaining = b.wait; return; }
+            bool mine = OfficeEntry.OfficeFleet.Is(b);
+            MarketEntry.Economy.BatchDepth++;
+            try { foreach (int g in b.goods) { double coins = MarketEntry.Fx.NpcQuote(m, g, false); m.SellGood(g); MarketEntry.Fx.Record(MarketEntry.Fx.Currency(m), coins, false, TradeSource.Npc); OnTrade?.Invoke(b, MarketEntry.Fx.Currency(m), coins, false); if (mine) OfficeEntry.OfficeFleet.Trade(b, MarketEntry.Fx.Currency(m), coins, false, g); } }
+            finally { MarketEntry.Economy.BatchDepth--; }
+            if (mine) OfficeEntry.OfficeFleet.Arrived(b, MarketEntry.Fx.Currency(m));
             b.goods = new int[0];
-            // Also during the new game's preparation, so capacity already grows there.
-            if (Available(b.origin) && b.origin != b.destination) Economy.Award(b.origin, Rules.TraderCapacity);
-            Economy.Award(b.destination, Rules.TraderCapacity);
+            if (Available(b.origin) && b.origin != b.destination) MarketEntry.Economy.Award(b.origin, Rules.TraderCapacity);
+            MarketEntry.Economy.Award(b.destination, Rules.TraderCapacity);
             m.debugTraderVisits++;
             var data = World.MarketData(b.destination);
             foreach (var r in b.reports)
             {
                 if (!r.approved) continue;
-                // The port publishes delivered reports at midnight (TradeBook.AdvanceDay); during new-game
-                // preparation they join its report at once.
                 if (Startup.Running) Publish(m, data, r);
                 else PutReport(data.incoming ?? (data.incoming = new List<ReportState>()), r);
             }
-            if (!mine) TradeBook.Arrive(b, b.destination);   // the office's ships stay out of the trade book
-            Demand.Learn(b, b.destination);
-            Economy.Refresh(m); b.origin = b.destination; b.destination = -1; b.remaining = b.wait;
+            if (!mine) TradeBook.Arrive(b, b.destination);
+            DemandEntry.Demand.Learn(b, b.destination);
+            MarketEntry.Economy.Refresh(m); b.origin = b.destination; b.destination = -1; b.remaining = b.wait;
         }
-        // A report joins the port's own report (traders plan with it and pass it on) and its native price list (missions).
         internal static void Publish(IslandMarket m, MarketState data, ReportState r)
         {
             PutReport(data.reports, r);
-            Economy.EnsureKnownPrices(m);
+            MarketEntry.Economy.EnsureKnownPrices(m);
             var known = TradeBook.Native(m);
             if (known[r.port] == null || known[r.port].day <= r.day)
-                // The game writes only a market's own entry in place (IslandMarket.UpdateSelfPriceReport), and no installed mod writes any: another port's
-                // entry holds the report's arrays, which never change, so the game's save holds them once; a market's own entry keeps copies.
                 known[r.port] = r.port == m.GetPortIndex()
                     ? new PriceReport { day = r.day, approved = r.approved, buyPrices = (int[])r.buy.Clone(), sellPrices = (int[])r.sell.Clone() }
                     : new PriceReport { day = r.day, approved = r.approved, buyPrices = r.buy, sellPrices = r.sell };
@@ -484,35 +586,29 @@ namespace EconomyOverhaul
             => PlanWithCurrency(b, dest, buys, PlanningCurrency());
         internal static double[] PlanningCurrency()
         {
-            // Freeze all currency valuations for one departure. Startup remains FX-neutral. Prices follow the daily rate,
-            // a coin is worth the booth-free rate: booth exchanges don't steer the traders.
             var factors = new[] { 1.0, 1.0, 1.0, 1.0 };
             if (!Startup.BlocksGameplay) {
-                var fx = Fx.State;
+                var fx = MarketEntry.Fx.State;
                 for (int i = 0; i < factors.Length; i++) factors[i] = fx.smooth[i] / fx.basis[i];
             }
             return factors;
         }
-        // knowsLast: the 40% roll on the last departure from this port; forcedGood/forcedCount: a dynamic demand event's good,
-        // loaded first whatever its profit, up to the count (the rest of the hold by profit, so more of it may follow).
         private static Candidate PlanWithCurrency(BoatState b, int dest, double[,] buys, double[] factors, bool knowsLast = true, int forcedGood = 0, int forcedCount = 0)
         {
             var result = new Candidate { destination = dest };
             var m = World.Market(b.origin); var destinationMarket = World.Market(dest);
-            if (!m || !destinationMarket || !Supply.Contains(b.origin) || !Supply.Contains(dest)) return result;
-            // A port the published report doesn't cover is skipped; no price is fetched from it live.
+            if (!m || !destinationMarket || !MarketEntry.Supply.Contains(b.origin) || !MarketEntry.Supply.Contains(dest)) return result;
             var report = Report(b.reports, dest);
             if (report == null || !report.approved || report.supply == null) return result;
-            // Common-value comparison, rescaled to origin price units so same-currency
-            // planning and the cached raw purchase curves remain exactly unchanged.
-            double saleFactor = factors[Fx.Currency(destinationMarket)] / factors[Fx.Currency(m)];
-            int[] preceding = new int[65], available = new int[65];
+            double saleFactor = factors[MarketEntry.Fx.Currency(destinationMarket)] / factors[MarketEntry.Fx.Currency(m)];
+            int goods = Content.GoodCount;
+            int[] preceding = new int[goods], available = new int[goods];
             var departure = World.MarketData(b.origin).lastDeparture;
             double arrival = EventTime + 100 * Distance(b.origin, dest) / b.speed;
             if (knowsLast && StateCodec.ValidDeparture(departure) && departure.boat != b.id && departure.destination == dest &&
                 departure.arrival > EventTime && departure.arrival < arrival)
                 foreach (int g in departure.goods) preceding[g]++;
-            for (int g = 1; g < 65; g++) if (g != 45 && g != 51 && m.HasGood(g)) available[g] = Math.Max(0, (int)Math.Ceiling(m.currentSupply[g] - 1e-9) - 1);
+            for (int g = 1; g < goods; g++) if (Rules.TradedGood(g) && m.HasGood(g)) available[g] = Math.Max(0, (int)Math.Ceiling(m.currentSupply[g] - 1e-9) - 1);
             double weight = 0; var heap = new Heap();
             int minimumMass = FleetDefinitions.MinimumMass(b.group);
             Action<int, int> enqueue = (g, index) =>
@@ -525,8 +621,9 @@ namespace EconomyOverhaul
                     int raw = m.GetGoodPriceAtSupply(g, m.currentSupply[g] - index);
                     buys[g, index] = buy = Rules.Round(raw * (1 + Rules.Spread(raw)));
                 }
+                float own = Rules.PriceCap(g);
                 double sell = Rules.Quote(report.values[g], report.supply[g] + preceding[g] + index + 1,
-                    g == 64 ? 100 : report.cap, report.surplus, report.deficit, false, g) * saleFactor;
+                    own > 0 ? own : report.cap, report.surplus, report.deficit, false, g) * saleFactor;
                 if (buy > 0 && sell > buy) heap.Push(new Unit { good = g, index = index, cost = buy, profit = sell - buy, ratio = (sell - buy) / buy, weight = item.mass });
             };
             int forced = 0; var forcedItem = forcedGood > 0 ? PrefabsDirectory.instance.GetGood(forcedGood) : null;
@@ -537,7 +634,7 @@ namespace EconomyOverhaul
                 double sell = Rules.Quote(report.values[forcedGood], report.supply[forcedGood] + preceding[forcedGood] + forced + 1, report.cap, report.surplus, report.deficit, false, forcedGood) * saleFactor;
                 result.goods.Add(forcedGood); weight += forcedItem.mass; result.cost += buy; result.profit += sell - buy;
             }
-            for (int g = 1; g < 65; g++) enqueue(g, g == forcedGood ? forced : 0);
+            for (int g = 1; g < goods; g++) enqueue(g, g == forcedGood ? forced : 0);
             while (result.goods.Count < b.units)
             {
                 var unit = heap.Pop(); if (unit == null) break;
@@ -548,18 +645,10 @@ namespace EconomyOverhaul
             }
             return result;
         }
-        // Told of each plan: the trader, its milliseconds, whether the pull changed the destination, the chosen trip's percent and the
-        // best percent before the pull. Set only by -DemandStudy; null in play.
         internal static Action<BoatState, double, bool, double, double> OnPlanned;
-        // The pull's strength: a destination scored by its plan's percent times 1 + this x its report's age in days (Rules.ReportPull). The
-        // -DemandStudy suite may set it from EO_PULL; at 0 the choice is the hold's profit over its cost alone.
         internal static double PullPerDay = Rules.QuietPortPull;
-        // Told of each port a trader may trade with, with its plan's percent (0: nothing worth carrying). Set only by -DemandStudy; null in play.
         internal static Action<BoatState, int, double> OnCandidate;
-        // Told of each crate a trader buys or sells: the trader, the coin's currency, the coins, whether buying. Set only by -DemandStudy; null in play.
         internal static Action<BoatState, int, double, bool> OnTrade;
-        // How old a trader's report of a port is, in days, on the day stamp reports carry (Economy.CaptureReport). A report only reaches
-        // another port on a trader leaving the port it describes, so this is what a trader can know of "no one has called there lately".
         internal static int ReportAge(BoatState b, int port)
         {
             var report = Report(b.reports, port); if (report == null) return 0;
@@ -573,34 +662,26 @@ namespace EconomyOverhaul
         }
         private static IEnumerator DepartSteps(BoatState b)
         {
-            var m = World.Market(b.origin); if (!m || !Supply.Contains(b.origin)) { b.remaining = b.wait; yield break; }
-            bool mine = OfficeFleet.Is(b);
-            // Traders plan with, and carry on, the port's report as published at the last midnight.
+            var m = World.Market(b.origin); if (!m || !MarketEntry.Supply.Contains(b.origin)) { b.remaining = b.wait; yield break; }
+            bool mine = OfficeEntry.OfficeFleet.Is(b);
             b.reports = World.MarketData(b.origin).reports.Where(r => r.approved).ToList();
             Candidate best = null; int closest = -1; double closestDistance = double.MaxValue;
-            var buys = new double[65, b.units];
+            var buys = new double[Content.GoodCount, b.units];
             var factors = PlanningCurrency();
             bool knowsLast = Rules.KnowsLastDeparture(UnityEngine.Random.value);
-            Demand.Learn(b, b.origin); Demand.LearnFromReports(b);
-            // A trip this trader may sail: the destination in its network, its route rule from that origin (for a trip toward an event
-            // it knows, the event's rule: Rules.ValidRoute's forEvent).
+            DemandEntry.Demand.Learn(b, b.origin); DemandEntry.Demand.LearnFromReports(b);
             int EventRegion(DemandEvent e) { var demanding = LivePort(e.demand); var maker = LivePort(e.producer); return demanding && maker && demanding.region == maker.region ? (int)demanding.region : -1; }
-            bool CanSail(int from, int to, DemandEvent e = null) => from != to && LivePort(from) && LivePort(to) && World.Market(to) && Supply.Contains(to) && b.network.Contains(to) &&
+            bool CanSail(int from, int to, DemandEvent e = null) => from != to && LivePort(from) && LivePort(to) && World.Market(to) && MarketEntry.Supply.Contains(to) && b.network.Contains(to) &&
                 Rules.ValidRoute(b.group, from, to, b.home, (int)LivePort(from).region, (int)LivePort(to).region, Distance(from, to), e != null, e != null ? EventRegion(e) : -1);
-            var serve = Demand.Serve(b, m, e => CanSail(b.origin, e.demand, e), out int need);
-            // Not able to serve from here: an event it knows whose two ports it can both reach sends it to the producer, carrying whatever profits on
-            // the way.
-            var fetch = serve == null ? Demand.Fetch(b, (e, from, to) => CanSail(from, to, e)) : null;
+            var serve = DemandEntry.Demand.Serve(b, m, e => CanSail(b.origin, e.demand, e), out int need);
+            var fetch = serve == null ? DemandEntry.Demand.Fetch(b, (e, from, to) => CanSail(from, to, e)) : null;
             Candidate served = null, fetched = null;
-            // The best percent after the pull so far and, apart for the study, the best before it.
             double bestScore = 0; Candidate aloneBest = null; var watch = OnPlanned != null ? Stopwatch.StartNew() : null;
             foreach (int p in b.network)
             {
                 var destination = LivePort(p); var destinationMarket = World.Market(p);
-                if (!destination || !destinationMarket || !Supply.Contains(p)) continue;
+                if (!destination || !destinationMarket || !MarketEntry.Supply.Contains(p)) continue;
                 double distance = Distance(b.origin, p);
-                // A port the trader may sail to only for the event it serves or fetches for is planned for that event alone: never the
-                // best trade or the closest port otherwise.
                 bool normal = Rules.ValidRoute(b.group, b.origin, p, b.home, (int)m.GetPort().region, (int)destination.region, distance);
                 if (!normal && !(serve != null && p == serve.demand) && !(fetch != null && p == fetch.producer)) continue;
                 if (normal && distance < closestDistance) { closest = p; closestDistance = distance; }
@@ -617,26 +698,25 @@ namespace EconomyOverhaul
                 }
                 yield return null;
             }
-            if (served != null) best = served;   // an informed trader serves the dynamic demand event first
-            else if (fetched != null) best = fetched;   // or sails to its producer to fetch the good
+            if (served != null) best = served;
+            else if (fetched != null) best = fetched;
             int purpose = served != null ? 1 : fetched != null ? 2 : 0;
             if (best == null && closest >= 0) best = new Candidate { destination = closest };
             if (best == null) { b.remaining = b.wait; yield break; }
             OnPlanned?.Invoke(b, watch?.Elapsed.TotalMilliseconds ?? 0, purpose == 0 && PullPerDay > 0 && best.destination != (aloneBest != null ? aloneBest.destination : closest),
                 best.cost > 0 ? best.profit / best.cost : 0, aloneBest != null && aloneBest.cost > 0 ? aloneBest.profit / aloneBest.cost : 0);
-            Economy.BatchDepth++;
-            try { foreach (int g in best.goods) { double coins = Fx.NpcQuote(m, g, true); m.PurchaseGood(g); Fx.Record(Fx.Currency(m), coins, true, TradeSource.Npc); OnTrade?.Invoke(b, Fx.Currency(m), coins, true); if (mine) OfficeFleet.Trade(b, Fx.Currency(m), coins, true); } }
-            finally { Economy.BatchDepth--; }
+            MarketEntry.Economy.BatchDepth++;
+            try { foreach (int g in best.goods) { double coins = MarketEntry.Fx.NpcQuote(m, g, true); m.PurchaseGood(g); MarketEntry.Fx.Record(MarketEntry.Fx.Currency(m), coins, true, TradeSource.Npc); OnTrade?.Invoke(b, MarketEntry.Fx.Currency(m), coins, true); if (mine) OfficeEntry.OfficeFleet.Trade(b, MarketEntry.Fx.Currency(m), coins, true); } }
+            finally { MarketEntry.Economy.BatchDepth--; }
             b.goods = best.goods.ToArray(); b.destination = best.destination;
             b.trip = b.remaining = 100 * Distance(b.origin, b.destination) / b.speed;
-            VisibleTraders.OnDepart(b, EventTime);   // its lane (a trade fleet ship's too: it is drawn)
-            Demand.OnDepart?.Invoke(b, purpose);
-            Economy.Refresh(m); var own = Report(World.MarketData(b.origin).reports, b.origin); PutReport(b.reports, own);
+            VisibleTraderEntry.VisibleTraders.OnDepart(b, EventTime);
+            DemandEntry.Demand.OnDepart?.Invoke(b, purpose);
+            MarketEntry.Economy.Refresh(m); var own = Report(World.MarketData(b.origin).reports, b.origin); PutReport(b.reports, own);
             if (!mine) TradeBook.Depart(b, own, EventHour);
             World.MarketData(b.origin).lastDeparture = new DepartureState { boat = b.id, group = b.group, origin = b.origin, destination = b.destination,
                 departure = EventTime, arrival = EventTime + b.trip, calendarHour = EventHour, goods = (int[])b.goods.Clone() };
         }
-        // Calendar hour of the event being processed (startup preparation runs on its own calendar).
         private static double EventHour => Startup.CalendarHour + (EventTime - World.State.trafficTime) * .008;
         internal static int RumorDay(double when, double now, double localOffset) =>
             (int)(Math.Floor((when + localOffset) / 24) - Math.Floor((now + localOffset) / 24));
@@ -650,29 +730,15 @@ namespace EconomyOverhaul
             int day = RumorDay(when, now, localOffset);
             return day >= 0 && day <= 2;
         }
-        // The drink being handed to the tavern's rumour NPC (its liquid number), or -1. Set around ClickDrinkButton.
         internal static int RumorDrink = -1;
-        internal static string RumorVessel(string group, bool boatType)
-        {
-            if (!boatType) return "A trader";
-            switch (group)
-            {
-                case "small": return "A small boat";
-                case "medium": case "shuttle": case "happy": return "A medium ship";
-                case "regional": case "independent": case "heavy": return "A large ship";
-                case "chronos": return "A grand vessel";
-                default: return "A trader";
-            }
-        }
+        internal static string RumorVessel(string group, bool boatType) => boatType ? FleetDefinitions.Kind(group)?.Vessel ?? "A trader" : "A trader";
         internal static string RumorCargo(string good, int count, bool loadSize) => count <= 0 ? "The hold was empty." :
             "Carrying " + (loadSize && count > 12 ? "a large load of " : loadSize && count > 4 ? "a sizeable load of " : "some ") + good + ".";
-        // The trade office's clerk (TradeOffice.cs): the last departure and the next arrival, each when there is one, in full detail (boat type and
-        // load size, as the best drink), "Boss" in place of the tavern's voice. Null for one there isn't.
         internal static void ClerkShips(int port, out string left, out string expected)
         {
             left = expected = null;
             var currentPort = LivePort(port);
-            if (!currentPort || !Supply.Contains(port) || !FloatingOriginManager.instance) return;
+            if (!currentPort || !MarketEntry.Supply.Contains(port) || !FloatingOriginManager.instance) return;
             double offset = FloatingOriginManager.instance.GetGlobeCoords(currentPort.transform).x / 15;
             double now = World.CalendarHour;
             string When(double when)
@@ -688,28 +754,25 @@ namespace EconomyOverhaul
                 return RumorCargo(good ? good.name : null, good ? main.Count() : 0, true);
             }
             var last = World.MarketData(port).lastDeparture;
-            if (StateCodec.ValidDeparture(last) && RecentDeparture(last.calendarHour, now, offset) && LivePort(last.destination) && Supply.Contains(last.destination))
+            if (StateCodec.ValidDeparture(last) && RecentDeparture(last.calendarHour, now, offset) && LivePort(last.destination) && MarketEntry.Supply.Contains(last.destination))
             {
                 var vessel = RumorVessel(last.group, true);
                 left = "From the harbour, Boss: " + char.ToLowerInvariant(vessel[0]) + vessel.Substring(1) + " left for " + LivePort(last.destination).GetPortName() + ", " + When(last.calendarHour) + ". " + Cargo(last.goods);
             }
-            var incoming = World.State.fleet.Where(b => b.destination == port && UpcomingArrival(now + Math.Max(0, b.remaining) * .008, now, offset)).OrderBy(b => b.remaining).FirstOrDefault();
-            if (incoming != null && LivePort(incoming.origin) && Supply.Contains(incoming.origin))
+            var incoming = World.State.fleet.Where(b => b.destination == port && !LaidUp(b) && UpcomingArrival(now + Math.Max(0, b.remaining) * .008, now, offset)).OrderBy(b => b.remaining).FirstOrDefault();
+            if (incoming != null && LivePort(incoming.origin) && MarketEntry.Supply.Contains(incoming.origin))
                 expected = RumorVessel(incoming.group, true) + " is expected from " + LivePort(incoming.origin).GetPortName() + ", " + When(now + Math.Max(0, incoming.remaining) * .008) + ", Boss. " + Cargo(incoming.goods);
         }
         internal static string Rumor(int port, int detail)
         {
-            // The drink decides the detail (Rules.RumorBoatType / RumorLoadSize). With no drink known, vanilla's own level: 0 for drink numbers 5 and
-            // up, 2 below 5 (the bottle's "amount" holds the liquid number, not a quantity).
             int drink = RumorDrink;
             bool boatType = drink > 0 ? Rules.RumorBoatType(drink) : detail == 0, loadSize = drink > 0 ? Rules.RumorLoadSize(drink) : detail > 0;
             var currentPort = LivePort(port);
-            if (!currentPort || !Supply.Contains(port)) return "It's been quiet around here.\nNo trader news today.";
+            if (!currentPort || !MarketEntry.Supply.Contains(port)) return "It's been quiet around here.\nNo trader news today.";
             double offset = FloatingOriginManager.instance.GetGlobeCoords(currentPort.transform).x / 15;
             double now = World.CalendarHour;
             var last = World.MarketData(port).lastDeparture;
             int other; int[] goods; double when; string text;
-            // Keep the historical record for fleet planning, but do not repeat stale news.
             if (StateCodec.ValidDeparture(last) && RecentDeparture(last.calendarHour, now, offset))
             {
                 other = last.destination; goods = last.goods; when = last.calendarHour;
@@ -717,14 +780,14 @@ namespace EconomyOverhaul
             }
             else
             {
-                var incoming = World.State.fleet.Where(b => b.destination == port &&
+                var incoming = World.State.fleet.Where(b => b.destination == port && !LaidUp(b) &&
                     UpcomingArrival(now + Math.Max(0, b.remaining) * .008, now, offset)).OrderBy(b => b.remaining).FirstOrDefault();
                 if (incoming == null) return "It's been quiet around here.\nNo trader news today.";
                 other = incoming.origin; goods = incoming.goods; when = now + Math.Max(0, incoming.remaining) * .008;
                 text = RumorVessel(incoming.group, boatType) + " is expected from ";
             }
             var otherPort = LivePort(other);
-            if (!otherPort || !currentPort || !Supply.Contains(port) || !Supply.Contains(other)) return "It's been quiet around here.\nNo trader news today.";
+            if (!otherPort || !currentPort || !MarketEntry.Supply.Contains(port) || !MarketEntry.Supply.Contains(other)) return "It's been quiet around here.\nNo trader news today.";
             double local = when + offset;
             double hour = (local % 24 + 24) % 24; int day = RumorDay(when, now, offset);
             string dayText = day == 0 ? "today" : day == -1 ? "yesterday" : day == 1 ? "tomorrow" : day < 0 ? (-day) + " days ago" : "in " + day + " days";
@@ -734,23 +797,21 @@ namespace EconomyOverhaul
             return Rules.Wrap(text, 33);
         }
     }
-    // Native components/save-array slots stay intact. Only their autonomous updates are replaced.
     [HarmonyPatch(typeof(TraderBoat), "Update")] internal static class NativeFleetPatch { static bool Prefix() => false; }
     [HarmonyPatch(typeof(PortRumors), "GenerateRumorText")] internal static class TraderRumorPatch
     {
         static bool Prefix(PortRumors __instance, int level, ref string __result)
         { if (!World.Ready) return true; __result = Fleet.Rumor(__instance.GetComponent<Port>().portIndex, level); return false; }
     }
-    // The drink handed over decides the rumour's detail; sea water is refused like water.
-    [HarmonyPatch(typeof(TavernRumorsDude), "ClickDrinkButton")] internal static class RumorDrinkPatch
+    internal static class RumorDrinkPatch
     {
-        static void Prefix(ShipItemBottle ___currentDrink) => Fleet.RumorDrink = ___currentDrink ? Mathf.RoundToInt(___currentDrink.amount) : -1;
-        static Exception Finalizer(Exception __exception) { Fleet.RumorDrink = -1; return __exception; }
+        internal static void Prefix(ShipItemBottle ___currentDrink) => Fleet.RumorDrink = ___currentDrink ? Mathf.RoundToInt(___currentDrink.amount) : -1;
+        internal static Exception Finalizer(Exception __exception) { Fleet.RumorDrink = -1; return __exception; }
     }
-    [HarmonyPatch(typeof(TavernRumorsDude), "OnTriggerEnter")] internal static class RumorRefusedDrinkPatch
+    internal static class RumorRefusedDrinkPatch
     {
-        static void Prefix(ShipItemBottle ___currentDrink, out ShipItemBottle __state) => __state = ___currentDrink;
-        static void Postfix(TavernRumorsDude __instance, ref ShipItemBottle ___currentDrink, ShipItemBottle __state)
+        internal static void Prefix(ShipItemBottle ___currentDrink, out ShipItemBottle __state) => __state = ___currentDrink;
+        internal static void Postfix(TavernRumorsDude __instance, ref ShipItemBottle ___currentDrink, ShipItemBottle __state)
         {
             if (!___currentDrink || ___currentDrink == __state || Rules.RumorAccepted(Mathf.RoundToInt(___currentDrink.amount))) return;
             ___currentDrink = __state;
@@ -758,7 +819,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // ---- Price reports ----
     [Serializable] public sealed class ReportState
     {
         public int port, day;
@@ -778,20 +838,18 @@ namespace EconomyOverhaul
 
     internal static partial class Economy
     {
-        // A good's price at supply 0 comes out the same in every report (compared here at each capture): the reports hold one array, never written
-        // once made (a report never changes), so the save holds it once; every number stays.
         private static float[] sharedValues, valuesBuffer;
         private static float[] SharedValues(IslandMarket m)
         {
             int n = m.currentSupply.Length;
             if (valuesBuffer == null || valuesBuffer.Length != n) valuesBuffer = new float[n];
-            for (int i = 1; i < n; i++) if (i != 45 && i != 51) valuesBuffer[i] = m.GetGoodPriceAtSupply(i, 0);
+            for (int i = 1; i < n; i++) if (!Rules.GamePriced(i)) valuesBuffer[i] = m.GetGoodPriceAtSupply(i, 0);
             if (sharedValues == null || sharedValues.Length != n || !sharedValues.SequenceEqual(valuesBuffer)) sharedValues = (float[])valuesBuffer.Clone();
             return sharedValues;
         }
         internal static void CaptureReport(IslandMarket m)
         {
-            if (!World.Ready || !Supply.Contains(m.GetPortIndex()) || m.currentSupply == null || m.currentSupply.Length < 65) return;
+            if (!World.Ready || !MarketEntry.Supply.Contains(m.GetPortIndex()) || m.currentSupply == null || m.currentSupply.Length < Content.GoodCount) return;
             var native = m.GetSelfPriceReport(); if (native == null) return;
             if (Startup.Running) native.day = (int)Math.Floor(Startup.CalendarHour / 24);
             var r = new ReportState { port = m.GetPortIndex(), day = native.day, approved = native.approved,
@@ -803,42 +861,30 @@ namespace EconomyOverhaul
     }
 
     [HarmonyPatch(typeof(IslandMarket), "UpdateSelfPriceReport")] internal static class SelfReportPatch
-    { static bool Prefix() => Economy.BatchDepth == 0; static void Postfix(IslandMarket __instance) { if (Economy.BatchDepth == 0) Economy.CaptureReport(__instance); } }
+    { static bool Prefix() => MarketEntry.Economy.BatchDepth == 0; static void Postfix(IslandMarket __instance) { if (MarketEntry.Economy.BatchDepth == 0) Economy.CaptureReport(__instance); } }
     [HarmonyPatch(typeof(IslandMarket), "ReceivePriceReports")]
     internal static class ReceivePriceReportsPatch
     {
-        static void Prefix(IslandMarket __instance, PriceReport[] reports) => Economy.EnsureKnownPrices(__instance, reports?.Length ?? 0);
+        static void Prefix(IslandMarket __instance, PriceReport[] reports) => MarketEntry.Economy.EnsureKnownPrices(__instance, reports?.Length ?? 0);
     }
 
-    // ---- Trade book ----
     [Serializable] public sealed class BookSnapshot
     {
         public int id, port, day;
-        public double seen; // calendar hour when the prices were seen at their own port
+        public double seen;
         public int[] buy, sell;
     }
     [Serializable] public sealed class BookEntry
     {
-        public int snapshot, port, boat, home; // home: region of the delivering boat; for independents, its unlock group
+        public int snapshot, port, boat, home;
         public string group;
         public double seen;
     }
 
-    // Daily price reports.
-    // Traders: reports a boat delivers wait in the port's incoming list and join the port's report at midnight.
-    //   Traders plan with and pass on that published report; missions read the port's native list, also updated
-    //   at midnight. During new-game preparation deliveries join at once.
-    // Trade book: a separate list that travels the same way. Boats carry frozen snapshots for the ports on their own
-    //   route (second-hand included) and deliver them classed by the delivering boat's kind; a port publishes the day's
-    //   deliveries at midnight, and a boat leaving carries only what its port has published. At midnight each port also
-    //   releases, per port, the newest entry the player has unlocked (Rules.BookUnlocked: rep with the boat's home
-    //   region); a port where the player has rep 0 releases nothing new. Released rows are never withdrawn.
-    //   The player's own list is frozen and immediate; the current port always shows live prices.
     internal static class TradeBook
     {
         private static SaveState indexed;
         private static readonly Dictionary<int, BookSnapshot> index = new Dictionary<int, BookSnapshot>();
-        // While the trade book is open its market's knownPrices is the player's view; native is the port's own list.
         private static IslandMarket swapped;
         private static PriceReport[] native, view;
 
@@ -859,46 +905,32 @@ namespace EconomyOverhaul
         }
         internal static BookSnapshot Get(int id) => Snapshots.TryGetValue(id, out var s) ? s : null;
         internal static BookSnapshot Add(int port, int day, double seen, int[] buy, int[] sell) => AddShared(port, day, seen, (int[])buy.Clone(), (int[])sell.Clone());
-        // The arrays kept as they are: for a report's, which never change once made, so the save holds them once. Not for a market's own native
-        // prices, which the game writes in place (TradeBook.See goes through Add).
         internal static BookSnapshot AddShared(int port, int day, double seen, int[] buy, int[] sell)
         {
             var map = Snapshots; var state = World.State;
             var s = new BookSnapshot { id = ++state.bookNextId, port = port, day = day, seen = seen, buy = buy, sell = sell };
             state.bookSnapshots.Add(s); map[s.id] = s; return s;
         }
-        // The port's native price list, even while the trade book shows the player's view in its place.
         internal static PriceReport[] Native(IslandMarket m) => m && m == swapped ? native : m.knownPrices;
 
-        // Unlock region of a delivering boat: its home region (a Chronos trader's is its capital's); for an
-        // independent, its group of three in boat-number order; -1 for the Happy Bay trader (any region).
         internal static int Home(BoatState b)
         {
-            if (b.group == "happy") return -1;
-            if (b.group == "chronos") return Supply.TryGet(b.home, out var row) ? row.Region : -1;
-            if (b.group == "independent")
-            {
-                int i = World.State.fleet.Where(x => x.group == "independent").OrderBy(x => x.id).ToList().FindIndex(x => x.id == b.id);
-                return i < 0 ? -1 : i / 3;
-            }
-            return b.home;
+            var kind = FleetDefinitions.Kind(b.group);
+            if (kind == null || kind.BookHome == BookHome.Home) return b.home;
+            if (kind.BookHome == BookHome.None) return -1;
+            if (kind.BookHome == BookHome.HomePort) return MarketEntry.Supply.TryGet(b.home, out var row) ? row.Region : -1;
+            int i = FleetDefinitions.Place(b, World.State.fleet);
+            return i < 0 ? -1 : i / kind.BookStep;
         }
 
-        // The class a delivering boat files under, by boat number within its kind: of Al'Ankh's eight small locals the first three "small" (rep 1),
-        // the next two "small2" (rep 2), the last three "small3" (rep 3); in Emerald (home 1) and Aestrin (home 2) two, two, three; the Lagoon's two
-        // small locals stay "small"; of the two Aestrin heavies the first "heavy" (rep 2), the second "heavy2" (rep 3).
         internal static string BookGroup(BoatState b)
         {
-            if (b.group != "small" && b.group != "heavy") return b.group;
+            if (!FleetDefinitions.Booked(b.group)) return b.group;
             var definition = FleetDefinitions.Current.FirstOrDefault(d => d.Matches(b));
             if (definition == null || definition.Ffl) return b.group;
             int i = World.State.fleet.Where(definition.Matches).OrderBy(x => x.id).ToList().FindIndex(x => x.id == b.id);
-            if (b.group == "heavy") return i >= 1 ? "heavy2" : "heavy";
-            int rep1 = b.home == 1 || b.home == 2 ? 2 : 3, rep2 = b.home == 1 || b.home == 2 ? 4 : 5;
-            return i >= rep2 ? "small3" : i >= rep1 ? "small2" : "small";
+            return Rules.BookGroup(definition, i);
         }
-        // Entries in an older save may carry their boat's old class: once per loaded game, each entry whose boat is still in the fleet takes the
-        // class it files under now.
         private static SaveState reclassed;
         internal static void Reclass()
         {
@@ -909,8 +941,6 @@ namespace EconomyOverhaul
                 foreach (var list in new[] { data.book, data.bookIncoming })
                     if (list != null) foreach (var e in list) if (boats.TryGetValue(e.boat, out var b)) e.group = BookGroup(b);
         }
-        // A departing boat carries, like the traders' report, only what its port has published: for each port on its
-        // route, the port's newest published entry, and a frozen copy of the port's own prices.
         internal static void Depart(BoatState b, ReportState own, double hour)
         {
             b.book = new List<int>();
@@ -925,8 +955,6 @@ namespace EconomyOverhaul
                 }
             if (own != null && own.approved && own.buy != null && own.sell != null) Keep(b.book, AddShared(b.origin, own.day, hour, own.buy, own.sell));
         }
-        // An arriving boat delivers what it carries, classed by the boat; the port publishes it at midnight
-        // (during new-game preparation at once).
         internal static void Arrive(BoatState b, int port)
         {
             if (b.book == null || b.book.Count == 0) return;
@@ -941,15 +969,12 @@ namespace EconomyOverhaul
                 File(target, new BookEntry { snapshot = id, port = s.port, seen = s.seen, group = BookGroup(b), home = home, boat = b.id });
             }
         }
-        // Keeps only entries that could still be the newest one shown: a newer (or equally new) entry whose kind is
-        // unlocked whenever an older one's is replaces it.
         internal static void File(List<BookEntry> book, BookEntry e)
         {
             foreach (var o in book) if (o.port == e.port && o.seen >= e.seen && Rules.BookCovers(o.group, o.home, e.group, e.home)) return;
             book.RemoveAll(o => o.port == e.port && e.seen >= o.seen && Rules.BookCovers(e.group, e.home, o.group, o.home));
             book.Add(e);
         }
-        // One snapshot per port in the list: a newer (or equally new) one replaces the old one.
         internal static void Keep(List<int> list, BookSnapshot s)
         {
             if (s == null) return;
@@ -958,12 +983,10 @@ namespace EconomyOverhaul
             else { var old = Get(list[i]); if (old == null || old.seen <= s.seen) list[i] = s.id; }
         }
 
-        // Midnight: ports publish the day's deliveries (traders' reports and trade-book entries), then release trade-book rows.
         internal static void AdvanceDay(int day)
         {
             if (!World.Ready || Startup.BlocksGameplay) return;
             var state = World.State;
-            // The clock went back (a load or a debug change): start again from this day.
             if (day < state.reportDay) { state.reportDay = day; return; }
             if (day == state.reportDay) return;
             state.reportDay = day;
@@ -972,8 +995,7 @@ namespace EconomyOverhaul
             PublishBook();
             Release();
             Collect();
-            Demand.Midnight(day);
-            Office.Midnight(day);
+            foreach (var step in Lifecycle.ReportDay) step(day);
         }
         internal static void PublishPending()
         {
@@ -981,10 +1003,10 @@ namespace EconomyOverhaul
             {
                 if (data.incoming == null || data.incoming.Count == 0) continue;
                 var m = World.Market(data.port);
-                if (m)
+                if (m && Content.Claims(m.GetPort()))
                 {
                     foreach (var r in data.incoming) if (r.port != data.port) Fleet.Publish(m, data, r);
-                    Economy.Refresh(m);
+                    MarketEntry.Economy.Refresh(m);
                 }
                 data.incoming.Clear();
             }
@@ -999,22 +1021,19 @@ namespace EconomyOverhaul
                 data.bookIncoming.Clear();
             }
         }
-        internal static int[] Reps() => new[] { Reputations.Level(0), Reputations.Level(1), Reputations.Level(2) };
-        // A level up in any region or at Chronos releases at once what midnight would (Rules.LevelRose). Watched each frame, so
-        // every way a level changes counts (missions, loans, other mods, commands). Outside play (a load, the menu) the levels
-        // are only noted, so a load releases nothing.
-        // levels: the last frame's (null: none noted); spare: the array this frame's are read into (two arrays swapped, none made a frame)
-        private static int[] levels, spare = new int[4];
+        internal static int[] Reps() { var reps = new int[Content.PortRegions]; for (int r = 0; r < reps.Length; r++) reps[r] = MarketEntry.Reputations.Level(r); return reps; }
+        private static int[] levels;
         internal static void Watch()
         {
-            if (!World.Ready || Startup.BlocksGameplay) { levels = null; return; }
-            var now = spare;
-            now[0] = Reputations.Level(0); now[1] = Reputations.Level(1); now[2] = Reputations.Level(2); now[3] = Reputations.Level(Reputations.Chronos);
-            bool rose = GameState.playing && !World.Loading && !GameState.currentlyLoading && Rules.LevelRose(levels, now);
-            spare = levels ?? new int[4]; levels = now;
-            if (rose) { Release(); Plugin.Log?.LogInfo("Reputation level up (" + string.Join(", ", now.Select(x => x.ToString()).ToArray()) + "): trade-book reports released at once."); }
+            if (!World.Ready || Startup.BlocksGameplay) { if (levels != null) levels = null; return; }
+            int accounts = Content.RegionCount;
+            bool check = GameState.playing && !World.Loading && !GameState.currentlyLoading, rose = false;
+            if (levels == null || levels.Length != accounts) { levels = new int[accounts]; check = false; }
+            for (int a = 0; a < accounts; a++) { int level = MarketEntry.Reputations.Level(a); if (check && level > levels[a]) rose = true; levels[a] = level; }
+#pragma warning disable SW058
+            if (rose) { Release(); Plugin.Log?.LogInfo("Reputation level up (" + string.Join(", ", levels.Select(x => x.ToString()).ToArray()) + "): trade-book reports released at once."); }
+#pragma warning restore SW058
         }
-        // Each port shows, per port, the newest published entry the player has unlocked; nothing new where the player has rep 0.
         internal static void Release()
         {
             var reps = Reps();
@@ -1022,12 +1041,11 @@ namespace EconomyOverhaul
             {
                 if (data.book == null || data.book.Count == 0) continue;
                 var market = World.Market(data.port); var port = market ? market.GetPort() : null;
-                if (!port || !Rules.BookReleases(Reputations.PortLevel(port))) continue;
+                if (!port || !Rules.BookReleases(MarketEntry.Reputations.PortLevel(port))) continue;
                 if (data.released == null) data.released = new List<int>();
                 foreach (var e in data.book) if (Rules.BookUnlocked(e.group, e.home, reps)) Keep(data.released, Get(e.snapshot));
             }
         }
-        // Drops snapshots nothing refers to, and references to snapshots that no longer exist.
         internal static void Collect()
         {
             var state = World.State; var map = Snapshots; var used = new HashSet<int>();
@@ -1045,7 +1063,6 @@ namespace EconomyOverhaul
             if (state.bookSnapshots.RemoveAll(s => !used.Contains(s.id)) > 0) indexed = null;
         }
 
-        // The player reads a port's own prices now.
         internal static void See(IslandMarket market)
         {
             var known = Native(market); int self = market.GetPortIndex();
@@ -1056,7 +1073,6 @@ namespace EconomyOverhaul
         }
         private static int Length(PriceReport[] known) => Math.Max(known?.Length ?? 0, Math.Max(100, Port.ports?.Length ?? 0));
         private static PriceReport Copy(BookSnapshot s) => new PriceReport { day = s.day, approved = true, buyPrices = (int[])s.buy.Clone(), sellPrices = (int[])s.sell.Clone() };
-        // The player's frozen list as native reports (vanilla hands it to each port's native list on opening its book).
         internal static PriceReport[] PlayerArray(int length)
         {
             var result = new PriceReport[length];
@@ -1064,7 +1080,6 @@ namespace EconomyOverhaul
                 foreach (int id in World.State.playerBook) { var s = Get(id); if (s != null && s.port >= 0 && s.port < length) result[s.port] = Copy(s); }
             return result;
         }
-        // What the trade book shows at this port: its live own prices, and for every other port the player's list.
         internal static PriceReport[] View(IslandMarket market, PriceReport[] known)
         {
             var result = PlayerArray(Length(known));
@@ -1072,16 +1087,13 @@ namespace EconomyOverhaul
             return result;
         }
 
-        // Trade book opened: the player takes in this port's released rows and its own prices, then the view
-        // replaces the port's knownPrices until the book closes, so every read of the page sees the same rows.
         internal static void Open(EconomyUI ui)
         {
             Close(); if (!ui || !ui.uiActive || !World.Ready || Startup.BlocksGameplay) return;
-            var market = Fields.Get<IslandMarket>(ui, "currentIsland"); if (!market || market.knownPrices == null || !Supply.Contains(market.GetPortIndex())) return;
+            var market = Fields.Get<IslandMarket>(ui, "currentIsland"); if (!market || market.knownPrices == null || !MarketEntry.Supply.Contains(market.GetPortIndex())) return;
             if (World.State.playerBook == null) World.State.playerBook = new List<int>();
-            // A port where the player has reputation 0 hands over none of its reports.
             var data = World.MarketData(market.GetPortIndex());
-            if (data.released != null && Rules.BookReleases(Reputations.PortLevel(market.GetPort())))
+            if (data.released != null && Rules.BookReleases(MarketEntry.Reputations.PortLevel(market.GetPort())))
                 foreach (int id in data.released) Keep(World.State.playerBook, Get(id));
             See(market);
             native = market.knownPrices; swapped = market;
@@ -1089,49 +1101,37 @@ namespace EconomyOverhaul
             GameState.playerKnownPrices = PlayerArray(native.Length);
             ui.RefreshPage();
         }
-        // Before vanilla CloseUI: restore the port's native list; the player keeps its prices as seen at closing.
         internal static void Close()
         {
             var market = swapped;
             if (market) { if (market.knownPrices != native) market.knownPrices = native; if (World.Ready) See(market); }
             swapped = null; native = view = null;
         }
-        // A save while the book is open (the autosave does not wait for it to close) writes the port's own list, not the
-        // player's view: the view steps aside for each step of the save and comes back after it.
         internal static bool HideView()
         {
             if (!swapped || view == null || swapped.knownPrices != view) return false;
             swapped.knownPrices = native; return true;
         }
         internal static void ShowView() { if (swapped && view != null && swapped.knownPrices == native) swapped.knownPrices = view; }
-        // After vanilla CloseUI: the player's list stays frozen instead of linked to the port.
         internal static void Closed() { if (World.Ready && !Startup.BlocksGameplay && World.State.playerBook != null && World.State.playerBook.Count > 0) GameState.playerKnownPrices = PlayerArray(Length(GameState.playerKnownPrices)); }
         internal static void Loaded() { Close(); indexed = null; levels = null; Closed(); }
         internal static void Reset() { Close(); indexed = null; levels = null; index.Clear(); }
     }
-    [HarmonyPatch(typeof(EconomyUI), "OpenUI")] internal static class TradeBookOpenPatch
-    { [HarmonyPriority(Priority.First)] static void Postfix(EconomyUI __instance) => TradeBook.Open(__instance); }
-    [HarmonyPatch(typeof(EconomyUI), "CloseUI")] internal static class TradeBookClosePatch
+    internal static class TradeBookOpenPatch
+    { internal static void Postfix(EconomyUI __instance) => TradeBook.Open(__instance); }
+    internal static class TradeBookClosePatch
     {
-        static void Prefix() => TradeBook.Close();
-        static void Postfix() => TradeBook.Closed();
+        internal static void Prefix() => TradeBook.Close();
+        internal static void Postfix() => TradeBook.Closed();
     }
-    // Vanilla stores every market's knownPrices in the save inside DoSaveGame's coroutine steps.
-    [HarmonyPatch] internal static class TradeBookSavePatch
+    internal static class TradeBookSavePatch
     {
-        static MethodBase TargetMethod() => AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(SaveLoadManager), "DoSaveGame"));
-        static void Prefix(out bool __state) => __state = TradeBook.HideView();
-        static Exception Finalizer(Exception __exception, bool __state) { if (__state) TradeBook.ShowView(); return __exception; }
+        internal static void Prefix(out bool __state) => __state = TradeBook.HideView();
+        internal static Exception Finalizer(Exception __exception, bool __state) { if (__state) TradeBook.ShowView(); return __exception; }
     }
-    // The good page's two lines: the good's category on a smaller line under its name (none for goods outside the four), and "Port price update
-    // at midnight everyday" above the price list. Each a copy of the name's own text (its font, ink and turn), made once under the same parent.
     internal static class GoodPageLines
     {
-        // The price line on one row in the free band above the price list's headings, under Size and Weight (their rows end about .83, the headings'
-        // row tops at .751): at .700 across the page it runs through the headings; in their left cell on two rows, through "days ago" and the first port.
         internal const string PriceLine = "Port price update at midnight everyday";
-        // In the parent's units: the name at (.294, .872); the category under it at .790, clear of a "g" or "y" in the name (at .808 the tails touch
-        // it); the price line centred at x -.25 (Size's label ends at -.208, its value starts at -.258), 65% of the port names' size.
         internal const float CategoryY = .790f, CategorySize = .55f, PriceX = -.25f, PriceY = .79f, PriceSize = .65f;
         private static TextMesh category, price;
         private static TextMesh Copy(TextMesh source, string label, float x, float y, float size)
@@ -1150,12 +1150,29 @@ namespace EconomyOverhaul
                 price.anchor = TextAnchor.MiddleCenter; price.alignment = TextAlignment.Center; price.text = PriceLine;
             }
             category.text = Rules.CategoryName(Rules.Category(good));
+            Shift(ui, name.transform.parent);
+        }
+        private static Transform blockPage; private static Transform[] block; private static float[] blockY; private static float row; private static int shifted;
+        private static void Shift(EconomyUI ui, Transform page)
+        {
+            if (blockPage != page) { blockPage = page; block = null; shifted = 0; }
+            var tabs = Fields.Get<int[][]>(ui, "bookmarkIslands"); int tab = Fields.Get<int>(ui, "currentBookmark");
+            int want = Rules.BookShiftRows(tabs != null && (uint)tab < (uint)tabs.Length && tabs[tab] != null ? tabs[tab].Length : 0);
+            if (want == shifted) return;
+            if (block == null)
+            {
+                var bar = Fields.Get<Transform>(ui, "islandHighlightBar"); var barParent = bar ? bar.parent : null;
+                if (!page || !barParent || barParent.parent != page) return;
+                float from = barParent.localPosition.y - .001f; row = .85f * barParent.localScale.y;
+                var list = new List<Transform>(); foreach (Transform child in page) if (child.localPosition.y >= from) list.Add(child);
+                block = list.ToArray(); blockY = block.Select(t => t.localPosition.y).ToArray();
+            }
+            for (int i = 0; i < block.Length; i++) if (block[i]) { var p = block[i].localPosition; p.y = blockY[i] + want * row; block[i].localPosition = p; }
+            shifted = want;
         }
     }
     [HarmonyPatch(typeof(EconomyUI), "ShowGoodPage")] internal static class GoodPageLinesPatch
     { static void Postfix(EconomyUI __instance, int goodIndex) { try { GoodPageLines.Show(__instance, goodIndex); } catch (Exception e) { Plugin.Log?.LogWarning("Trade book: the good page's lines not drawn: " + e.Message); } } }
-    // Vanilla shows "?" as the age of a report dated day 0 or earlier. The startup history dates its reports before
-    // day 0, so show their real age (today minus the report's day) like any other report.
     [HarmonyPatch(typeof(EconomyUI), "ShowGoodPage")] internal static class TradeBookAgePatch
     {
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
@@ -1170,14 +1187,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // ---- Visible traders on a Scrambled Seas map ----
-    // Once the islands are moved and read (VisibleTraders' first scan after a load), the harbours and routes for this map are made on a
-    // background thread from the island charts and the lane map's harbour data; no trader is drawn until they are ready. Every port's harbour
-    // moves with its island; a berth another island's land comes within 20 m of is closed; each arrival point is made again for the moved
-    // harbour; one lane per pair of Scrambled Seas' groups, A* only round each blocked stretch. Nothing is saved.
-
-    // One island's own land (Data/islands.bin, made by Data/MakeIslands.py): 10 m cells where it lies in the vanilla game, as bit rows.
-    // Cell (i, j) is the square x 10 i .. 10 i + 10, z 10 j .. 10 j + 10 (real, vanilla).
     internal sealed class LandChart
     {
         internal const double Cell = 10;
@@ -1185,7 +1194,6 @@ namespace EconomyOverhaul
         internal readonly double RootX, RootZ;
         private readonly int words;
         private readonly ulong[] bits;
-        // runs: row (from J0), column (from I0), count
         internal LandChart(int index, double rootX, double rootZ, int i0, int j0, IList<int[]> runs)
         {
             Index = index; RootX = rootX; RootZ = rootZ; I0 = i0; J0 = j0;
@@ -1202,7 +1210,6 @@ namespace EconomyOverhaul
             i -= I0; j -= J0;
             return i >= 0 && j >= 0 && i < W && j < H && (bits[j * words + (i >> 6)] >> (i & 63) & 1UL) != 0;
         }
-        // any land in row j between columns a and b (absolute, inclusive)
         private bool RowAny(int j, int a, int b)
         {
             j -= J0; if (j < 0 || j >= H) return false;
@@ -1217,7 +1224,6 @@ namespace EconomyOverhaul
             }
             return false;
         }
-        // Land closer than d to (x, z) in the chart's vanilla frame (to the nearest point of a cell's square).
         internal bool Near(double x, double z, double d)
         {
             if (x < MinX - d || x > MaxX + d || z < MinZ - d || z > MaxZ + d) return false;
@@ -1231,7 +1237,6 @@ namespace EconomyOverhaul
             }
             return false;
         }
-        // Every land cell (absolute i, j).
         internal void Each(Action<int, int> cell)
         {
             for (int j = 0; j < H; j++)
@@ -1243,8 +1248,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // The embedded island charts (Data/islands.bin): each charted island's land, the land that belongs to no island (the lagoon's
-    // terrain plane, which Scrambled Seas never moves), and the island each port is on.
     internal static class IslandCharts
     {
         private static readonly object gate = new object();
@@ -1259,22 +1262,27 @@ namespace EconomyOverhaul
             lock (gate)
             {
                 if (islands != null) return;
-                using (var s = typeof(IslandCharts).Assembly.GetManifestResourceStream("EconomyOverhaul.Data.islands.bin"))
-                using (var r = new System.IO.BinaryReader(s)) Parse(r);
+                Content.Load();
+                var isl = new Dictionary<int, LandChart>(); var fx = new List<LandChart>(); var ports = new Dictionary<int, int>();
+                foreach (string name in new[] { "islands.bin" }.Concat(Content.Packs.Select(p => "packs." + p.Name + ".islands.bin")))
+                {
+                    var s = typeof(IslandCharts).Assembly.GetManifestResourceStream("EconomyOverhaul.Data." + name);
+                    if (s == null) continue;
+                    using (s) using (var r = new System.IO.BinaryReader(s)) Parse(r, name, isl, fx, ports);
+                }
+                fixedLand = fx; portIsland = ports; islands = isl;
             }
         }
-        private static void Parse(System.IO.BinaryReader r)
+        private static void Parse(System.IO.BinaryReader r, string name, Dictionary<int, LandChart> isl, List<LandChart> fx, Dictionary<int, int> ports)
         {
             var magic = r.ReadBytes(4);
-            if (magic.Length != 4 || magic[0] != 'E' || magic[1] != 'O' || magic[2] != 'I' || magic[3] != '1') throw new InvalidOperationException("islands.bin: not an island chart file");
-            var isl = new Dictionary<int, LandChart>(); var fx = new List<LandChart>(); var ports = new Dictionary<int, int>();
+            if (magic.Length != 4 || magic[0] != 'E' || magic[1] != 'O' || magic[2] != 'I' || magic[3] != '1') throw new InvalidOperationException(name + ": not an island chart file");
             int n = r.ReadInt32();
             for (int k = 0; k < n; k++) { var c = Read(r); isl[c.Index] = c; }
             n = r.ReadInt32();
             for (int k = 0; k < n; k++) fx.Add(Read(r));
             n = r.ReadInt32();
             for (int k = 0; k < n; k++) { int port = r.ReadInt32(), island = r.ReadInt32(); ports[port] = island; }
-            fixedLand = fx; portIsland = ports; islands = isl;
         }
         private static LandChart Read(System.IO.BinaryReader r)
         {
@@ -1285,28 +1293,25 @@ namespace EconomyOverhaul
         }
     }
 
-    // Scrambled Seas' archipelagos (7.1.9's WorldScrambler.GenerateDefs, no regions.json): island 30 is in groups 6 and 7 and group 7, placed
-    // later, wins; an island in no group joins its closest region's group: Better Ports' Bottleneck (67) Emerald's (its region 15.8 km off).
     internal static class ScrambleGroups
     {
-        private static readonly int[][] Defs = {
-            new[] { 1, 2, 3, 4, 5, 6, 7, 8, 40 }, new[] { 9, 10, 11, 12, 13, 22, 37, 38, 39, 67 }, new[] { 15, 16, 17, 19, 21, 23, 33, 34, 35, 36 },
-            new[] { 20, 41, 42 }, new[] { 18 }, new[] { 25 }, new[] { 26, 27, 28, 29, 31 }, new[] { 30 }, new[] { 32 } };
-        internal static readonly int[] LagoonIslands = { 26, 27, 28, 29, 31 };
-        internal static int Of(int island)
+        private static readonly string[] Order = { "A", "E", "M", "OM", "H", "C", "F" };
+        internal static int Of(int port)
         {
-            for (int g = 0; g < Defs.Length; g++) if (Array.IndexOf(Defs[g], island) >= 0) return g;
-            return -1;
+            string g = VisibleTraderEntry.LaneMap.GroupOf(port); if (g == null) return -1;
+            int i = Array.IndexOf(Order, g);
+            return i >= 0 ? i : Order.Length + Array.IndexOf(VisibleTraderEntry.LaneMap.Groups.Where(n => Array.IndexOf(Order, n) < 0).ToArray(), g);
         }
+        internal static HashSet<int> LagoonIslands() =>
+            new HashSet<int>(IslandCharts.Islands.Values.Where(c => VisibleTraderEntry.LaneMap.InLagoon(new Vector2((float)c.RootX, (float)c.RootZ))).Select(c => c.Index));
     }
 
-    // The map as it is when the routes are asked for, read on the main thread (the islands' live places), so the thread makes no
-    // Unity call: each charted island's offset from its vanilla place, the islands without a chart as circles.
     internal sealed class ScrambledInput
     {
         internal readonly Dictionary<int, Vector2> Offsets = new Dictionary<int, Vector2>();
-        internal readonly List<Vector3> Circles = new List<Vector3>();    // x, z (real, live), radius
+        internal readonly List<Vector3> Circles = new List<Vector3>();
         internal readonly List<string> Notes = new List<string>();
+        internal readonly int[] Lagoon = Content.PortsWith("lagoon");
         internal string Key;
         private static readonly Dictionary<int, float> radiusOf = new Dictionary<int, float>();
         internal const float CircleRadius = 2000f;
@@ -1334,8 +1339,6 @@ namespace EconomyOverhaul
             input.Key = key.ToString();
             return input;
         }
-        // An island an island mod adds since the charts were made: its own colliders' reach from its root (under it, and its scene's
-        // while loaded), else 2 km.
         private static float UnchartedRadius(Transform t)
         {
             try
@@ -1360,19 +1363,18 @@ namespace EconomyOverhaul
         }
     }
 
-    // The harbours and lanes of one scrambled map (made on the thread, then used on the main thread only).
     internal sealed class ScrambledMap
     {
         internal string Key;
         internal int Generation;
-        internal readonly Dictionary<int, TraderHarbour> Harbours = new Dictionary<int, TraderHarbour>();   // ports drawn
+        internal readonly Dictionary<int, TraderHarbour> Harbours = new Dictionary<int, TraderHarbour>();
         internal readonly Dictionary<int, int> GroupOf = new Dictionary<int, int>();
         internal readonly Dictionary<int, Vector2> Offsets = new Dictionary<int, Vector2>();
         internal readonly List<Vector2> LagoonPorts = new List<Vector2>();
-        internal readonly Dictionary<long, Vector2> Exits = new Dictionary<long, Vector2>();          // group a * 100 + group b: a's exit toward b
-        internal readonly Dictionary<long, List<Vector2>> InGroup = new Dictionary<long, List<Vector2>>();   // port a * 1000 + port b (a < b)
-        internal readonly Dictionary<long, List<Vector2>> PortExit = new Dictionary<long, List<Vector2>>();  // port * 100 + other group
-        internal readonly Dictionary<long, List<Vector2>> Lanes = new Dictionary<long, List<Vector2>>();     // group a * 100 + group b (a < b)
+        internal readonly Dictionary<long, Vector2> Exits = new Dictionary<long, Vector2>();
+        internal readonly Dictionary<long, List<Vector2>> InGroup = new Dictionary<long, List<Vector2>>();
+        internal readonly Dictionary<long, List<Vector2>> PortExit = new Dictionary<long, List<Vector2>>();
+        internal readonly Dictionary<long, List<Vector2>> Lanes = new Dictionary<long, List<Vector2>>();
         internal readonly HashSet<int> Shut = new HashSet<int>();
         internal readonly List<string> Log = new List<string>();
         internal double Ms, HarbourMs, GridMs, SearchMs;
@@ -1382,7 +1384,6 @@ namespace EconomyOverhaul
         private readonly Dictionary<long, LanePath> trips = new Dictionary<long, LanePath>();
         internal TraderHarbour HarbourOf(int port) => Harbours.TryGetValue(port, out var h) ? h : null;
         internal int Choices(int from, int to) => Trip(from, to) != null ? 1 : 0;
-        // Lanes 120 m wide at sea, 40 m within 800 m of a lagoon port (LaneMap.InLagoon's lagoon ring is not there on this map).
         internal float HalfWidth(Vector2 p)
         {
             foreach (var q in LagoonPorts) if ((q - p).sqrMagnitude < LagoonReach * LagoonReach) return LagoonHalf;
@@ -1394,8 +1395,6 @@ namespace EconomyOverhaul
             if (!ways.TryGetValue(b * scale + a, out var back) || back == null) return null;
             var r = new List<Vector2>(back); r.Reverse(); return r;
         }
-        // A trip from the origin's approach point to the destination's: in one group the way between them; between groups to the
-        // origin group's exit toward the other, the pair's lane, then from the other group's exit to the port. Null when none.
         internal LanePath Trip(int from, int to)
         {
             if (from == to) return null;
@@ -1419,10 +1418,8 @@ namespace EconomyOverhaul
         }
     }
 
-    // Makes a ScrambledMap: no Unity call (Vector2 and Mathf are plain code).
     internal sealed class ScrambleBuilder
     {
-        // A land at its place on this map: a chart moved by its island's offset, the fixed land, or an uncharted island's circle.
         private sealed class Placed
         {
             internal LandChart Chart; internal double Ox, Oz, Cx, Cz, R; internal int Island; internal bool Lagoon;
@@ -1434,10 +1431,7 @@ namespace EconomyOverhaul
                 double dx = x - Cx, dz = z - Cz, r = R + d; return dx * dx + dz * dz < r * r;
             }
         }
-        // The harbours' rules: the arrival point keeps 120 m clear of every island (40 m at a lagoon port); a berth with another island's land within
-        // 20 m of it is closed; a harbour way keeps 12 m from its own island and those 20 m from any other, dearer within 40 m of land.
         internal const double ClearSea = 120, ClearLagoon = 40, Close = 20, OwnPass = 12, NearLand = 40, Walk = 5;
-        internal static readonly int[] LagoonPortIds = { 22, 23, 24, 25 };
         private readonly ScrambledInput input;
         private readonly IReadOnlyDictionary<int, TraderHarbour> vanilla;
         private readonly Func<bool> cancelled;
@@ -1465,14 +1459,14 @@ namespace EconomyOverhaul
             return b.map;
         }
 
-        // ---- The land at its new places ----
         private void Place()
         {
+            var lagoon = ScrambleGroups.LagoonIslands();
             foreach (var kv in input.Offsets)
             {
                 if (!IslandCharts.Islands.TryGetValue(kv.Key, out var c)) continue;
                 map.Offsets[kv.Key] = kv.Value;
-                lands.Add(new Placed { Chart = c, Ox = kv.Value.x, Oz = kv.Value.y, Island = kv.Key, Lagoon = Array.IndexOf(ScrambleGroups.LagoonIslands, kv.Key) >= 0,
+                lands.Add(new Placed { Chart = c, Ox = kv.Value.x, Oz = kv.Value.y, Island = kv.Key, Lagoon = lagoon.Contains(kv.Key),
                     X0 = c.MinX + kv.Value.x, Z0 = c.MinZ + kv.Value.y, X1 = c.MaxX + kv.Value.x, Z1 = c.MaxZ + kv.Value.y });
             }
             foreach (var c in IslandCharts.Fixed)
@@ -1480,10 +1474,9 @@ namespace EconomyOverhaul
             int n = 0;
             foreach (var c in input.Circles)
                 lands.Add(new Placed { Cx = c.x, Cz = c.y, R = c.z, Island = -1000 - n++, X0 = c.x - c.z, Z0 = c.y - c.z, X1 = c.x + c.z, Z1 = c.y + c.z });
-            foreach (int p in LagoonPortIds)
+            foreach (int p in input.Lagoon)
                 if (vanilla.TryGetValue(p, out var h) && IslandCharts.PortIsland.TryGetValue(p, out int i) && input.Offsets.TryGetValue(i, out var o)) map.LagoonPorts.Add(h.PortPoint + o);
         }
-        // land within d of (x, z) in `set`, but not of island `skip` (int.MinValue: none skipped)
         private static bool Near(List<Placed> set, double x, double z, double d, int skip)
         {
             for (int k = 0; k < set.Count; k++) { var p = set[k]; if (p.Island != skip && p.Near(x, z, d)) return true; }
@@ -1495,7 +1488,6 @@ namespace EconomyOverhaul
             return false;
         }
 
-        // ---- The harbours ----
         private sealed class Harbour
         {
             internal int Port, Island; internal Vector2 O; internal double Clear; internal List<Placed> Lands;
@@ -1507,7 +1499,7 @@ namespace EconomyOverhaul
             {
                 Check();
                 if (!IslandCharts.PortIsland.TryGetValue(v.Port, out int island) || !input.Offsets.TryGetValue(island, out var o)) continue;
-                int group = ScrambleGroups.Of(island); if (group < 0) continue;
+                int group = ScrambleGroups.Of(v.Port); if (group < 0) continue;
                 var h = MakeHarbour(v, island, o, moves);
                 if (h != null) { map.Harbours[v.Port] = h; map.GroupOf[v.Port] = group; }
             }
@@ -1532,16 +1524,13 @@ namespace EconomyOverhaul
         }
         private TraderHarbour MakeHarbour(TraderHarbour v, int island, Vector2 o, List<float> moves)
         {
-            var hb = new Harbour { Port = v.Port, Island = island, O = o, Clear = Array.IndexOf(LagoonPortIds, v.Port) >= 0 ? ClearLagoon : ClearSea };
-            // the land within reach of this harbour (its own island's too)
+            var hb = new Harbour { Port = v.Port, Island = island, O = o, Clear = Array.IndexOf(input.Lagoon, v.Port) >= 0 ? ClearLagoon : ClearSea };
             double x0 = double.MaxValue, z0 = double.MaxValue, x1 = double.MinValue, z1 = double.MinValue;
             foreach (var p in PointsOf(v)) { x0 = Math.Min(x0, p.x + o.x); z0 = Math.Min(z0, p.y + o.y); x1 = Math.Max(x1, p.x + o.x); z1 = Math.Max(z1, p.y + o.y); }
             const double reach = 2000;
             hb.Lands = lands.Where(l => l.X1 >= x0 - reach && l.X0 <= x1 + reach && l.Z1 >= z0 - reach && l.Z0 <= z1 + reach).ToList();
             var h = new TraderHarbour { Port = v.Port, PortPoint = v.PortPoint + o, Anchorage = v.Anchorage + o, AnchorRadius = v.AnchorRadius };
             var berths = v.Berths.OrderBy(b => b.Number).ToList();
-            // The arrival point: berth 1's leg (else the anchorage's, from its centre) walked out to its first point clear of every island; a leg that
-            // never gets there goes on by a harbour way to the nearest clear water.
             LanePath first = berths.Count > 0 ? berths[0].Leg.Moved(o) : v.AnchorLeg?.Moved(o).Reversed();
             if (first == null) return null;
             float cut = Cut(hb, first);
@@ -1567,7 +1556,6 @@ namespace EconomyOverhaul
                     var s = b.Second.Moved(o); keptSecond = Kept(hb, s, out float cs);
                     second = Join(hb, s, cs, arrival);
                 }
-                // closed: another island's land within 20 m of its hull, the kept part of its leg or of its second way
                 if (joined == null || OthersNear(hb, Outline(b.Centre + o, b.Heading, b.Length, b.Beam)) || OthersNear(hb, Samples(kept)) || keptSecond != null && OthersNear(hb, Samples(keptSecond)))
                 { closed.Add(b.Number); map.BerthsClosed++; continue; }
                 var nb = new TraderBerth { Port = b.Port, Number = b.Number, Class = b.Class, Side = b.Side, Centre = b.Centre + o, Heading = b.Heading, Length = b.Length, Beam = b.Beam, WayOut = b.WayOut, Leg = joined, Second = second, FleetOnly = b.FleetOnly, Slides = b.Slides };
@@ -1576,13 +1564,12 @@ namespace EconomyOverhaul
                     var d = b.Direct.Moved(o);
                     if (OthersNear(hb, Samples(d))) map.DirectDropped++; else nb.Direct = d;
                 }
-                LaneMap.SetStraights(nb);     // the joined ways' straight ends from the berth, as at load
+                VisibleTraderEntry.LaneMap.SetStraights(nb);
                 h.Berths.Add(nb);
             }
             bool anchorOpen = false;
             if (v.AnchorLeg != null)
             {
-                // stored from the approach point to the anchorage: walked out from the anchorage's centre, then turned back
                 var leg = v.AnchorLeg.Moved(o).Reversed(); var kept = Kept(hb, leg, out float c); var joined = Join(hb, leg, c, arrival);
                 LanePath keptSecond = null, second = null;
                 if (v.AnchorSecond != null) { var s = v.AnchorSecond.Moved(o).Reversed(); keptSecond = Kept(hb, s, out float cs); second = Join(hb, s, cs, arrival); }
@@ -1595,7 +1582,6 @@ namespace EconomyOverhaul
             if (h.Berths.Count == 0 && !anchorOpen) { map.Log.Add("Scrambled lanes: port " + v.Port + ": no berth or anchorage left: not drawn."); return null; }
             return h;
         }
-        // The first place (every 5 m from the leg's start, then its end) clear of every island by the harbour's clearance; -1: none.
         private float Cut(Harbour hb, LanePath leg)
         {
             for (float s = 0; ; s += (float)Walk)
@@ -1606,18 +1592,15 @@ namespace EconomyOverhaul
                 if (s >= leg.Length) return -1;
             }
         }
-        // The kept part of a leg: up to its first clear place (all of it when it never gets there).
         private LanePath Kept(Harbour hb, LanePath leg, out float cut)
         {
             cut = Cut(hb, leg);
             return cut >= 0 ? leg.Part(0, cut, null) : leg;
         }
-        // A leg cut at its first clear place (or its end) and joined to the arrival point: straight where the line keeps the clearance,
-        // else a harbour way; null when there is none.
         private LanePath Join(Harbour hb, LanePath leg, float cut, Vector2 arrival)
         {
             float at = cut >= 0 ? cut : leg.Length; var from = leg.At(at);
-            if ((from - arrival).sqrMagnitude < 1f) return leg.Part(0, at, new[] { arrival });   // its own cut, or within a metre of it
+            if ((from - arrival).sqrMagnitude < 1f) return leg.Part(0, at, new[] { arrival });
             List<Vector2> more;
             if (Clear(hb, from, arrival)) more = new List<Vector2> { arrival };
             else { more = HarbourWay(hb, from, arrival); if (more == null) return null; map.HarbourWays++; }
@@ -1640,7 +1623,6 @@ namespace EconomyOverhaul
             for (float s = 0; s < leg.Length; s += 2.5f) yield return leg.At(s);
             yield return leg.End;
         }
-        // A berth's hull rectangle's edge, every 2 m (heading in degrees from +z toward +x).
         private static IEnumerable<Vector2> Outline(Vector2 c, float heading, float length, float beam)
         {
             float t = heading * Mathf.Deg2Rad; var f = new Vector2(Mathf.Sin(t), Mathf.Cos(t)); var r = new Vector2(Mathf.Cos(t), -Mathf.Sin(t));
@@ -1651,9 +1633,6 @@ namespace EconomyOverhaul
                 for (int i = 0; i < n; i++) yield return Vector2.Lerp(a, b, (float)i / n);
             }
         }
-        // A harbour way on a 10 m grid (as the lane map routed its berth legs, as far as the charts go): cells keeping 12 m from the
-        // harbour's own island and 20 m from any other land, dearer (x3) within 40 m of land; cells within 30 m of its ends free. To
-        // `to`, or with `to` null to the nearest water clear by the harbour's clearance. Its points after `from`, smoothed; null: none.
         private List<Vector2> HarbourWay(Harbour hb, Vector2 from, Vector2? to)
         {
             foreach (double margin in new[] { 400.0, 1500.0 })
@@ -1669,7 +1648,7 @@ namespace EconomyOverhaul
             var goal = to ?? from;
             double ox = Math.Floor((Math.Min(from.x, goal.x) - margin) / cell) * cell, oz = Math.Floor((Math.Min(from.y, goal.y) - margin) / cell) * cell;
             int w = (int)Math.Ceiling((Math.Max(from.x, goal.x) + margin - ox) / cell) + 1, h = (int)Math.Ceiling((Math.Max(from.y, goal.y) + margin - oz) / cell) + 1;
-            var state = new sbyte[w * h];   // 0 unknown, 1 passable, 2 passable near land, -1 blocked
+            var state = new sbyte[w * h];
             var g = new float[w * h]; var prev = new int[w * h]; var done = new bool[w * h];
             for (int i = 0; i < g.Length; i++) g[i] = float.MaxValue;
             int Index(Vector2 p) => Mathf.Clamp((int)((p.y - oz) / cell), 0, h - 1) * w + Mathf.Clamp((int)((p.x - ox) / cell), 0, w - 1);
@@ -1704,14 +1683,11 @@ namespace EconomyOverhaul
                 }
             }
             if (found < 0) return null;
-            // the start cell itself qualifies (it holds `to`, or is clear water already): one point, as the smoothing below needs two cells and would
-            // give none (MakeHarbour's last point would throw, Join would leave a leg short)
             if (prev[found] < 0) return new List<Vector2> { to ?? Centre(found) };
             var cells = new List<Vector2>();
             for (int k = found; k >= 0; k = prev[k]) cells.Add(Centre(k));
             cells.Reverse(); cells[0] = from;
             if (to.HasValue) cells[cells.Count - 1] = to.Value;
-            // smoothed: each point kept only where the straight line past it would leave the passable water
             bool LineOk(Vector2 a, Vector2 b)
             {
                 float len = Vector2.Distance(a, b); int n = Mathf.Max(1, Mathf.CeilToInt(len / 2.5f));
@@ -1732,11 +1708,9 @@ namespace EconomyOverhaul
             return outp;
         }
 
-        // ---- The lanes (section 2: "The lanes") ----
         private void MakeLanes()
         {
             var ports = map.Harbours.Keys.OrderBy(p => p).ToList();
-            // a port shut in by land (its arrival point joined to no open sea through the water kept clear): no lanes, not drawn
             foreach (int p in ports) { Check(); if (!grid.Open(map.Harbours[p].Approach)) map.Shut.Add(p); }
             foreach (int p in map.Shut) { var q = map.Harbours[p].Approach; map.Log.Add("Scrambled lanes: port " + p + " is shut in by land (no open sea from its arrival point at (" + q.x.ToString("F0") + ", " + q.y.ToString("F0") + ")): not drawn."); }
             var byGroup = ports.GroupBy(p => map.GroupOf[p]).ToDictionary(g => g.Key, g => g.ToList());
@@ -1748,13 +1722,10 @@ namespace EconomyOverhaul
             }
             var open = ports.Where(p => !map.Shut.Contains(p)).ToList();
             var groups = byGroup.Keys.OrderBy(k => k).ToList();
-            // inside a group: the way between each pair of arrival points
             for (int a = 0; a < open.Count; a++)
                 for (int b = a + 1; b < open.Count; b++)
                     if (map.GroupOf[open[a]] == map.GroupOf[open[b]])
                         map.InGroup[(long)open[a] * 1000 + open[b]] = Search(map.Harbours[open[a]].Approach, map.Harbours[open[b]].Approach, open[a] + "-" + open[b]);
-            // between groups: one lane per pair, between an exit on each group's edge toward the other (its ports' middle, out past its
-            // farthest port by 1.5 km, then the nearest clear cell joined to open sea)
             for (int a = 0; a < groups.Count; a++)
                 for (int b = a + 1; b < groups.Count; b++)
                 {
@@ -1763,7 +1734,6 @@ namespace EconomyOverhaul
                     map.Exits[(long)ga * 100 + gb] = ea; map.Exits[(long)gb * 100 + ga] = eb;
                     map.Lanes[(long)ga * 100 + gb] = Search(ea, eb, "group " + ga + "|" + gb);
                 }
-            // each port to its group's exit toward every other group
             foreach (int p in open)
                 foreach (int g in groups)
                 {
@@ -1784,17 +1754,11 @@ namespace EconomyOverhaul
             return way;
         }
 
-        // The land kept clear on a 50 m grid (sparse, so a 4x map costs no more than a 1x one): every cell whose square comes within
-        // 100 m of a land cell's (5 x 5 cells round it), so a lane through free cells keeps 100 m from the charted land; lines are walked
-        // cell by cell. Within 600 m of a way's ends 50 m (3 x 3: an arrival point between an island's own rocks, Firefly Grotto's, is
-        // shut in by the 100 m on some of the grid's alignments), within 200 m none (the prototype's); lagoon land within 800 m of a
-        // lagoon port only its own cells (the prototype's 20 m disk on 50 m cells: the lagoon's 40 m lanes). The rest is the prototype's
-        // (routetime/Program.cs).
         private sealed class RouteGrid
         {
             internal const double Cell = 50, EndFree = 200, EndNear = 600;
             internal readonly HashSet<long> Blocked = new HashSet<long>(), BlockedNear = new HashSet<long>();
-            private readonly List<double[]> boxes = new List<double[]>();   // each land's blocked cells' bounds: x0, z0, x1, z1
+            private readonly List<double[]> boxes = new List<double[]>();
             private readonly Action check;
             private HashSet<long> tiles;
             private readonly HashSet<long> shutIn = new HashSet<long>(), openCells = new HashSet<long>();
@@ -1811,7 +1775,6 @@ namespace EconomyOverhaul
                         double ox = l.Ox, oz = l.Oz;
                         l.Chart.Each((i, j) =>
                         {
-                            // every 50 m cell the moved 10 m square touches
                             double x0 = i * LandChart.Cell + ox, z0 = j * LandChart.Cell + oz;
                             long a0 = (long)Math.Floor(x0 / Cell), a1 = (long)Math.Floor((x0 + LandChart.Cell - 1e-6) / Cell), b0 = (long)Math.Floor(z0 / Cell), b1 = (long)Math.Floor((z0 + LandChart.Cell - 1e-6) / Cell);
                             for (long a = a0; a <= a1; a++) for (long b = b0; b <= b1; b++) cells.Add(Key(a, b));
@@ -1833,7 +1796,6 @@ namespace EconomyOverhaul
                         long cx = k >> 32, cz = (int)(k & 0xffffffffL);
                         bool lagoon = false;
                         if (l.Lagoon) foreach (var q in lagoonPorts) if (Sq((cx + .5) * Cell - q.x) + Sq((cz + .5) * Cell - q.y) <= ScrambledMap.LagoonReach * ScrambledMap.LagoonReach) { lagoon = true; break; }
-                        // the cells whose square lies nearer than the clearance to this one's (|offset| - 1 cells between them)
                         int r = lagoon ? 0 : 2, rn = lagoon ? 0 : 1;
                         for (int a = -r; a <= r; a++) for (int b = -r; b <= r; b++) Blocked.Add(Key(cx + a, cz + b));
                         for (int a = -rn; a <= rn; a++) for (int b = -rn; b <= rn; b++) BlockedNear.Add(Key(cx + a, cz + b));
@@ -1845,9 +1807,6 @@ namespace EconomyOverhaul
             private static double Sq(double v) => v * v;
             private bool IsBlocked(long cx, long cz) => Blocked.Contains(Key(cx, cz));
 
-            // Open sea: a cell whose 1 km tile no land's box touches. A cell is open when clear cells join it to open sea (8 moves, no corner cut, as
-            // A*); with `end`, cells within 200 m of p are clear. A fill's result is kept only when it had no free end (one through an end's free cells
-            // holds water joined only that way).
             private bool OpenSea(long cx, long cz)
             {
                 if (tiles == null)
@@ -1882,7 +1841,6 @@ namespace EconomyOverhaul
                 if (!end && queue.Count == 0) shutIn.UnionWith(seen);
                 return false;
             }
-            // The nearest clear cell joined to open sea (an exit point).
             internal Vector2 NearestOpen(Vector2 p)
             {
                 long cx = (long)Math.Floor(p.x / Cell), cz = (long)Math.Floor(p.y / Cell);
@@ -1900,7 +1858,6 @@ namespace EconomyOverhaul
                 }
                 return p;
             }
-            // The 50 m cells a segment passes through, in order (Amanatides and Woo), with the distance along it where each is entered.
             private void Cells(Vector2 a, Vector2 b, double from, double to, Func<long, long, double, bool> cell)
             {
                 double dx = b.x - a.x, dz = b.y - a.y, len = Math.Sqrt(dx * dx + dz * dz); if (len < 1e-9) { cell((long)Math.Floor(a.x / Cell), (long)Math.Floor(a.y / Cell), 0); return; }
@@ -1917,7 +1874,6 @@ namespace EconomyOverhaul
                     if (tMaxX < tMaxZ) { t = tMaxX; tMaxX += tDX; x += stepX; } else { t = tMaxZ; tMaxZ += tDZ; z += stepZ; }
                 }
             }
-            // The parts of a-b inside the land's boxes (Liang-Barsky), as distances along it.
             private List<double[]> Spans(Vector2 a, Vector2 b)
             {
                 double dx = b.x - a.x, dz = b.y - a.y, len = Math.Sqrt(dx * dx + dz * dz); var spans = new List<double[]>();
@@ -1936,14 +1892,11 @@ namespace EconomyOverhaul
                 }
                 return spans;
             }
-            // Kept clear for a way between start and goal: free within 200 m of either, the 50 m rule within 600 m, else the 100 m one.
             private bool BlockedFor(long cx, long cz, Vector2 start, Vector2 goal)
             {
                 double x = (cx + .5) * Cell, z = (cz + .5) * Cell, d = Math.Min(Sq(x - start.x) + Sq(z - start.y), Sq(x - goal.x) + Sq(z - goal.y));
                 return d >= EndFree * EndFree && (d < EndNear * EndNear ? BlockedNear : Blocked).Contains(Key(cx, cz));
             }
-            // The stretches of a-b (distances along it) through kept-clear land, cells within 200 m of its ends free; runs closer than
-            // 500 m are one stretch.
             private List<double[]> BlockedStretches(Vector2 a, Vector2 b)
             {
                 var hits = new List<double>();
@@ -1968,8 +1921,6 @@ namespace EconomyOverhaul
                 }
                 return true;
             }
-            // The way from a to b: straight, with A* round each blocked stretch (windows 2, 8, 30 km), smoothed; null when a stretch has
-            // no way round it. A stretch whose start or end lies in water walled in by land is searched as one way end to end.
             internal List<Vector2> Way(Vector2 a, Vector2 b, out bool straight)
             {
                 var stretches = BlockedStretches(a, b); straight = stretches.Count == 0;
@@ -2007,7 +1958,6 @@ namespace EconomyOverhaul
                 }
                 return outp;
             }
-            // A* on the 50 m grid in the box round p0-p1 grown by margin; cells within 200 m of the way's ends free.
             private List<Vector2> AStar(Vector2 p0, Vector2 p1, Vector2 start, Vector2 goal, double margin)
             {
                 long sx = (long)Math.Floor(p0.x / Cell), sz = (long)Math.Floor(p0.y / Cell), gx = (long)Math.Floor(p1.x / Cell), gz = (long)Math.Floor(p1.y / Cell);
@@ -2047,7 +1997,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // A binary min-heap of (item, key) (netstandard2.0 has no PriorityQueue).
     internal sealed class MinHeap
     {
         private int[] items = new int[256]; private float[] keys = new float[256]; private int count;
@@ -2074,17 +2023,13 @@ namespace EconomyOverhaul
         }
     }
 
-    // The routes' work on a background thread: asked for as soon as the islands are moved while a game loads or prepares (VisibleTraders.AskEarly)
-    // and again at the first scan after, dropped by the next load or new game (VisibleTraders.Reset: Cancel); the last map made is kept for the
-    // session and taken again for the same islands' places (a reload of the same game). The thread is a background one, so quitting the game
-    // ends it.
     internal static class ScrambledLanes
     {
         private static int generation;
-        private static ScrambledMap finished;     // handed over by the thread
+        private static ScrambledMap finished;
         private static ScrambledMap ready, last;
         private static string failure;
-        private static string asked;              // the islands' places (ScrambledInput.Key) of the work under way or made
+        private static string asked;
         internal static bool Running { get; private set; }
         internal static string Failure => failure;
         internal static float RequestedAt { get; private set; } = -1;
@@ -2093,9 +2038,6 @@ namespace EconomyOverhaul
         {
             Interlocked.Increment(ref generation); ready = null; failure = null; Running = false; RequestedAt = ReadyAt = -1; asked = null;
         }
-        // Main thread: the routes for the map as it is now are made, or the session's last ones taken when the islands lie the same.
-        // Asked again for the same islands' places (the first scan after an early ask) while that work goes on or its map is made: it
-        // is kept; any other place (an island registered late, a world shift mid-read) starts the work again.
         internal static void Request(ScrambledInput input)
         {
             if (asked != null && asked == input.Key && (Running || ready != null))
@@ -2112,7 +2054,7 @@ namespace EconomyOverhaul
                 return;
             }
             int gen = Volatile.Read(ref generation); Running = true;
-            var vanilla = LaneMap.VanillaHarbours;
+            var vanilla = VisibleTraderEntry.LaneMap.VanillaHarbours;
             var thread = new Thread(() => Run(input, vanilla, gen)) { IsBackground = true, Name = "EconomyOverhaul scrambled lanes", Priority = System.Threading.ThreadPriority.BelowNormal };
             thread.Start();
         }
@@ -2127,7 +2069,6 @@ namespace EconomyOverhaul
             catch (OperationCanceledException) { }
             catch (Exception e) { if (Volatile.Read(ref generation) == gen) Interlocked.Exchange(ref failure, e.ToString()); }
         }
-        // Main thread, each frame: the map once its routes are ready (null before, and after a failure).
         internal static ScrambledMap Ready
         {
             get

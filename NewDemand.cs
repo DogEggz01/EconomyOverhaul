@@ -6,56 +6,57 @@ using UnityEngine;
 
 namespace EconomyOverhaul
 {
-    // ---- Rules ----
-    // Dynamic demand: always 5 events, each a port starved of one good and another glutted with it.
     public static partial class Rules
     {
         public const int DemandEvents = 5, DemandExpiryDays = 30;
         public const float DemandDoneShare = .2f, LastDepartureKnown = .4f;
-        // Saffron Island (33), Chronos (21) and the test ports (7, 8) never take part.
-        public static bool DemandPort(int port) => port != 33 && port != 21 && port != 7 && port != 8;
-        // Not the special slots (45, 51), saffron (64), Chronos' own goods (31, 32: only Chronos makes them, supply.csv) or the goods no port trades
-        // (1, 46, 52). Tools (33) take part.
-        public static bool DemandGood(int good) => good > 1 && good < 64 && good != 45 && good != 51 && good != 31 && good != 32 && good != 46 && good != 52;
-        // The demanding port takes a good it doesn't produce, whose supply is below 1 and above the drop's target.
+        public static bool DemandPort(int port)
+        {
+            var row = Content.Port(port);
+            return row == null || !row.Vanilla && !row.Has("nodemand");
+        }
+        public static bool DemandGood(int good) => Content.Good(good)?.Demand == true;
         public static bool DemandFits(float production, float supply, float cap) => production <= 0 && supply < 1 && supply > DemandTarget(cap);
-        // The producing port must make the good, no exception.
         public static bool DemandProducer(float production) => production > 0;
-        // The demanding port's supply drops to -its capacity, and the producing port's rises to +its own capacity (kept if already higher).
         public static float DemandTarget(float cap) => -cap;
         public static float ProducerTarget(float cap, float supply) => Math.Max(supply, cap);
-        // Solved once the demanding port's supply rises above -20% of its capacity.
         public static float DemandDone(float cap) => -DemandDoneShare * cap;
         public static bool DemandComplete(float supply, float cap) => supply > DemandDone(cap);
         public static bool DemandExpired(int startDay, int day) => day - startDay >= DemandExpiryDays;
-        // Units still needed to lift the supply above that, less what other traders already carry there.
         public static int DemandNeed(float supply, int inFlight, float cap) =>
             DemandComplete(supply, cap) ? 0 : Math.Max(0, (int)Math.Floor(DemandDone(cap) - supply) + 1 - inFlight);
-        // A departing trader counts the last departure from its port only on a 40% roll.
         public static bool KnowsLastDeparture(float roll) => roll < LastDepartureKnown;
-        // A trader sails to an event's producer to fetch the good while the need is more than the holds already heading there can carry, so
-        // traders don't over-ship.
         public static bool DemandFetch(int need, int unitsHeadingThere) => need > unitsHeadingThere;
-        // News travels with the price reports: a report of the demanding port, dated on or after the event's start, that shows the good still short
-        // (at -20% of the capacity the report gives, or below).
         public static bool DemandReported(int reportDay, float reportSupply, int startDay, float reportCap) => reportDay >= startDay && !DemandComplete(reportSupply, reportCap);
-        // A report of the producing port teaches the event too: dated on or after the event's start, and showing the good in stock, by the market's
-        // own buy limit at the capacity the report gives (Economy.ApplyPurchaseLimit, HasGood).
         public static bool ProducerReported(int reportDay, float reportSupply, int startDay, float reportCap, int tier) =>
             reportDay >= startDay && reportSupply >= 1 - PurchaseDeficit(reportCap, tier);
+    }
+
+    internal static class DemandEntry
+    {
+        internal static class Demand
+        {
+            internal static DemandState State => global::EconomyOverhaul.Demand.State;
+            internal static void CheckAll() => global::EconomyOverhaul.Demand.CheckAll();
+            internal static void Check(int port, int good) => global::EconomyOverhaul.Demand.Check(port, good);
+            internal static void LearnFromReports(BoatState b) => global::EconomyOverhaul.Demand.LearnFromReports(b);
+            internal static void Learn(BoatState b, int port) => global::EconomyOverhaul.Demand.Learn(b, port);
+            internal static DemandEvent News(int port) => global::EconomyOverhaul.Demand.News(port);
+            internal static Action<BoatState, int> OnDepart => global::EconomyOverhaul.Demand.OnDepart;
+            internal static DemandEvent Fetch(BoatState b, Func<DemandEvent, int, int, bool> canSail) => global::EconomyOverhaul.Demand.Fetch(b, canSail);
+            internal static DemandEvent Serve(BoatState b, IslandMarket origin, Func<DemandEvent, bool> route, out int need) => global::EconomyOverhaul.Demand.Serve(b, origin, route, out need);
+        }
     }
 
     [Serializable] public sealed class DemandEvent
     {
         public int id, demand, producer, good, startDay;
-        // amount: the units the demanding port lost; added: the units the producing port gained (0 when it was already at capacity).
         public float amount;
         [System.Runtime.Serialization.OptionalField] public float added;
     }
     [Serializable] public sealed class DemandState
     {
         public List<DemandEvent> events = new List<DemandEvent>();
-        // Picked once per round (goods; ports as demanding or producing), and the events the player has heard of.
         public List<int> pickedGoods = new List<int>(), pickedPorts = new List<int>(), heard = new List<int>();
         public int nextId;
     }
@@ -64,24 +65,20 @@ namespace EconomyOverhaul
     {
         internal static DemandState State => World.State.demand ?? (World.State.demand = new DemandState());
         internal static IEnumerable<DemandEvent> Active => World.State?.demand?.events ?? Enumerable.Empty<DemandEvent>();
-        private static int[] Ports() => Supply.ManagedRows().Select(r => r.Port).Where(p => Rules.DemandPort(p) && World.Market(p)).ToArray();
-        private static int[] Goods() => Enumerable.Range(1, 64).Where(Rules.DemandGood).ToArray();
+        private static int[] Ports() => MarketEntry.Supply.ManagedRows().Select(r => r.Port).Where(p => Rules.DemandPort(p) && World.Market(p)).ToArray();
+        private static int[] Goods() => Enumerable.Range(1, Content.GoodCount - 1).Where(Rules.DemandGood).ToArray();
 
-        // Midnight (and the end of a new game's preparation): end finished and expired events, then fill up to 5.
-        // Set only by the -DemandStudy suite's control run (no events at all); false in play.
         internal static bool StudyOff;
         internal static void Midnight(int day)
         {
             if (!World.Ready || StudyOff) return;
             var s = State;
-            s.events.RemoveAll(e => !Supply.Contains(e.demand) || !Supply.Contains(e.producer) || !World.Market(e.demand) || !World.Market(e.producer));
-            // Completion first: an event solved on its last day is complete, not expired (about 3 events in 47 end so).
+            s.events.RemoveAll(e => !MarketEntry.Supply.Contains(e.demand) || !MarketEntry.Supply.Contains(e.producer) || !World.Market(e.demand) || !World.Market(e.producer));
             CheckAll();
             foreach (var e in s.events.ToArray()) if (Rules.DemandExpired(e.startDay, day)) End(e, "expired");
             for (int i = s.events.Count; i < Rules.DemandEvents; i++) if (!Create(day)) break;
         }
         internal static void CheckAll() { foreach (var e in Active.ToArray()) Check(e.demand, e.good); }
-        // An event is complete once its demanding port's supply rises above -20% of its capacity.
         internal static void Check(int port, int good)
         {
             var s = World.State?.demand; if (s == null) return;
@@ -89,7 +86,7 @@ namespace EconomyOverhaul
             {
                 if (e.demand != port || e.good != good) continue;
                 var m = World.Market(port);
-                if (m && Rules.DemandComplete(m.currentSupply[good], Economy.Cap(port))) End(e, "complete");
+                if (m && Rules.DemandComplete(m.currentSupply[good], MarketEntry.Economy.Cap(port))) End(e, "complete");
             }
         }
         private static void End(DemandEvent e, string how)
@@ -108,70 +105,57 @@ namespace EconomyOverhaul
                 var free = ports.Where(p => !s.pickedPorts.Contains(p)).OrderBy(_ => UnityEngine.Random.value).ToArray();
                 foreach (int port in free)
                 {
-                    var m = World.Market(port); if (!Supply.TryGet(port, out var row)) continue;
-                    float cap = Economy.Cap(port);
-                    // A good fits only if some other eligible port makes it, and not while this port's own event for it runs (two events would share one
-                    // shortage; a new round of goods can pick it again).
-                    int[] Makers(int g) => ports.Where(p => p != port && Supply.TryGet(p, out var r) && Rules.DemandProducer(r.Production[g])).ToArray();
+                    var m = World.Market(port); if (!MarketEntry.Supply.TryGet(port, out var row)) continue;
+                    float cap = MarketEntry.Economy.Cap(port);
+                    int[] Makers(int g) => ports.Where(p => p != port && MarketEntry.Supply.TryGet(p, out var r) && Rules.DemandProducer(r.Production[g])).ToArray();
                     var fit = goods.Where(g => !s.pickedGoods.Contains(g) && g < m.currentSupply.Length && Rules.DemandFits(row.Production[g], m.currentSupply[g], cap) &&
                         !s.events.Any(e => e.demand == port && e.good == g) && Makers(g).Length > 0).ToArray();
                     if (fit.Length == 0) continue;
                     int good = fit[UnityEngine.Random.Range(0, fit.Length)];
-                    // Its makers not yet picked this round first; when every maker is picked, a maker may repeat.
                     var makers = Makers(good); var producers = makers.Where(free.Contains).ToArray(); if (producers.Length == 0) producers = makers;
                     int producer = producers[UnityEngine.Random.Range(0, producers.Length)];
                     var supplier = World.Market(producer);
                     float target = Rules.DemandTarget(cap), amount = m.currentSupply[good] - target;
                     m.currentSupply[good] = target;
                     float before = supplier.currentSupply[good];
-                    supplier.currentSupply[good] = Rules.ProducerTarget(Economy.Cap(producer), before);
-                    Economy.Refresh(m); Economy.Refresh(supplier);
+                    supplier.currentSupply[good] = Rules.ProducerTarget(MarketEntry.Economy.Cap(producer), before);
+                    MarketEntry.Economy.Refresh(m); MarketEntry.Economy.Refresh(supplier);
                     var e = new DemandEvent { id = ++s.nextId, demand = port, producer = producer, good = good, startDay = day, amount = amount, added = supplier.currentSupply[good] - before };
                     s.events.Add(e); s.pickedGoods.Add(good); s.pickedPorts.Add(port); s.pickedPorts.Add(producer);
                     Plugin.Log?.LogInfo($"Demand event {e.id}: good {good} at port {port} drops to {target} ({amount:F1} short); port {producer} raised to {supplier.currentSupply[good]:F0}, day {day}.");
                     return true;
                 }
-                s.pickedPorts.Clear();   // no unpicked port fits: start the ports' round again (plan: rounds of picking)
+                s.pickedPorts.Clear();
             }
             return false;
         }
-        // A trader learns the events of the reports it carries: a demanding port's report that shows the shortage, or a producing
-        // port's that shows the good in stock.
         internal static void LearnFromReports(BoatState b)
         {
             foreach (var e in Active)
             {
-                int tier = Supply.TryGet(e.producer, out var row) ? row.Tier : 0;
+                int tier = MarketEntry.Supply.TryGet(e.producer, out var row) ? row.Tier : 0;
                 if (b.reports.Any(r => r.supply != null && e.good < r.supply.Length &&
                         (r.port == e.demand && Rules.DemandReported(r.day, r.supply[e.good], e.startDay, r.cap) ||
                          r.port == e.producer && Rules.ProducerReported(r.day, r.supply[e.good], e.startDay, r.cap, tier))) &&
                     !(b.knownEvents ?? (b.knownEvents = new List<int>())).Contains(e.id)) b.knownEvents.Add(e.id);
             }
         }
-        // A trader learns the events of a port it arrives at or leaves (their demanding or producing port).
         internal static void Learn(BoatState b, int port)
         {
             foreach (var e in Active)
                 if ((e.demand == port || e.producer == port) && !(b.knownEvents ?? (b.knownEvents = new List<int>())).Contains(e.id)) b.knownEvents.Add(e.id);
         }
-        // The event a rumour NPC at this port tells (Rules.PickNews).
         internal static DemandEvent News(int port)
         {
             var here = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null; if (!here) return null;
             var list = Active.Where(e => e.demand >= 0 && e.demand < Port.ports.Length && Port.ports[e.demand])
-                .Select(e => (e.id, Port.ports[e.demand].region == here.region, Fleet.Distance(port, e.demand))).ToList();
+                .Select(e => (e.id, Port.ports[e.demand].region == here.region, TraderEntry.Fleet.Distance(port, e.demand))).ToList();
             int id = Rules.PickNews(list, State.heard);
             return Active.FirstOrDefault(e => e.id == id);
         }
-        // Event goods other traders carry to a port (they know what is on the way).
         internal static int InFlight(BoatState self, int port, int good) =>
-            World.State.fleet.Where(o => o != self && o.destination == port).Sum(o => o.goods.Count(g => g == good));
-        // Told of every trader departure and its purpose: 0 normal trade, 1 serving an event, 2 sailing to an event's producer. Set
-        // only by the -DemandStudy suite; null in play.
+            World.State.fleet.Where(o => o != self && o.destination == port && !TraderEntry.Fleet.LaidUp(o)).Sum(o => o.goods.Count(g => g == good));
         internal static Action<BoatState, int> OnDepart;
-        // The event a trader that can't serve from here sails to fetch: one it knows whose producing port it can reach from here and
-        // whose demanding port it can reach from there, with more need than the informed holds already heading to that producer
-        // can carry; the most needed first. canSail(event, from, to): the trader's own route rule for a trip toward that event.
         internal static DemandEvent Fetch(BoatState b, Func<DemandEvent, int, int, bool> canSail)
         {
             if (b.knownEvents == null || b.knownEvents.Count == 0) return null;
@@ -180,14 +164,12 @@ namespace EconomyOverhaul
             {
                 if (!b.knownEvents.Contains(e.id) || e.producer == b.origin || !canSail(e, b.origin, e.producer) || !canSail(e, e.producer, e.demand)) continue;
                 var m = World.Market(e.demand); if (!m) continue;
-                int need = Rules.DemandNeed(m.currentSupply[e.good], InFlight(b, e.demand, e.good), Economy.Cap(e.demand));
-                int heading = World.State.fleet.Where(o => o != b && o.destination == e.producer && o.knownEvents != null && o.knownEvents.Contains(e.id)).Sum(o => o.units);
+                int need = Rules.DemandNeed(m.currentSupply[e.good], InFlight(b, e.demand, e.good), MarketEntry.Economy.Cap(e.demand));
+                int heading = World.State.fleet.Where(o => o != b && o.destination == e.producer && o.knownEvents != null && o.knownEvents.Contains(e.id) && !TraderEntry.Fleet.LaidUp(o)).Sum(o => o.units);
                 if (Rules.DemandFetch(need, heading) && need - heading > most) { most = need - heading; best = e; }
             }
             return best;
         }
-        // The event an informed trader at this port serves first: one whose good it can buy here and whose demanding port it
-        // may sail to, with need left; the most needed first. route(event): whether it may sail from here to that event's demanding port.
         internal static DemandEvent Serve(BoatState b, IslandMarket origin, Func<DemandEvent, bool> route, out int need)
         {
             need = 0; DemandEvent best = null;
@@ -196,22 +178,20 @@ namespace EconomyOverhaul
             {
                 if (!b.knownEvents.Contains(e.id) || e.demand == b.origin || !origin.HasGood(e.good) || !route(e)) continue;
                 var m = World.Market(e.demand); if (!m) continue;
-                int n = Rules.DemandNeed(m.currentSupply[e.good], InFlight(b, e.demand, e.good), Economy.Cap(e.demand));
+                int n = Rules.DemandNeed(m.currentSupply[e.good], InFlight(b, e.demand, e.good), MarketEntry.Economy.Cap(e.demand));
                 if (n > need) { need = n; best = e; }
             }
             return best;
         }
     }
-    // Any sale (player, trader, mission delivery) can lift a demanding port's supply above -20.
     [HarmonyPatch(typeof(IslandMarket), "SellGood")] internal static class DemandSalePatch
     {
         static void Postfix(IslandMarket __instance, int goodIndex) { if (World.Ready && !Startup.Running) Demand.Check(__instance.GetPortIndex(), goodIndex); }
     }
 
-    // ---- The tavern news ----
     public static partial class Rules
     {
-        public const float TavernFoodReach = 10;   // a tavern's own counter: 11-36 spawners within 10 m of every rumour NPC (level files)
+        public const float TavernFoodReach = 10;
         public const string AskButton = "What news of other captains?", GiveButton = "Give food", WhereButton = "And where might I find such goods?", AgeButton = "How old is this news?";
         public static string FoodLine(string food) => "Talk of other captains, is it? That's hungry work. Fetch us a plate of " + food + " and I'll tell you what I hear.";
         private static readonly string[] LocalDemand = {
@@ -235,16 +215,12 @@ namespace EconomyOverhaul
             "This began {3}. Others will beat you to it if you dally. Much obliged for the food!",
             "It started {3}; the first sails are already over the horizon. Fair winds, and thank you kindly for the meal." };
         public static string When(int days) => days <= 0 ? "this very day" : days == 1 ? "but a day ago" : days + " days ago";
-        // The ruler praised in the NPC's own region: the Sultan in Al'Ankh, the Trade Prince in Emerald (Dragon Cliffs), the King in Aestrin.
-        public static string Ruler(int region) => region == 0 ? "Sultan" : region == 1 ? "Trade Prince" : "King";
-        // kind: 0 demand, 1 producer, 2 age; local: the port in the NPC's own region; ruler: his own region's.
+        public static string Ruler(int region) => Content.Ruler(region);
         public static string NewsLine(int kind, bool local, int variant, string port, string good, string region, int days, string ruler = "Sultan")
         {
             var set = kind == 0 ? (local ? LocalDemand : ForeignDemand) : kind == 1 ? (local ? LocalProducer : ForeignProducer) : Age;
             return string.Format(set[((variant % set.Length) + set.Length) % set.Length], port, good, region, When(days), ruler);
         }
-        // Which news: the latest unheard event whose demanding port is in this region, else the closest unheard;
-        // with all heard, the latest local one, else the closest. events: (id, local, distance); returns the id or -1.
         public static int PickNews(IList<(int id, bool local, double distance)> events, ICollection<int> heard)
         {
             int Pick(IEnumerable<(int id, bool local, double distance)> from)
@@ -264,7 +240,6 @@ namespace EconomyOverhaul
         }
     }
 
-    // One rumour NPC's talk: its button (a clone of the drink button aimed at this component), the food asked for, the event told.
     internal sealed class DemandTalk : MonoBehaviour, IGPButton
     {
         internal enum Step { None, Asking, WaitFood, FoodHere, Where, Age }
@@ -281,23 +256,17 @@ namespace EconomyOverhaul
             var drink = dude.drinkButton;
             button = Instantiate(drink, drink.transform.parent); button.name = "economic news button";
             var size = drink.GetComponent<BoxCollider>() ? drink.GetComponent<BoxCollider>().size.y * drink.transform.localScale.y : .2f;
-            // In the drink button's place, just under the bubble; one slot lower only while the drink button shows too (always one slot lower, it
-            // stands far from the bubble once the drink button is gone).
             atDrink = drink.transform.localPosition; belowDrink = atDrink - drink.transform.localRotation * Vector3.up * size * 1.3f;
             button.transform.localPosition = atDrink;
-            // The game's button activates the first IGPButton on its target (GPButtonInterface.OnActivate): on the NPC's own object that is
-            // TavernRumorsDude (its drink), so the clone targets itself, where DemandButton passes the click to this talk.
             var hook = button.GetComponentInChildren<GPButtonInterface>(true);
             if (hook) { hook.gameObject.AddComponent<DemandButton>().talk = this; hook.onActivateInterface = hook.gameObject; }
             label = button.GetComponentInChildren<TextMesh>(true);
             button.SetActive(false);
         }
         private Vector3 plateScale, labelScale, atDrink, belowDrink;
-        // Talkative NPCs: a rumour NPC hit until his mood is low says "You owe me a drink." and gives no talk; our button hides while he says it
-        // (read from the game's own text, no reference to that mod) and the step reached shows again once he speaks otherwise.
         internal const string OwedLine = "You owe me a drink.";
         private bool owedHidden;
-        private bool Owed => dude.text && dude.text.text != null && dude.text.text.Trim() == OwedLine;
+        private bool Owed { get { var t = dude.text ? dude.text.text : null; if (t == null) return false; int a = 0, b = t.Length; while (a < b && char.IsWhiteSpace(t[a])) a++; while (b > a && char.IsWhiteSpace(t[b - 1])) b--; return b - a == OwedLine.Length && string.CompareOrdinal(t, a, OwedLine, 0, b - a) == 0; } }
         private void LateUpdate()
         {
             if (owedHidden && !Owed) { owedHidden = false; if (dude.speechUI && dude.speechUI.activeInHierarchy) Returned(); }
@@ -306,7 +275,6 @@ namespace EconomyOverhaul
             var at = dude.drinkButton.activeSelf ? belowDrink : atDrink;
             if (button.transform.localPosition != at) button.transform.localPosition = at;
         }
-        // The drink button's plate fits its short label: widened to fit ours (the label kept its own shape), the collider with it.
         internal void Show(string text)
         {
             Build(); if (!button) return;
@@ -314,7 +282,6 @@ namespace EconomyOverhaul
             button.transform.localScale = plateScale; if (label) { label.transform.localScale = labelScale; label.text = text; }
             button.SetActive(true);
             var shape = label ? label.GetComponent<Renderer>() : null; if (!shape || !label.transform.IsChildOf(button.transform)) return;
-            // Widths across the bubble (its right, as the player sees it), the plate's from its own renderers.
             Vector3 across = dude.speechUI.transform.right;
             float Width(Bounds b) => Mathf.Abs(b.size.x * across.x) + Mathf.Abs(b.size.y * across.y) + Mathf.Abs(b.size.z * across.z);
             var plates = button.GetComponentsInChildren<Renderer>(true).Where(r => r != shape && !r.GetComponent<TextMesh>()).ToArray();
@@ -329,7 +296,6 @@ namespace EconomyOverhaul
         }
         internal void Hide() { if (button) button.SetActive(false); }
         internal void Say(string text) { if (dude.text) dude.text.text = Rules.Wrap(text); dude.speechUI.SetActive(true); }
-        // The game's buttons call this (GPButtonInterface).
         public void Activate()
         {
             UISoundPlayer.instance.PlayUISound(UISounds.smallPop, .75f, 1f);
@@ -346,8 +312,6 @@ namespace EconomyOverhaul
             Say(Rules.FoodLine(pick ? pick.name : "something hot"));
             step = Step.WaitFood; Hide();
         }
-        // Food sold at this tavern's counter (spawners within 10 m of him), else anywhere in his scene; walked from the scene's own roots (a
-        // scene-wide object search can crash the game natively).
         private List<ShipItemFood> Foods(bool counter)
         {
             var result = new List<ShipItemFood>();
@@ -385,9 +349,7 @@ namespace EconomyOverhaul
             return Rules.NewsLine(kind, local, UnityEngine.Random.Range(0, 3), there ? there.GetPortName() : "a far port", good,
                 there ? BookUI.RegionName((int)there.region) : "abroad", GameState.day - told.startDay, Rules.Ruler(here ? (int)here.region : 0));
         }
-        // The player went away: the button hides with the speech; the food asked for stays asked for.
         internal void Left() { Hide(); owedHidden = false; if (step == Step.FoodHere) { food = null; step = Step.WaitFood; } }
-        // Back: the button of the step reached shows again (after a drink too); food asked for and already lying by him counts as brought.
         internal void Returned()
         {
             if (step == Step.Asking) Show(Rules.AskButton);
@@ -401,27 +363,24 @@ namespace EconomyOverhaul
             }
         }
     }
-    // The news button's own target (GPButtonInterface): the click goes to the talk, not to the NPC's drink.
     internal sealed class DemandButton : MonoBehaviour, IGPButton
     {
         internal DemandTalk talk;
         public void Activate() { if (talk) talk.Activate(); }
     }
-    [HarmonyPatch(typeof(TavernRumorsDude), "ClickDrinkButton")] internal static class DemandAskPatch
+    internal static class DemandAskPatch
     {
-        static void Prefix(ShipItemBottle ___currentDrink, out bool __state) => __state = ___currentDrink;
-        // Only when the game's own method ran (__runOriginal, as every prefix left it: HarmonyX gives a postfix the final value): Talkative NPCs'
-        // prefix takes an "owed" drink and skips the method, with no rumour, so no news button then.
-        static void Postfix(TavernRumorsDude __instance, ShipItemBottle ___currentDrink, bool __state, bool __runOriginal)
+        internal static void Prefix(ShipItemBottle ___currentDrink, out bool __state) => __state = ___currentDrink;
+        internal static void Postfix(TavernRumorsDude __instance, ShipItemBottle ___currentDrink, bool __state, bool __runOriginal)
         {
-            if (!__runOriginal || !__state || ___currentDrink || !World.Ready || !Demand.Active.Any()) return;   // a drink was taken; there is news
+            if (!__runOriginal || !__state || ___currentDrink || !World.Ready || !Demand.Active.Any()) return;
             var talk = DemandTalk.For(__instance);
             if (talk.step == DemandTalk.Step.None || talk.step == DemandTalk.Step.Asking) { talk.step = DemandTalk.Step.Asking; talk.Show(Rules.AskButton); }
         }
     }
-    [HarmonyPatch(typeof(TavernRumorsDude), "OnTriggerEnter")] internal static class DemandFoodPatch
+    internal static class DemandFoodPatch
     {
-        static void Postfix(TavernRumorsDude __instance, Collider other)
+        internal static void Postfix(TavernRumorsDude __instance, Collider other)
         {
             var talk = __instance.GetComponent<DemandTalk>(); if (!talk) return;
             var food = other.GetComponent<ShipItemFood>(); if (food) { talk.FoodArrived(food); return; }
