@@ -35,6 +35,9 @@
 - Deft Hand: Make compatible with wood pole use
 - Talkative NPC: Make compatible with tavern sailor changes
 - Better Port: Compatible with newly added island.
+- Tamarack Island: compatible with newly added island.
+- Scramble sea: Visible trader still show up, background speed depends on map size
+- Sail Damage: Rental Ship will charge for repairing sails
 
 # Full Feature
 ## Port Capacity and Port production
@@ -104,7 +107,7 @@
       - Sanbuq: Single big lateen
       - Brig: Carrack without jibs and stays
       - Junk: Junk gaff schooner.
-    - Heavy local trader: Aestrin only, 2 boat. Used for transporting heavy cargo. Move at 4.5 knots. Stop at port for 24h. 
+    - Heavy local trader: Aestrin only, 2 boat. Used for transporting heavy cargo. Move at 4 knots. Stop at port for 24h. 
       - Brig, 3 masts Schooner with dirty sail.
     - FFL-EA trader: it trade between FFL and EA, only 1. Move at 6 knots. Stop at port for 6.5h. 
       - Junk, All junk square, blue lantern.
@@ -117,9 +120,9 @@
       - Sanbuq: Topsail cutter, Double Fin sail, high gaff schooner.
       - Brig: Brigantine, Snow, Polacre
       - Junk: Ketch cutter, Xebec, Junk carrack.
-    - Chronos Trader: Trade between 3 main city and Chronos. Move at 8.5 knots. Stop at port for 24h.
+    - Chronos Trader: Trade between 3 main city and Chronos. Move at 8.5 knots. Stop at port for 48h.
       - Regional big ship. Aestrin Chronos trader use brig with fully rigged sail plan.
-    - Total 51 boat, compare to vanilla's 36 boat
+    - Total 53 boat, compare to vanilla's 36 boat
 - All trader speed is faster, but wait in port longer.
 - On trader's deck they will show the one cargo they carry the most, so you can take a guess what they are shipping.
 - Between traders there is no collision, but they will collide with player ship.
@@ -187,12 +190,12 @@
 - Cart Contract: Cart service become free in office's port. Include the service from trade book. There will be a new cart guy show up beside your office.
 - Trade fleet: Require Shipwright and Transportation mod 0.2.0 or higher. Manage at office UI.
   - Assign ships in your storage to your trader fleet, assign it's route and it earn gold for you
-    - Only built copy can be assign, you cannot assign original vanilla ship as trader.
   - It will become new visible trader on map, and it will look like how your donated ship is.
     - Fisherman's Staysail is not supported, since it require custom script that trader don't know how to use.
   - There will be a short freeze when new trader is created (game adding new ship).
   - Each office can support 3 ship. So each region could get 6 ship total.
   - There will be a new tab in treasury UI to see trade fleet's statistic.
+  - If you put modded sail on trader and remove mod later, that trader will be dismiss automatically.
 - Local office cooperation: Add trade book to your office
   - Everything this port produce will be 10% cheaper if you buy from here (it still spawn at other office's spawning area). 
   - You cannot sell back the goods you bought here to local port.
@@ -298,7 +301,7 @@
   - You can still drink 100% water damage alcohol and water, you will be fine.
 - When water level in ship pass 15% of the cargo height, it will count as soaked and start damaging the cargo.
   - This means smaller cargo is more easily to get damage, also this means you can avoid this by elevated the cargo.
-  - Water level over 5% don't increase damage rate. Soaking damage rate is fixed.
+  - Water level over 15% don't increase damage rate. Soaking damage rate is fixed.
 - After 10% of water damage, your cargo will start having water stain, that's your visual cue that your cargo start decreasing value.
 - Water damage will also deepen your cargo's crate color.
 - Wetted cargo can be dried. As long as it's water damage is below 80% (include 80%). It can be dried back up to 20%
@@ -310,7 +313,7 @@
 - Drying requires you to place cargo under open sky. Under full open sky and clear weather, every in game day will dry 30% of water damage.
   - If the cargo is covered by something on top of it partially, it will still dry, but slower.
   - Fully covered cargo (either by other cargo, or by the ship structure) will not dry.
-  - Cargo that have water touching it but below it's 5% height will also not dry.
+  - Cargo that have water touching it but below it's 15% height will also not dry.
 - Rain will damage uncovered cargo. Partially covered cargo still get rain damage, but at slower speed.
   - If you are on small ship that don't have many hull structure to provide cover. Put things on top of cargo to cover it also work.
 - The speed that cargo get damage is tied to rain intensity. Inside the storm and at the outskirt of storm will have diffent water damage rate.
@@ -355,7 +358,7 @@
 ## Canvas pack for rain shelter
 <img width="1536" height="864" alt="image" src="https://github.com/user-attachments/assets/544e796a-4dce-4e3e-b087-f69c2185ec88" />
 
-- Canvas pack now sold at every vendor that also sell oakum
+- Canvas pack now sold at every vendor that also sell oakum. You also start with one old canvas pack that only last for 2 days.
 - When holding the pack, you can aim at ship's fixed surface and line(shroud/stay), or any item you hammered on board, it will show green shadow as tying spot.
 - Press R to set the tying spot of the tarp(minimum 3), then press E to make the tarp.
 - Order of assigning spot matter, rope will be run through according to your order, this is made so you can make irregular shape.
@@ -449,9 +452,11 @@
 - Fragile cargo damage: Toggle on/off. Default on.
 - Fragile cargo hint: default on.
 - Tarp Wearing: make tarp wear across 10 days. Default on.
+- Tarp color: select next color you want to assign, with a custom color option(hexcode needed)
 - Visible Trader: toggle on/off.
 - Uninstall preparation: Click this before you remove this mod mid-save.
 - Blue outline for wet cargo: toggle on/off.
+- Yellow outline for drying cargo: toggle on/off
 - Plank hammer time: 0s - 20s. Default 20s.
 - Plank repair amount: fixing fee equivelent(default) or x% per plank(slider).
 - Plank/pole dimension adjustment hotkey change
