@@ -130,6 +130,55 @@ namespace EconomyOverhaul
             result[roll() < .5 || others.Length == 0 ? pristine : Pick(others)] |= MissionModifier.Rush;
             return result;
         }
+        public const MissionModifier DayModifiers = MissionModifier.Bulk | MissionModifier.Pristine | MissionModifier.Rush;
+        public const int PickTaken = 16;
+        public static int ModifierSeed(int day, int port, int level, bool world) => unchecked((((527 + day) * 31 + port) * 31 + level) * 31 + (world ? 2 : 1));
+        public static double DayChance(int day, int port, int destination, int good)
+        {
+            unchecked
+            {
+                uint h = 2166136261;
+                h = (h ^ (uint)day) * 16777619; h = (h ^ (uint)port) * 16777619; h = (h ^ (uint)destination) * 16777619; h = (h ^ (uint)good) * 16777619;
+                h ^= h >> 15; h *= 2246822519; h ^= h >> 13; h *= 3266489917; h ^= h >> 16;
+                return (h >> 8) / 16777216.0;
+            }
+        }
+        public static int PickKey(int destination, bool world) => destination * 2 + (world ? 1 : 0);
+        public static int[] AddPicks(int[] picks, bool world, int[] destinations, int[] goods, MissionModifier[] rolled)
+        {
+            var next = new List<int>(picks ?? new int[0]);
+            for (int i = 0; i < rolled.Length; i++)
+                if ((rolled[i] & DayModifiers) != 0) { next.Add(PickKey(destinations[i], world)); next.Add(goods[i]); next.Add((int)(rolled[i] & DayModifiers)); }
+            return next.ToArray();
+        }
+        public static MissionModifier[] ApplyPicks(int[] picks, bool world, int[] destinations, int[] goods, bool[] doublable)
+        {
+            var result = new MissionModifier[destinations.Length];
+            if (picks == null) return result;
+            for (int p = 0; p + 2 < picks.Length; p += 3)
+            {
+                if ((picks[p + 2] & PickTaken) != 0) continue;
+                for (int i = 0; i < destinations.Length; i++)
+                {
+                    if (picks[p] != PickKey(destinations[i], world) || picks[p + 1] != goods[i]) continue;
+                    var m = (MissionModifier)picks[p + 2] & DayModifiers;
+                    if (doublable != null && !doublable[i]) m &= ~MissionModifier.Bulk;
+                    result[i] |= m;
+                }
+            }
+            return result;
+        }
+        public static int[] TakePick(int[] picks, bool world, int destination, int good)
+        {
+            if (picks == null) return null;
+            int key = PickKey(destination, world);
+            for (int p = 0; p + 2 < picks.Length; p += 3)
+                if (picks[p] == key && picks[p + 1] == good && (picks[p + 2] & PickTaken) == 0)
+                {
+                    var next = (int[])picks.Clone(); next[p + 2] |= PickTaken; return next;
+                }
+            return picks;
+        }
 
         public static float FragileOdds(int good) => Content.Good(good)?.FragileOdds ?? 0f;
         public const int FragileRuinedRep = -100;
@@ -384,6 +433,11 @@ namespace EconomyOverhaul
             }
             Board.Changed();
             int port = m.originPort.portIndex; bool worldTab = sources.TryGetValue(m, out bool fromWorld) ? fromWorld : m.distance >= 140;
+            if (offerModifiers.TryGetValue(m, out var taken) && (taken & Rules.DayModifiers) != 0 && MarketEntry.Supply.Contains(port))
+            {
+                var s = World.MarketData(port);
+                if (s.modifierDay == GameState.day) s.modifierPicks = Rules.TakePick(s.modifierPicks, worldTab, m.destinationPort.portIndex, GoodIndex(m));
+            }
             var lists = new[] { port * 2 + (worldTab ? 1 : 0), port * 2 + (worldTab ? 0 : 1) }.Where(offers.ContainsKey).Select(k => offers[k]).ToArray();
             foreach (var list in lists)
                 list.RemoveAll(x => x == null || x.originPort == m.originPort && x.destinationPort == m.destinationPort && x.goodPrefab == m.goodPrefab);
@@ -601,16 +655,26 @@ namespace EconomyOverhaul
             return result;
         }
         private static int GoodIndex(Mission m) => PrefabsDirectory.ItemToGoodIndex(m.goodPrefab.GetComponent<SaveablePrefab>().prefabIndex);
-        private static void ApplyModifiers(int[] warehouse, List<Mission> list, int level)
+        private static void ApplyModifiers(int[] warehouse, List<Mission> list, int level, bool world, int port)
         {
             var categories = list.Select(Category).ToArray();
             var damageable = list.Select(x => !Postal(x) && !WaterEntry.CargoCondition.WaterProof(GoodIndex(x))).ToArray();
             var doublable = list.Select(x => !Postal(x) && Rules.BulkDoubles(x.goodCount, warehouse.Count(w => w == GoodIndex(x)))).ToArray();
-            var rolled = Rules.RollModifiers(categories, damageable, level, () => UnityEngine.Random.value, doublable);
+            var destinations = list.Select(x => x.destinationPort.portIndex).ToArray(); var goods = list.Select(GoodIndex).ToArray();
+            var s = World.MarketData(port); int day = GameState.day, tab = world ? 2 : 1;
+            if (s.modifierDay != day || s.modifierLevel != level) { s.modifierDay = day; s.modifierLevel = level; s.modifierTabs = 0; s.modifierPicks = null; }
+            MissionModifier[] rolled;
+            if ((s.modifierTabs & tab) == 0)
+            {
+                var random = new System.Random(Rules.ModifierSeed(day, port, level, world));
+                rolled = Rules.RollModifiers(categories, damageable, level, random.NextDouble, doublable);
+                s.modifierPicks = Rules.AddPicks(s.modifierPicks, world, destinations, goods, rolled); s.modifierTabs |= tab;
+            }
+            else rolled = Rules.ApplyPicks(s.modifierPicks, world, destinations, goods, doublable);
             for (int i = 0; i < list.Count; i++)
             {
                 var mission = list[i]; var c = categories[i]; var mods = rolled[i];
-                if (Settings.FragileEnabled && !Postal(mission) && Rules.FragileOdds(GoodIndex(mission)) is var odds && (odds >= 1 || odds > 0 && UnityEngine.Random.value < odds))
+                if (Settings.FragileEnabled && !Postal(mission) && Rules.FragileOdds(goods[i]) is var odds && (odds >= 1 || odds > 0 && Rules.DayChance(day, port, destinations[i], goods[i]) < odds))
                     mods |= MissionModifier.Fragile;
                 if (mods == MissionModifier.None) continue;
                 if ((mods & MissionModifier.Bulk) != 0)
@@ -677,7 +741,7 @@ namespace EconomyOverhaul
             if (unworthy.Count > 0) list = list.Where(x => !unworthy.Contains(x)).ToList();
             var keep = Rules.KeepOffersByPay(list.Select(x => x.pricePerKm).ToArray(), list.Select(Postal).ToArray(), Rules.MissionListCap);
             list = list.Where((x, i) => keep[i]).ToList();
-            ApplyModifiers(warehouse, list, level);
+            ApplyModifiers(warehouse, list, level, world, origin.portIndex);
             foreach (var mission in list)
             {
                 mission.totalPrice = CurrencyMarket.instance.GetSellPriceInCurrency((Currency)mission.destinationPort.region, mission.totalPrice, false);

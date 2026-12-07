@@ -1949,7 +1949,7 @@ namespace EconomyOverhaul
                     if (!own.TryGetValue(mats[i], out var m))
                     {
                         m = new Material(mats[i]); m.name = mats[i].name + " (trader)"; own[mats[i]] = m;
-                        if (stock) CustomShipPaintCompat.Unswap(m);
+                        if (stock) WoodEntry.CustomShipPaintCompat.Unswap(m);
                     }
                     mats[i] = m; changed = true;
                 }
@@ -1971,11 +1971,11 @@ namespace EconomyOverhaul
         }
         internal static void Unpaint()
         {
-            var before = CustomShipPaintCompat.Before; HashSet<Transform> roots = null;
+            var before = WoodEntry.CustomShipPaintCompat.Before; HashSet<Transform> roots = null;
             foreach (var t in TraderHulls.templates.Values)
             {
                 if (t.Fleet || !t.Root) continue;
-                CustomShipPaintCompat.Unswap(t.Root);
+                WoodEntry.CustomShipPaintCompat.Unswap(t.Root);
                 if (before != null && before.Count > 0) (roots ?? (roots = new HashSet<Transform>())).Add(t.Root.transform);
             }
             if (roots == null) return;
@@ -2801,7 +2801,7 @@ namespace EconomyOverhaul
         private static void DropPaint(FleetJob job) { foreach (var m in job.Paint) if (m) Object.Destroy(m); job.Paint.Clear(); }
         private static GameObject FleetClone(PurchasableBoat original, List<Transform> wheels, List<Material> paint, out string report)
         {
-            var c = Object.Instantiate(original.gameObject, TraderHulls.holder.transform, true); c.name = original.gameObject.name + " (fleet clone)"; MarkFleetClone(c); c.SetActive(true);
+            var c = Object.Instantiate(original.gameObject, TraderHulls.holder.transform, true); c.name = original.gameObject.name + Rules.FleetCloneMark; MarkFleetClone(c); c.SetActive(true);
             var root = c.transform; var done = new List<string>();
             var paper = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(original) as GameObject;
             done.Add("signs " + (HullStrip.DropPaper(c, original.transform, paper) ? "off" : "none"));
@@ -3055,46 +3055,6 @@ namespace EconomyOverhaul
             if (angles > 0) put.Add(angles + (angles == 1 ? " angle" : " angles"));
             if (flips > 0) put.Add(flips + (flips == 1 ? " jib side" : " jib sides"));
             return put.Count > 0 ? string.Join(", ", put.ToArray()) : null;
-        }
-    }
-
-    internal static class CustomShipPaintCompat
-    {
-        internal const string Guid = "local.customshippaint";
-        internal static Dictionary<Texture, Texture> Swapped;
-        internal static Dictionary<Renderer, Material[]> Before;
-        internal static void Install(Harmony harmony)
-        {
-#pragma warning disable SW016
-            if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info?.Instance == null) return;
-#pragma warning restore SW016
-            var type = info.Instance.GetType();
-            var scan = AccessTools.Method(type, "Scan"); var overrides = AccessTools.Method(type, "ScanOverrides");
-            var swapped = AccessTools.Field(type, "_origOf")?.GetValue(info.Instance) as Dictionary<Texture, Texture>;
-            var before = AccessTools.Field(type, "_origMats")?.GetValue(info.Instance) as Dictionary<Renderer, Material[]>;
-            if (scan?.ReturnType != typeof(bool) || overrides?.ReturnType != typeof(bool) || swapped == null || before == null)
-            { Plugin.Log?.LogWarning("Custom Ship Paint compatibility unavailable: its scans or maps changed; the visible traders show its paint."); return; }
-            Swapped = swapped; Before = before;
-            var post = new HarmonyMethod(typeof(CustomShipPaintCompat), nameof(Scanned));
-            harmony.Patch(scan, postfix: post); harmony.Patch(overrides, postfix: post);
-            Plugin.Log?.LogInfo("Custom Ship Paint compatibility: the visible traders keep the game's paint, the trade fleet's ships its own.");
-        }
-        private static void Scanned(bool __result)
-        {
-            if (!__result) return;
-            try { HullStrip.Unpaint(); }
-            catch (Exception e) { Plugin.Log?.LogWarning("Custom Ship Paint compatibility: the visible traders' paint not put back (" + e.Message + ")."); }
-        }
-        internal static void Unswap(GameObject root)
-        {
-            if (Swapped == null || Swapped.Count == 0 || !root) return;
-            var seen = new HashSet<Material>();
-            foreach (var r in root.GetComponentsInChildren<Renderer>(true)) foreach (var m in r.sharedMaterials) if (m && seen.Add(m)) Unswap(m);
-        }
-        internal static void Unswap(Material m)
-        {
-            if (Swapped == null || Swapped.Count == 0) return;
-            foreach (var name in m.GetTexturePropertyNames()) { var tex = m.GetTexture(name); if (tex && Swapped.TryGetValue(tex, out var game) && game) m.SetTexture(name, game); }
         }
     }
 

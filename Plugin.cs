@@ -574,7 +574,7 @@ namespace EconomyOverhaul
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.2.3";
+        public const string Version = "1.2.4";
         internal const string Namespace = "EconomyOverhaul";
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -601,7 +601,7 @@ namespace EconomyOverhaul
                 catch (Exception e) { Logger.LogWarning("Virtual Crew compatibility unavailable: " + e.Message); }
                 try { PostalBoardCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("Postal Expansion board compatibility unavailable: " + e.Message); }
-                try { CustomShipPaintCompat.Install(harmony); }
+                try { CustomShipPaintCompat.AfterScan = HullStrip.Unpaint; CustomShipPaintCompat.Install(harmony, "planks, poles and the visible traders (the trade fleet's ships keep its look)"); }
                 catch (Exception e) { Logger.LogWarning("Custom Ship Paint compatibility unavailable: " + e.Message); }
                 try { OfficeCarts.FindModScenes(); }
                 catch (Exception e) { Logger.LogWarning("Custom Island API's island scenes unavailable: " + e.Message); }
@@ -882,14 +882,18 @@ namespace EconomyOverhaul
     {
         internal static ConfigEntry<bool> WaterDamage, WaterDamageHint, CoverHint, TarpWear, CargoDamageHint, FragileCargo;
         internal static ConfigEntry<string> TarpColour, TarpColourCode;
+        internal static ConfigEntry<string> PlankTexture, PlankColour, PlankColourCode;
+        internal static ConfigEntry<string> PoleTexture, PoleColour, PoleColourCode;
         internal static bool FragileEnabled => FragileCargo?.Value ?? true;
         internal static bool CoverHintEnabled => CoverHint?.Value ?? false;
         internal static bool CargoDamageHintEnabled => CargoDamageHint?.Value ?? true;
-        internal static ConfigEntry<KeyboardShortcut> BraceKey;
+        internal static ConfigEntry<KeyboardShortcut> BraceKey, PuntKey, SnapKey;
         internal static ConfigEntry<KeyboardShortcut> PoleLongerKey, PoleShorterKey, PoleThickerKey, PoleThinnerKey,
             PlankLongerKey, PlankShorterKey, PlankWiderKey, PlankNarrowerKey, PlankThickerKey, PlankThinnerKey;
         internal static ConfigEntry<bool> ShowRodWeight;
         internal static bool RodWeightShown => ShowRodWeight?.Value ?? false;
+        internal static ConfigEntry<float> PlankWeight, PoleWeight;
+        internal static ConfigEntry<bool> PalletNailToSnap, CargoNailToMove, JoinSideBySide;
         internal enum PlankCount { FeeEquivalent, FixedHalfPercent }
         internal static ConfigEntry<int> HammerTime;
         internal static ConfigEntry<PlankCount> PlanksNeeded;
@@ -982,6 +986,8 @@ namespace EconomyOverhaul
             PoleShorterKey = Key("Wood pole", "Shorter key", KeyCode.E, "Decrease length", 4, "Shorten a held or attached (not nailed) pole by 0.1 m.");
             PoleThickerKey = Key("Wood pole", "Thicker key", KeyCode.O, "Increase thickness", 3, "Thicken a held or attached (not nailed) pole.");
             PoleThinnerKey = Key("Wood pole", "Thinner key", KeyCode.L, "Decrease thickness", 2, "Thin a held or attached (not nailed) pole.");
+            PuntKey = Key("Wood pole", "Punt mode key", KeyCode.P, "Punt mode key", 1, "Hold a pole upright to punt: Q forward, R back.");
+            SnapKey = Key("Wood pole", "Snap key", KeyCode.LeftShift, "Snap key", 1, "Hold to snap a plank or pole you place to a placed one beside it or end to end.");
             PlankLongerKey = Key("Wood plank", "Longer key", KeyCode.Q, "Increase length", 6, "Lengthen a plank being placed or attached (not nailed) by 0.1 m.");
             PlankShorterKey = Key("Wood plank", "Shorter key", KeyCode.E, "Decrease length", 5, "Shorten a plank being placed or attached (not nailed) by 0.1 m.");
             PlankWiderKey = Key("Wood plank", "Wider key", KeyCode.O, "Increase width", 4, "Widen a plank being placed or attached (not nailed) by 0.05 m.");
@@ -990,6 +996,11 @@ namespace EconomyOverhaul
             PlankThinnerKey = Key("Wood plank", "Thinner key", KeyCode.K, "Decrease thickness", 1, "Thin a plank being placed or attached (not nailed) by 0.05 m.");
             ShowRodWeight = config.Bind("Wood pole", "Show pole and plank weight", false,
                 "Show a held pole's or plank's weight.");
+            PoleTexture = config.Bind("Wood pole", "Pole texture", Rules.PlankDefault, new ConfigDescription("", null, new ConfigurationManagerAttributes { CustomDrawer = PlankLooks.DrawPoleTexture }));
+            PoleColour = config.Bind("Wood pole", "Pole color", Rules.PlankDefault, new ConfigDescription("", null, new ConfigurationManagerAttributes { CustomDrawer = PlankLooks.DrawPoleColour }));
+            PoleColourCode = config.Bind("Wood pole", "Pole color code", "#FFFFFF", new ConfigDescription(
+                "#RRGGBB for Custom Color.",
+                null, new ConfigurationManagerAttributes { Browsable = false }));
             HammerTime = config.Bind("Wood plank", "Hammering time", 20, new ConfigDescription(
                 "Seconds to hammer in one plank. Halved on a caulked hull.",
                 new AcceptableValueRange<int>(0, 20)));
@@ -999,6 +1010,25 @@ namespace EconomyOverhaul
             PlankRepairPercent = config.Bind("Wood plank", "Hull repaired per plank", .5f, new ConfigDescription(
                 "Hull % one plank repairs on Fixed.",
                 new AcceptableValueRange<float>((float)Rules.PlankRepairLeast, (float)Rules.PlankRepairMost), new ConfigurationManagerAttributes { Browsable = false }));
+            PlankTexture = config.Bind("Wood plank", "Plank texture", Rules.PlankDefault, new ConfigDescription("", null, new ConfigurationManagerAttributes { CustomDrawer = PlankLooks.DrawTexture }));
+            PlankColour = config.Bind("Wood plank", "Plank color", Rules.PlankDefault, new ConfigDescription("", null, new ConfigurationManagerAttributes { CustomDrawer = PlankLooks.DrawColour }));
+            PlankColourCode = config.Bind("Wood plank", "Plank color code", "#FFFFFF", new ConfigDescription(
+                "#RRGGBB for Custom Color.",
+                null, new ConfigurationManagerAttributes { Browsable = false }));
+            PlankWeight = config.Bind("Wood plank", "Plank weight", Rules.PlankMass0, new ConfigDescription(
+                "Weight of a shop-size plank. Other sizes scale by volume.",
+                new AcceptableValueRange<float>(Rules.WoodLeast, Rules.PlankWeightMost), new ConfigurationManagerAttributes { CustomDrawer = WoodWeights.DrawPlank }));
+            PoleWeight = config.Bind("Wood pole", "Pole weight", Rules.PoleLbPerMetre, new ConfigDescription(
+                "Weight per meter of pole. Thicker poles weigh more.",
+                new AcceptableValueRange<float>(Rules.WoodLeast, Rules.PoleWeightMost), new ConfigurationManagerAttributes { CustomDrawer = WoodWeights.DrawPole }));
+            JoinSideBySide = config.Bind("Wood plank", "Join side by side", true,
+                "Pick up planks or poles nailed side by side together.");
+            PlankWeight.SettingChanged += (s,e) => WoodWeights.Changed();
+            PoleWeight.SettingChanged += (s,e) => WoodWeights.Changed();
+            PalletNailToSnap = config.Bind("Wood pallet", "Pallet must be nailed to snap cargo", true,
+                "Off: cargo also snaps onto a pallet that isn't nailed.");
+            CargoNailToMove = config.Bind("Wood pallet", "Cargo must be nailed to move with pallet", true,
+                "Off: a picked-up pallet carries all its snapped cargo.");
             TarpWear = config.Bind("Canvas", "Tarp wearing", true,
                 "Tied tarps lose 10 health a day and tear at 0. Off: wear pauses.");
             WaterDamage.SettingChanged += (s,e) => { foreach(var c in CargoCondition.Active) c.RefreshSettings(); };
@@ -2523,7 +2553,7 @@ namespace EconomyOverhaul
         internal static readonly Action<int>[] ReportDay = { Demand.Midnight, Office.Midnight };
         internal static readonly Action[] Frame =
         {
-            WoodPlanks.Tick, RentalSign.Poll, OfficeSites.Poll, () => { if (!Startup.Running) Packs.Poll(); },
+            WoodPlanks.Tick, KnotNails.Tick, RentalSign.Poll, OfficeSites.Poll, () => { if (!Startup.Running) Packs.Poll(); },
             () => { if (Startup.IsPreparing) Startup.Pump(); else { World.Tick(); TradeBook.Watch(); } }, Startup.SaveWhenReady, World.SaveRetryTick, VisibleTraders.Update
         };
         internal static readonly Action[] Uninstall =
@@ -2598,7 +2628,7 @@ namespace EconomyOverhaul
         [HarmonyPatch(typeof(GoPointerButton), "OnAltActivate", new[] { typeof(GoPointer) })] internal static class GoPointerButtonOnAltActivate
         {
             static bool Prefix(GoPointerButton __instance, GoPointer activatingPointer) => TarpTiePatch.Prefix(__instance, activatingPointer);
-            static void Postfix(GoPointerButton __instance, GoPointer activatingPointer) { UnbundlePatch.Postfix(__instance, activatingPointer); PalletItemSnapPatch.Postfix(__instance, activatingPointer); }
+            static void Postfix(GoPointerButton __instance, GoPointer activatingPointer) { UnbundlePatch.Postfix(__instance, activatingPointer); PalletItemSnapPatch.Postfix(__instance, activatingPointer); PlankStepPatch.Postfix(__instance, activatingPointer); }
         }
         [HarmonyPatch(typeof(GoPointer), "DropItem")] internal static class GoPointerDropItem
         {
@@ -2627,6 +2657,10 @@ namespace EconomyOverhaul
         {
             static void Prefix(PickupableItem item) => CoverPickupPatch.Prefix(item);
             [HarmonyAfter(DeftHands.Guid)] static void Postfix(GoPointer __instance, PickupableItem item) { PoleDeftPickupPatch.Postfix(item); PackHoldPatch.Postfix(__instance, item); }
+        }
+        [HarmonyPatch(typeof(IslandMarketWarehouseArea), "IsGoodValid")] internal static class IslandMarketWarehouseAreaIsGoodValid
+        {
+            static void Postfix(IslandMarketWarehouseArea __instance, Good good, ref bool __result, bool __runOriginal) { if (__runOriginal) WarehouseReachPatch.Postfix(__instance, good, ref __result); OpenedCargoMarketPatch.Postfix(good, ref __result);}
         }
         [HarmonyPatch(typeof(ItemRigidbody), "FixedUpdate")] internal static class ItemRigidbodyFixedUpdate
         {
@@ -2688,7 +2722,7 @@ namespace EconomyOverhaul
         [HarmonyPatch(typeof(SaveablePrefab), "Load")] internal static class SaveablePrefabLoad
         {
             static void Prefix(SavePrefabData data) => OfficeCartLoadPatch.Prefix(data);
-            static void Postfix(SaveablePrefab __instance) { PlankLoadPatch.Postfix(__instance); CargoLoadPatch.Postfix(__instance); }
+            static void Postfix(SaveablePrefab __instance, SavePrefabData data) { PlankLoadPatch.Postfix(__instance, data); CargoLoadPatch.Postfix(__instance); }
         }
         [HarmonyPatch(typeof(ShipItem), "DestroyItem")] internal static class ShipItemDestroyItem
         {
@@ -2710,8 +2744,20 @@ namespace EconomyOverhaul
         {
             [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyBefore("com.dizzy.sailwind.nudge")]
             static void PrefixFirst(ShipItemHammer __instance, out ShipItem __state) => TarpUnnailPatch.Prefix(__instance, out __state);
-            static bool Prefix(ShipItemHammer __instance, bool __runOriginal) => PlankHammerPatch.Prefix(__instance, __runOriginal);
+            static bool Prefix(ShipItemHammer __instance, bool __runOriginal)
+            {
+                bool run = PlankHammerPatch.Prefix(__instance, __runOriginal);
+                return run && KnotNailPatch.Prefix(__instance);
+            }
             static void Postfix(ShipItem __state) => TarpUnnailPatch.Postfix(__state);
+        }
+        [HarmonyPatch(typeof(ShipItemHammer), "OnAltHeld", new Type[0])] internal static class ShipItemHammerOnAltHeld
+        {
+            static bool Prefix(ShipItemHammer __instance)
+            {
+                bool run = PlankHammerHeldPatch.Prefix(__instance);
+                return run && KnotNailHeldPatch.Prefix(__instance);
+            }
         }
         [HarmonyPatch(typeof(ShipItem), "OnPickup")] internal static class ShipItemOnPickup
         {

@@ -187,7 +187,7 @@ namespace EconomyOverhaul
         {
             internal static int Quantity(GoPointerButton button) => global::EconomyOverhaul.BulkTrade.Quantity(button);
             internal static IEnumerable<Good> SaleGoods(IslandMarket market, int goodIndex, CargoCarrier carrier = null) => global::EconomyOverhaul.BulkTrade.SaleGoods(market, goodIndex, carrier);
-            internal static IEnumerable<Good> Sellable(IEnumerable<Good> source, IslandMarket market, int goodIndex, IslandMarketWarehouseArea area) => global::EconomyOverhaul.BulkTrade.Sellable(source, market, goodIndex, area);
+            internal static IEnumerable<Good> Sellable(IEnumerable<Good> source, IslandMarket market, int goodIndex, IslandMarketWarehouseArea area, bool anyPlace) => global::EconomyOverhaul.BulkTrade.Sellable(source, market, goodIndex, area, anyPlace);
             internal static TradeBatch Quote(EconomyUI ui, TradeAction action, int count) => global::EconomyOverhaul.BulkTrade.Quote(ui, action, count);
             internal static void Execute(EconomyUI ui, TradeAction action, int count) => global::EconomyOverhaul.BulkTrade.Execute(ui, action, count);
         }
@@ -311,6 +311,8 @@ namespace EconomyOverhaul
         public List<int> released = new List<int>();
         public List<BookEntry> bookIncoming = new List<BookEntry>();
         [System.Runtime.Serialization.OptionalField] public int[] reportIds, incomingIds;
+        [System.Runtime.Serialization.OptionalField] public int modifierDay, modifierLevel, modifierTabs;
+        [System.Runtime.Serialization.OptionalField] public int[] modifierPicks;
         internal MarketState Copy() => (MarketState)MemberwiseClone();
     }
     internal static partial class Economy
@@ -1407,15 +1409,14 @@ namespace EconomyOverhaul
         {
             var area=market.GetWarehouseArea();
             if(!area)return Enumerable.Empty<Good>();
-            IEnumerable<Good> source=carrier ? carrier.cargo.Where(item=>item&&item.GetCurrentInventorySlot()==carrier.portIndex+100).Select(item=>item.GetComponent<Good>()) :
-                Fields.Get<List<Good>>(area,"goodsInArea").Where(g=>g&&g.GetComponent<ShipItem>().GetCurrentInventorySlot()<100);
-            if(!carrier)source=source.Concat(OfficeEntry.WharfGoods.AtPort(market));
-            return Sellable(source,market,goodIndex,area);
+            if(carrier)return Sellable(carrier.cargo.Where(item=>item&&item.GetCurrentInventorySlot()==carrier.portIndex+100).Select(item=>item.GetComponent<Good>()),market,goodIndex,area,true);
+            return Sellable(Fields.Get<List<Good>>(area,"goodsInArea").Where(g=>g&&g.GetComponent<ShipItem>().GetCurrentInventorySlot()<100),market,goodIndex,area,false)
+                .Concat(Sellable(OfficeEntry.WharfGoods.AtPort(market),market,goodIndex,area,true)).Distinct();
         }
-        internal static IEnumerable<Good> Sellable(IEnumerable<Good> source,IslandMarket market,int goodIndex,IslandMarketWarehouseArea area)
+        internal static IEnumerable<Good> Sellable(IEnumerable<Good> source,IslandMarket market,int goodIndex,IslandMarketWarehouseArea area,bool anyPlace)
         {
             return source.Where(g=>g&&g.GetComponent<ShipItem>().sold&&g.GetMissionIndex()==-1&&
-                PrefabsDirectory.ItemToGoodIndex(g.GetComponent<SaveablePrefab>().prefabIndex)==goodIndex&&!OfficeEntry.OfficeBook.Marked(g,market)&&(bool)Fields.Call(area,"IsGoodValid",g)).Distinct();
+                PrefabsDirectory.ItemToGoodIndex(g.GetComponent<SaveablePrefab>().prefabIndex)==goodIndex&&!OfficeEntry.OfficeBook.Marked(g,market)&&WarehouseReach.Valid(area,g,anyPlace)).Distinct();
         }
         internal static TradeBatch Quote(EconomyUI ui, TradeAction action, int count)
         {
@@ -1577,6 +1578,38 @@ namespace EconomyOverhaul
             }
             Economy.Refresh(m); if(UISoundPlayer.instance)UISoundPlayer.instance.PlayGoldSound();ui.RefreshPage();
         }
+    }
+    internal static class WarehouseReach
+    {
+        internal static bool AnyPlace;
+        internal static bool Valid(IslandMarketWarehouseArea area,Good good,bool anyPlace)
+        {
+            AnyPlace=anyPlace;
+            try{return (bool)Fields.Call(area,"IsGoodValid",good);}
+            finally{AnyPlace=false;}
+        }
+        internal static bool Accept(IslandMarketWarehouseArea area,Good good)=>good&&Full(good)&&(AnyPlace||InBox(area,good.transform.position));
+        internal static bool Full(Good good)
+        {
+            var save=good.GetComponent<SaveablePrefab>();var item=good.GetComponent<ShipItem>();var dir=PrefabsDirectory.instance;
+            if(!save||!item||!dir||save.prefabIndex<0||save.prefabIndex>=dir.directory.Length||!dir.directory[save.prefabIndex])return false;
+            var prefab=dir.directory[save.prefabIndex];
+            if(good.GetComponent<ShipItemCrate>()){var p=prefab.GetComponent<ShipItemCrate>();if(p&&item.amount<p.amount)return false;}
+            if(good.GetComponent<ShipItemBottle>()){var p=prefab.GetComponent<ShipItemBottle>();if(p&&item.health<p.health)return false;}
+            if(good.GetComponent<ShipItemSalt>()){var p=prefab.GetComponent<ShipItemSalt>();if(p&&item.amount<p.amount)return false;}
+            return true;
+        }
+        internal static bool InBox(IslandMarketWarehouseArea area,Vector3 point)
+        {
+            var box=area?area.GetComponent<BoxCollider>():null;
+            if(!box)return false;
+            var p=box.transform.InverseTransformPoint(point)-box.center;var half=box.size*.5f;
+            return Mathf.Abs(p.x)<=half.x&&Mathf.Abs(p.y)<=half.y&&Mathf.Abs(p.z)<=half.z;
+        }
+    }
+    internal static class WarehouseReachPatch
+    {
+        internal static void Postfix(IslandMarketWarehouseArea __instance,Good good,ref bool __result){if(!__result&&WarehouseReach.Accept(__instance,good))__result=true;}
     }
     [Serializable] public sealed class ReceiptState
     {
@@ -1958,7 +1991,7 @@ namespace EconomyOverhaul
                 if(!Rules.PurchaseOriginAllowed(current.GetPortIndex(),ui.currentSelectedGood))stock=0;
                 var area=CartSelected?null:current.GetWarehouseArea();
                 int available=CartSelected ? (carrier?BulkTrade.SaleGoods(current,ui.currentSelectedGood,carrier).Count():0) : current.currentPlayerGoods[ui.currentSelectedGood]+
-                    (area?BulkTrade.Sellable(OfficeEntry.WharfGoods.AtPort(current),current,ui.currentSelectedGood,area).Count():0);
+                    (area?BulkTrade.Sellable(OfficeEntry.WharfGoods.AtPort(current),current,ui.currentSelectedGood,area,true).Count():0);
                 bool other=OfficeEntry.OfficeBook.FromOtherSources(ui,current,ui.currentSelectedGood,out int office);
                 amounts.text=(other?"<color="+OfficeEntry.OfficeBook.LeftColor+">"+OfficeEntry.OfficeBook.Left(office)+"</color>":stock.ToString())+"\n"+available;
                 if(storageLabel)storageLabel.text=CartSelected?storageLabelText.Replace("storage area","hired cart"):storageLabelText;

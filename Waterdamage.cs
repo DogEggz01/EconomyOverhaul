@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using Crest;
 using HarmonyLib;
 using UnityEngine;
@@ -16,6 +15,7 @@ namespace EconomyOverhaul
     using CoverDropWatcherShared = CoverDropWatcher;
     using TarpsShared = Tarps;
     using TarpClothShared = TarpCloth;
+    using ConfigListShared = ConfigList;
     public static partial class Rules
     {
         private static readonly float[] CrackCuts = { .8471f, .5725f, .4824f, .3804f, .2941f, .2275f, .1647f, .1098f, .0745f, .0471f, .0353f };
@@ -197,6 +197,11 @@ namespace EconomyOverhaul
         internal static class TarpCloth
         {
             internal static int PoleMoved(ShipItem pole, bool leaving) => TarpClothShared.PoleMoved(pole, leaving);
+        }
+        internal static class ConfigList
+        {
+            internal static void Draw(BepInEx.Configuration.ConfigEntry<string> entry, string[] choices, string was, ref bool open, BepInEx.Configuration.ConfigEntry<string> code, string custom) =>
+                ConfigListShared.Draw(entry, choices, was, ref open, code, custom);
         }
     }
 
@@ -1154,8 +1159,8 @@ namespace EconomyOverhaul
             ___controlsText.text = ""; HideIcons(__instance);
         }
     }
-    [HarmonyPatch(typeof(IslandMarketWarehouseArea), "IsGoodValid")] internal static class OpenedCargoMarketPatch
-    { static void Postfix(Good good, ref bool __result) { if (__result && good && CargoCondition.OutOfTrade(good.GetComponent<ShipItem>())) __result = false; } }
+    internal static class OpenedCargoMarketPatch
+    { internal static void Postfix(Good good, ref bool __result) { if (__result && good && CargoCondition.OutOfTrade(good.GetComponent<ShipItem>())) __result = false; } }
     internal static class OpenedCargoShopPatch
     { internal static void Postfix(ShipItem item, ref int __result) { if (item && item.sold && item is ShipItemBottle && CargoCondition.OutOfTrade(item)) __result = Rules.OpenedBarrelPrice; } }
 
@@ -1574,7 +1579,7 @@ namespace EconomyOverhaul
             float was = old.Health, added = pack.health, health = Rules.RepairedHealth(was, added);
             Cancel(false);
             Tarp.All.Remove(old);
-            var fresh = TarpCloth.Build(old.transform.parent, old.onShip, old.corners, old.turns, health, old.transform, null, old.colour);
+            var fresh = TarpCloth.Build(old.transform.parent, old.onShip, old.corners, old.turns, health, old.transform, null, old.colour, old.nailed);
             if (LastTarp == old) LastTarp = fresh;
             LastRepaired = fresh;
             UnityEngine.Object.Destroy(old.gameObject);
@@ -1684,7 +1689,8 @@ namespace EconomyOverhaul
 
         internal struct Stock { internal string port; internal int scene; internal string area; internal Vector3 areaInRoot, local; internal Quaternion turn; }
         internal static readonly Stock[] Stocks = {
-            new Stock { port = "Gold Rock City", scene = 1, area = "shop (9)", areaInRoot = new Vector3(1542.870f, 8.400f, -381.341f), local = new Vector3(-0.324971974f, -0.211410135f, 0.271434247f), turn = new Quaternion(-0.09504408f, -0.6795426f, -0.0894634947f, 0.7219314f) },
+            new Stock { port = "Gold Rock City", scene = 1, area = "shop (9)", areaInRoot = new Vector3(1542.870f, 8.400f, -381.341f), local = new Vector3(-0.32497197f, -0.21141014f, 0.27143425f), turn = new Quaternion(-0.09504408f, -0.6795426f, -0.0894634947f, 0.7219314f) },
+            new Stock { port = "Gold Rock City", scene = 1, area = "shop (13)", areaInRoot = new Vector3(1539.370f, 8.400f, -383.810f), local = new Vector3(-0.32444f, -0.2114058f, -0.0764008f), turn = new Quaternion(-0.09504408f, -0.6795426f, -0.0894634947f, 0.7219314f) },
             new Stock { port = "Al'Nilem", scene = 2, area = "shop area (3)", areaInRoot = new Vector3(269.461f, 15.300f, 54.128f), local = new Vector3(-0.1670038f, -0.2798886f, -0.367811561f), turn = new Quaternion(0.08897021f, 0.725439847f, 0.09550597f, -0.675795853f) },
             new Stock { port = "Neverdin", scene = 3, area = "shop area (2)", areaInRoot = new Vector3(1.060f, 15.350f, 7.100f), local = new Vector3(-0.0324442275f, -0.3643311f, -0.199857071f), turn = new Quaternion(0.479126215f, -0.520036638f, -0.520036638f, -0.479126215f) },
             new Stock { port = "Dragon Cliffs", scene = 9, area = "shop area (4)", areaInRoot = new Vector3(-83.711f, 4.650f, -550.090f), local = new Vector3(0.4848143f, -0.1413865f, 0.158377022f), turn = new Quaternion(-0.0821990445f, 0.770151258f, 0.101392329f, 0.6243638f) },
@@ -2244,11 +2250,11 @@ namespace EconomyOverhaul
     }
     internal static class TarpCloth
     {
-        internal static Tarp Build(Transform parent, bool onShip, Vector3[] corners, Quaternion[] turns, float health = Tarps.FullHealth, Transform placedLike = null, ShipItem leaving = null, string colour = null)
+        internal static Tarp Build(Transform parent, bool onShip, Vector3[] corners, Quaternion[] turns, float health = Tarps.FullHealth, Transform placedLike = null, ShipItem leaving = null, string colour = null, bool nailed = false)
         {
             var root = new GameObject("canvas tarp"); root.transform.SetParent(parent, false);
             if (placedLike) { root.transform.localPosition = placedLike.localPosition; root.transform.localRotation = placedLike.localRotation; }
-            var tarp = root.AddComponent<Tarp>(); Tarp.Made.Add(tarp); tarp.onShip = onShip; tarp.corners = corners; tarp.turns = turns; tarp.colour = colour ?? ConfigColour;
+            var tarp = root.AddComponent<Tarp>(); Tarp.Made.Add(tarp); tarp.onShip = onShip; tarp.corners = corners; tarp.turns = turns; tarp.colour = colour ?? ConfigColour; tarp.nailed = nailed;
             tarp.startHealth = Mathf.Clamp(float.IsNaN(health) ? Tarps.FullHealth : health, 0, Tarps.FullHealth); tarp.startClock = Tarps.Now; tarp.torn = tarp.startHealth <= 0;
             bool cutout = tarp.torn && FindTornShader();
             var layout = TarpShapes.Plan(corners, parent.InverseTransformDirection(Vector3.down), PoleLines(root.transform, onShip, corners, leaving)); tarp.layout = layout;
@@ -2293,7 +2299,7 @@ namespace EconomyOverhaul
         internal static Tarp Tear(Tarp old)
         {
             Tarp.All.Remove(old);
-            var torn = Build(old.transform.parent, old.onShip, old.corners, old.turns, 0, old.transform, null, old.colour);
+            var torn = Build(old.transform.parent, old.onShip, old.corners, old.turns, 0, old.transform, null, old.colour, old.nailed);
             if (Tarps.LastTarp == old) Tarps.LastTarp = torn;
             UnityEngine.Object.Destroy(old.gameObject);
             return torn;
@@ -2329,7 +2335,7 @@ namespace EconomyOverhaul
         internal static Tarp Reshape(Tarp old, ShipItem leaving = null)
         {
             Tarp.All.Remove(old);
-            var fresh = Build(old.transform.parent, old.onShip, old.corners, old.turns, old.Health, old.transform, leaving, old.colour);
+            var fresh = Build(old.transform.parent, old.onShip, old.corners, old.turns, old.Health, old.transform, leaving, old.colour, old.nailed);
             if (Tarps.LastTarp == old) Tarps.LastTarp = fresh;
             UnityEngine.Object.Destroy(old.gameObject);
             return fresh;
@@ -2774,7 +2780,7 @@ namespace EconomyOverhaul
                 }
                 else at = at.Select(FloatingOriginManager.instance.ShiftingPosToRealPos).ToArray();
                 list.Add(new TarpState { ship = ship, corners = at.SelectMany(v => new[] { v.x, v.y, v.z }).ToArray(), turns = turn.SelectMany(q => new[] { q.x, q.y, q.z, q.w }).ToArray(),
-                    wear = Tarps.FullHealth - t.Health, colour = t.colour });
+                    wear = Tarps.FullHealth - t.Health, colour = t.colour, nailed = t.nailed });
             }
             return list;
         }
@@ -2815,12 +2821,12 @@ namespace EconomyOverhaul
                     {
                         var frame = FrameOf(Pledges.Find(s.ship));
                         if (!frame) { Plugin.Log?.LogWarning("A canvas tarp's ship (" + s.ship + ") is gone; the tarp is dropped."); continue; }
-                        TarpCloth.Build(frame, true, at, turn, health, null, null, s.colour);
+                        TarpCloth.Build(frame, true, at, turn, health, null, null, s.colour, s.nailed);
                     }
                     else
                     {
                         var root = FloatingOriginManager.instance.transform;
-                        TarpCloth.Build(root, false, at.Select(p => root.InverseTransformPoint(FloatingOriginManager.instance.RealPosToShiftingPos(p))).ToArray(), turn.Select(q => Quaternion.Inverse(root.rotation) * q).ToArray(), health, null, null, s.colour);
+                        TarpCloth.Build(root, false, at.Select(p => root.InverseTransformPoint(FloatingOriginManager.instance.RealPosToShiftingPos(p))).ToArray(), turn.Select(q => Quaternion.Inverse(root.rotation) * q).ToArray(), health, null, null, s.colour, s.nailed);
                     }
                 }
                 catch (Exception e) { Plugin.Log?.LogError("A canvas tarp could not be rebuilt; it is dropped. " + e); }
@@ -2836,6 +2842,7 @@ namespace EconomyOverhaul
         internal bool onShip; internal Vector3[] corners; internal Quaternion[] turns; internal TarpShapes.Layout layout; internal Cloth cloth; internal GameObject[] knots;
         internal float startHealth = Tarps.FullHealth; internal double startClock; internal bool torn; internal Material material; internal Texture2D texture; internal float shown = -1;
         internal string colour = "";
+        internal bool nailed;
         internal float Health => torn ? 0 : Rules.TarpHealth(startHealth, startClock, Tarps.Now, Settings.TarpWearing);
         internal void Rebase(bool wasWearing)
         {
@@ -2882,8 +2889,60 @@ namespace EconomyOverhaul
     {
         internal Tarp tarp; internal int corner;
         internal GoPointer By => isLookedAt ? pointedAtBy : null;
-        public override void OnActivate(GoPointer activatingPointer) => Tarps.Untie(tarp, corner, activatingPointer);
-        public override void OnAltActivate(GoPointer activatingPointer) => TarpColours.Step(tarp);
+        internal bool Nailed => tarp && tarp.nailed;
+        internal void Unlook() { isLookedAt = false; pointedAtBy = null; }
+        public override void OnActivate(GoPointer activatingPointer) { if (!Nailed) Tarps.Untie(tarp, corner, activatingPointer); }
+        public override void OnAltActivate(GoPointer activatingPointer) { if (!Nailed) TarpColours.Step(tarp); }
+    }
+
+    internal static class KnotNails
+    {
+        internal const string Lock = "\nlock", Unlock = "\nunlock";
+        private static ShipItemHammer hammer; private static Tarp tarp; private static float timer, startOffset; private static bool back; private static int frame;
+        private static TarpKnot Pointed(ShipItemHammer h) => h && h.sold && h.held ? Tarps.PointedKnot(h.held) : null;
+        internal static bool Start(ShipItemHammer h)
+        {
+            var knot = Pointed(h); if (!knot || !knot.tarp) return true;
+            if (knot.tarp.nailed)
+            {
+                End(); knot.tarp.nailed = false;
+                if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUISound(UISounds.winchUnclick, 1f, .7f);
+                Plugin.Log?.LogInfo("Canvas tarp un-nailed: its knots can be untied again.");
+                return false;
+            }
+            if (!ReferenceEquals(tarp, knot.tarp) || !ReferenceEquals(hammer, h)) { End(); hammer = h; tarp = knot.tarp; startOffset = h.heldRotationOffset; timer = 0; back = false; }
+            frame = Time.frameCount;
+            return false;
+        }
+        internal static bool Held(ShipItemHammer h)
+        {
+            if ((object)tarp == null || !ReferenceEquals(hammer, h)) return true;
+            var knot = Pointed(h);
+            if (!tarp || !knot || !ReferenceEquals(knot.tarp, tarp) || tarp.nailed) { End(); return true; }
+            frame = Time.frameCount;
+            timer += Time.deltaTime;
+            if (h.heldRotationOffset < -95f) { back = true; if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUISound(UISounds.winchClick, 1f, .7f); }
+            if (h.heldRotationOffset > -35f) back = false;
+            h.heldRotationOffset += Time.deltaTime * Rules.KnotSwingSpeed * (back ? 1 : -1);
+            if (timer < Rules.KnotNailSeconds) return false;
+            tarp.nailed = true;
+            if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUISound(UISounds.winchUnclick, 1f, .6f);
+            Plugin.Log?.LogInfo("Canvas tarp nailed: all " + (tarp.knots != null ? tarp.knots.Length : 0) + " knots.");
+            End();
+            return false;
+        }
+        internal static void Tick() { if ((object)tarp != null && Time.frameCount - frame > 1) End(); }
+        private static void End() { if (hammer) hammer.heldRotationOffset = startOffset; hammer = null; tarp = null; timer = 0; back = false; }
+    }
+    internal static class KnotNailPatch { internal static bool Prefix(ShipItemHammer __instance) => !Tarps.Registered || KnotNails.Start(__instance); }
+    internal static class KnotNailHeldPatch { internal static bool Prefix(ShipItemHammer __instance) => !Tarps.Registered || KnotNails.Held(__instance); }
+    [HarmonyPatch(typeof(GoPointer), "DoRaycast")] internal static class NailedKnotPointPatch
+    {
+        static void Postfix(ref GoPointerButton ___pointedAtButton, PickupableItem ___heldItem, ref float ___currentLookDistance)
+        {
+            if (!(___pointedAtButton is TarpKnot knot) || ___heldItem || !knot.Nailed) return;
+            knot.Unlook(); ___pointedAtButton = null; ___currentLookDistance = 0;
+        }
     }
 
     internal static class TarpColours
@@ -2902,18 +2961,23 @@ namespace EconomyOverhaul
             if (now != was) Settings.TarpColour.Value = now;
         }
         private static bool open;
-        internal static void Draw(BepInEx.Configuration.ConfigEntryBase entry)
+        internal static void Draw(BepInEx.Configuration.ConfigEntryBase entry) =>
+            ConfigList.Draw(Settings.TarpColour, Rules.TarpColourChoices, Rules.TarpChoice(Settings.TarpColour.Value), ref open, Settings.TarpColourCode, Rules.TarpCustom);
+    }
+
+    internal static class ConfigList
+    {
+        internal static void Draw(BepInEx.Configuration.ConfigEntry<string> entry, string[] choices, string was, ref bool open, BepInEx.Configuration.ConfigEntry<string> code, string custom)
         {
-            string was = Rules.TarpChoice(Settings.TarpColour.Value);
             GUILayout.BeginVertical();
             if (GUILayout.Button(was, GUILayout.ExpandWidth(true))) open = !open;
             if (open)
-                foreach (var name in Rules.TarpColourChoices)
-                    if (GUILayout.Button(name, GUILayout.ExpandWidth(true))) { open = false; if (name != was) Settings.TarpColour.Value = name; }
-            if (was == Rules.TarpCustom)
+                foreach (var name in choices)
+                    if (GUILayout.Button(name, GUILayout.ExpandWidth(true))) { open = false; if (name != was) entry.Value = name; }
+            if (code != null && was == custom)
             {
-                string code = GUILayout.TextField(Settings.TarpColourCode.Value ?? "", 7, GUILayout.ExpandWidth(true));
-                if (code != Settings.TarpColourCode.Value) Settings.TarpColourCode.Value = code;
+                string text = GUILayout.TextField(code.Value ?? "", 7, GUILayout.ExpandWidth(true));
+                if (text != code.Value) code.Value = text;
             }
             GUILayout.EndVertical();
         }
@@ -2921,15 +2985,17 @@ namespace EconomyOverhaul
 
     internal static class TarpKnotHint
     {
-        internal const string Change = "untie tarp\nchange color", Repair = "untie tarp\nrepair canvas";
+        internal const string Change = "untie tarp\nchange color", Repair = "untie tarp\nrepair canvas", NailedRepair = "\nrepair canvas";
         private static readonly Action<LookUI> showL = AccessTools.MethodDelegate<Action<LookUI>>(AccessTools.Method(typeof(LookUI), "ShowLicon")),
             showR = AccessTools.MethodDelegate<Action<LookUI>>(AccessTools.Method(typeof(LookUI), "ShowRicon"));
         internal static void Postfix(LookUI __instance, GoPointerButton button, TextMesh ___controlsText)
         {
             if (!(button is TarpKnot knot) || !global::Settings.controlsTextEnabled || !___controlsText) return;
             var by = knot.By; var held = by ? by.GetHeldItem() : null;
+            if (held is ShipItemHammer hammer) { if (!hammer.sold) return; showR(__instance); ___controlsText.text = knot.Nailed ? KnotNails.Unlock : KnotNails.Lock; return; }
             bool pack = by ? Tarps.HoldsPack(by) : Tarps.HoldingPack;
             if (held && !pack) return;
+            if (knot.Nailed) { if (!pack) return; showR(__instance); ___controlsText.text = NailedRepair; return; }
             showL(__instance); showR(__instance);
             ___controlsText.text = pack ? Repair : Change;
         }
@@ -2985,6 +3051,7 @@ namespace EconomyOverhaul
         public float[] turns;
         [System.Runtime.Serialization.OptionalField] public float wear;
         [System.Runtime.Serialization.OptionalField] public string colour;
+        [System.Runtime.Serialization.OptionalField] public bool nailed;
     }
 }
 

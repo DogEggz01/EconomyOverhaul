@@ -891,7 +891,7 @@ namespace EconomyOverhaul
             {
                 if (!b) continue; int g = b.index;
                 if (g == __instance.currentSelectedGood || g <= 0 || g >= m.currentPlayerGoods.Length || m.currentPlayerGoods[g] > 0) continue;
-                if (area && MarketEntry.BulkTrade.Sellable(deck, m, g, area).Any()) b.SetButtonMaterial(materials[3]);
+                if (area && MarketEntry.BulkTrade.Sellable(deck, m, g, area, true).Any()) b.SetButtonMaterial(materials[3]);
                 else if (book && OfficeBook.FromOtherSources(__instance, m, g, out int office) && OfficeBook.Left(office) > 0) b.SetButtonMaterial(materials[0]);
             }
         }
