@@ -355,7 +355,8 @@
 - Under placement mode, you can change size of plank.
   - Press Q/E to change length, O/L to change width, I/K to change the thickness. You can still adjust it's dimension after attached.
 - All wall attachtable item can attach to nailed wood plank, including other plank.
-- If nailed the item on plank, when you pick up theplank it will stay on it.
+- Hold Shift will enter Snap mode, let you attached plank onto each other more easily
+- If nailed the item on plank, when you pick up the plank it will stay on it.
 - If you didn't nail the item, it will be drop when picked up
 - When there is item nailed on the plank, you cannot change it's size.
 - Plank will act as table when it comes to placing small items.
@@ -407,6 +408,7 @@
 - Press P to enter Punting mode, unlike in bracing mode, you can just press Q to punt forwad and E to punt backward. No need to look at the sea bed.
 - Under bracing mode, pressing F won't drop the pole, pressing T (throw button) still drop it.
 - If you nailed a pole on another pole, the extra length can be used for push/fend/punt also.
+  - You can hold SHIFT to enter snap mode for easier pole extension.
 - In configurator you can select the texture and color of the pole, press R on pole to change it's color/texture.
 ## Wood pallet
 <img width="3840" height="2160" alt="2088AB~1" src="https://github.com/user-attachments/assets/9037ba22-7def-4f00-ad57-8f220f9446b4" />
