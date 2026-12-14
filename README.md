@@ -361,6 +361,17 @@
 - When there is item nailed on the plank, you cannot change it's size.
 - Plank will act as table when it comes to placing small items.
 - In configurator you can select the texture and color of the plank, press R on plank to change it's color/texture.
+### Carpenter work
+- You can use charting tool on plank/pole to draw line on it
+- Add new UI when enter charting tool on plank (don't work on map), where you can select drawing mode, angle step, snapping, cut depth
+  - Drawing mode: Straight line, Curve, Compass Radius, Free Hand, Ball.
+  - Angle step: how much angle you will move when you pan your pen
+  - Edge Snapping: Snap at plank/poles edge and drawing line's end
+  - Cut Depth: How deep this will cut.
+- Aside from normal camera operating in charting kit mode, you can also change the angle you look at plank by holding Q and pan the camera.
+- After draw on the plank, exit the charting UI, and you can use Hatchet to cut off the part you just mark.
+  - When aiming with Hatchet, the green part is the one will be cut off
+  - The part cutting off will just disappeared
 ## Canvas pack for rain shelter
 <img width="1536" height="864" alt="image" src="https://github.com/user-attachments/assets/544e796a-4dce-4e3e-b087-f69c2185ec88" />
 
