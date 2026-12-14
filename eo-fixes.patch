@@ -1,0 +1,131 @@
+diff --git a/NewMarket.cs b/NewMarket.cs
+index c89f31c..12db5cb 100644
+--- a/NewMarket.cs
++++ b/NewMarket.cs
+@@ -1125,7 +1125,9 @@ namespace EconomyOverhaul
+         {
+             if(!label)return;
+             if(ShiftHeld() && ButtonHover.IsOver(button)){int change=checked(step*1000);if(change!=shown){shown=change;label.text=(change>0?"+":"")+change.ToString();}}
+-            else{shown=0;label.text=original;}
++            // Guarded: assigning TextMesh.text every LateUpdate rebuilt the label mesh 60x/s
++            // for every button while the exchange UI was open, even when nothing changed.
++            else if(shown!=0){shown=0;label.text=original;}
+         }
+         private void LateUpdate() => Refresh();
+         private void OnDisable(){shown=0;if(label)label.text=original;}
+diff --git a/Plugin.cs b/Plugin.cs
+index bdb3844..1b3cc13 100644
+--- a/Plugin.cs
++++ b/Plugin.cs
+@@ -574,7 +574,7 @@ namespace EconomyOverhaul
+     public sealed class Plugin : BaseUnityPlugin
+     {
+         public const string Guid = "DogEggz.EconomyOverhaul";
+-        public const string Version = "1.2.3";
++        public const string Version = "1.2.4";
+         internal const string Namespace = "EconomyOverhaul";
+         internal static ManualLogSource Log;
+         internal static Plugin Instance;
+@@ -655,7 +655,11 @@ namespace EconomyOverhaul
+     {
+         internal static IEnumerable<string[]> Csv(string name, bool header = true)
+         {
+-            using (var reader = new StreamReader(typeof(Embedded).Assembly.GetManifestResourceStream("EconomyOverhaul.Data." + name)))
++            // A missing embedded CSV used to surface as a cryptic ArgumentNullException from
++            // StreamReader; name the resource instead so a broken build is diagnosable from the log.
++            using (var stream = typeof(Embedded).Assembly.GetManifestResourceStream("EconomyOverhaul.Data." + name)
++                ?? throw new InvalidDataException("EconomyOverhaul embedded resource 'EconomyOverhaul.Data." + name + "' is missing from the DLL (broken build?)"))
++            using (var reader = new StreamReader(stream))
+             {
+                 if (header) reader.ReadLine();
+                 for (string line; (line = reader.ReadLine()) != null;) yield return line.Split(',');
+@@ -946,6 +950,8 @@ namespace EconomyOverhaul
+         internal static bool DryingOutlineEnabled => DryingOutlineOption?.Value ?? true;
+         internal static ConfigEntry<bool> VisibleTraders;
+         internal static bool VisibleTradersEnabled => VisibleTraders?.Value ?? true;
++        internal static ConfigEntry<bool> TemplateLog;
++        internal static bool TemplateLogEnabled => TemplateLog?.Value ?? false;
+         internal static void Bind(ConfigFile config)
+         {
+             WaterDamage = config.Bind("Cargo", "Enable water damage", true,
+@@ -1015,6 +1021,8 @@ namespace EconomyOverhaul
+             VisibleTraders = config.Bind("Traders", "Visible traders", true,
+                 "Show trader ships within 3 km. Off: they trade unseen.");
+             VisibleTraders.SettingChanged += (s,e) => EconomyOverhaul.VisibleTraders.SettingChanged();
++            TemplateLog = config.Bind("Traders", "Detailed template log", false,
++                "Log every visible-trader hull and sail-plan template in detail at startup (a few dozen very long lines). Off: only the summary counts and any warnings.");
+             config.Bind("Uninstall", "Prepare to uninstall", "", new ConfigDescription(
+                 "Removes the mod's items, ends a rental, charges open loans. Then save, quit and remove the mod. Click twice.",
+                 null, new ConfigurationManagerAttributes { CustomDrawer = Uninstall.Draw, HideDefaultButton = true }));
+@@ -1714,7 +1722,10 @@ namespace EconomyOverhaul
+ 
+     internal static class Startup
+     {
+-        internal const double FrameBudgetMs = 250;
++        // Was 250 ms: a single preparation batch could freeze the frame for a quarter of a
++        // second (peak batch 252 ms in logs). 100 ms keeps the loading screen responsive;
++        // total CPU work is unchanged, it is just sliced into more batches.
++        internal const double FrameBudgetMs = 100;
+         internal const int MaxBatchSteps = 16384;
+         private static IEnumerator job;
+         private static UnityEngine.Random.State random;
+@@ -1843,12 +1854,17 @@ namespace EconomyOverhaul
+             }
+             Progress = "Preparing economy: preparing traders";
+             foreach (var p in ports)
++            {
+                 foreach (var q in ports)
+                 {
+                     if (p == q) continue;
+                     var opening = Fleet.Report(q.state.reports, q.market.GetPortIndex());
+                     if (opening != null && opening.approved) Fleet.Publish(p.market, p.state, opening);
+                 }
++                // Yield per source port: this double loop used to run as one unbroken step
++                // (the 92 ms peak step in logs), too long for the frame budget to slice.
++                yield return null;
++            }
+             var initialize = Fleet.InitializeSteps();
+             while (initialize.MoveNext()) yield return null;
+             double startTraffic = World.State.trafficTime;
+diff --git a/VisibleTraders.cs b/VisibleTraders.cs
+index 9a412ff..c479224 100644
+--- a/VisibleTraders.cs
++++ b/VisibleTraders.cs
+@@ -1012,7 +1012,9 @@ namespace EconomyOverhaul
+         internal static void Load()
+         {
+             if (Loaded) return;
+-            using (var reader = new System.IO.StreamReader(typeof(TraderRigs).Assembly.GetManifestResourceStream("EconomyOverhaul.Data.trader_rigs.txt")))
++            using (var stream = typeof(TraderRigs).Assembly.GetManifestResourceStream("EconomyOverhaul.Data.trader_rigs.txt")
++                ?? throw new System.IO.InvalidDataException("EconomyOverhaul embedded resource 'EconomyOverhaul.Data.trader_rigs.txt' is missing from the DLL (broken build?)"))
++            using (var reader = new System.IO.StreamReader(stream))
+                 Parse(reader.ReadToEnd().Split('\n'));
+         }
+         private static float F(string s) => float.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+@@ -1391,7 +1393,7 @@ namespace EconomyOverhaul
+                 cleanDirt = new Texture2D(1, 1); cleanDirt.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f)); cleanDirt.Apply();
+                 foreach (int hull in HullData.Hulls)
+                 {
+-                    try { if (!HullData.ReadFromShip(hull, Original(hull))) continue; var t = MakeTemplate(hull, null); if (t != null) { templates[t.Key] = t; Plugin.Log?.LogInfo("Visible traders: hull " + hull + " template " + t.Report); } }
++                    try { if (!HullData.ReadFromShip(hull, Original(hull))) continue; var t = MakeTemplate(hull, null); if (t != null) { templates[t.Key] = t; if (Settings.TemplateLogEnabled) Plugin.Log?.LogInfo("Visible traders: hull " + hull + " template " + t.Report); } }
+                     catch (Exception e) { Plugin.Log?.LogError("Visible traders: the template of hull " + hull + " failed: " + e); }
+                 }
+                 try
+@@ -1440,7 +1442,7 @@ namespace EconomyOverhaul
+                         Plugin.Log?.LogWarning("Visible traders: plan " + name + " not used: " + t.Sails.Count + " of its " + want + " sails on" + (off.Length > 0 ? " (masts switched off: " + string.Join(", ", off) + ")" : "") + "; its traders keep the stock rig. " + t.Report);
+                         Object.Destroy(t.Root);
+                     }
+-                    else if (t != null) { templates[t.Key] = t; Plugin.Log?.LogInfo("Visible traders: plan " + name + " template " + t.Report); }
++                    else if (t != null) { templates[t.Key] = t; if (Settings.TemplateLogEnabled) Plugin.Log?.LogInfo("Visible traders: plan " + name + " template " + t.Report); }
+                     return;
+                 }
+                 if (planQueue.Count == 0 || planHull >= 0 && TraderRigs.Of(planQueue.Peek())?.Hull != planHull) { PutStockBack(); return; }
+@@ -1459,7 +1461,7 @@ namespace EconomyOverhaul
+                 }
+                 var options = TraderRigs.MastParts(plan, boat.GetComponent<BoatCustomParts>(), boat.GetComponent<BoatRefs>(), out string mastParts);
+                 planOptions[plan.Name] = options;
+-                Plugin.Log?.LogInfo("Visible traders: plan " + plan.Name + "'s hull parts from its sails' masts: " + mastParts + " (options " + string.Join(",", options.Select(o => o.ToString()).ToArray()) + ")");
++                if (Settings.TemplateLogEnabled) Plugin.Log?.LogInfo("Visible traders: plan " + plan.Name + "'s hull parts from its sails' masts: " + mastParts + " (options " + string.Join(",", options.Select(o => o.ToString()).ToArray()) + ")");
+                 TraderRigs.PutOn(custom, plan, options);
+                 var offNow = boat.GetComponent<BoatRefs>().masts.Where(m => m && m.sails.Count > 0 && !m.gameObject.activeInHierarchy).Select(m => m.name + " under " + FirstOff(m.transform)).ToArray();
+                 if (offNow.Length > 0) Plugin.Log?.LogWarning("Visible traders: plan " + plan.Name + " loaded with masts switched off: " + string.Join(", ", offNow));
