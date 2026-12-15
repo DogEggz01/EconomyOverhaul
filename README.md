@@ -362,6 +362,8 @@
 - Plank will act as table when it comes to placing small items.
 - In configurator you can select the texture and color of the plank, press R on plank to change it's color/texture.
 ### Carpenter work
+<img width="3840" height="2160" alt="20A5B7~1" src="https://github.com/user-attachments/assets/dcf2865c-90cb-4cd7-8843-1cbf5b48706c" />
+
 - You can use charting tool on plank/pole to draw line on it
 - Add new UI when enter charting tool on plank (don't work on map), where you can select drawing mode, angle step, snapping, cut depth
   - Drawing mode: Straight line, Curve, Compass Radius, Free Hand, Ball.
