@@ -48,11 +48,15 @@
   - T1 Port (200 capacity): Gold Rock City, Fort Aestrin, Dragon Cliffs
   - T2 Port (150 capacity): Oasis, Happy Bay, Kicia Bay, Chronos
   - T3 Port (100 capacity): All other port
-  - T4 Port (50 capacity): Al'ankh Academy, Alchemist Island, Albacore Town, Aestra Abbey, Sanctuary, On'na
+  - T4 Port (50 capacity): Al'ankh Academy, Alchemist Island, Albacore Town, Aestra Abbey, Sanctuary, Serphant island, On'na
   - For reference, Vanilla 3 main cities is at 100 capacity, all other port is 50 capacity)
 - Background trader would contribute to port capacity, thus every port will grow in capacity overtime.
   - The maximum port capacity they can grow is double the default amount
 - All port got their production/demand value redo. Production/consumption is overall much MUCH faster than vanilla. There will be more available goods around, and port consume trade good faster.
+- For port that doesn't have tavern or cart service, it will now gain it after reaching certain port capacity
+  - T4 port: get cart service at 75 capacity, get tavern at 100 capacity
+  - T3 port: get tavern at 150 capacity.
+  - Kicia bay: Get tavern at 225 capacity.
 ## Cargo Mission Change
 <img width="3840" height="2160" alt="20D829~1" src="https://github.com/user-attachments/assets/5b1b9d7f-e553-4e9e-9baa-c023f3ea9ff2" />
 
