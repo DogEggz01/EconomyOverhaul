@@ -193,14 +193,6 @@
   - With player model mod, you can customlized your clerk apperance. Without the mod it will assign random one for you.
   - You can move clerk to any position you like, even outside of office. Press Q/E to rotate the clerk.
 - Cart Contract: Cart service become free in office's port. Include the service from trade book. There will be a new cart guy show up beside your office.
-- Trade fleet: Require Shipwright and Transportation mod 0.2.0 or higher. Manage at office UI.
-  - Assign ships in your storage to your trader fleet, assign it's route and it earn gold for you
-  - It will become new visible trader on map, and it will look like how your donated ship is.
-    - Fisherman's Staysail is not supported, since it require custom script that trader don't know how to use.
-  - There will be a short freeze when new trader is created (game adding new ship).
-  - Each office can support 3 ship. So each region could get 6 ship total.
-  - There will be a new tab in treasury UI to see trade fleet's statistic.
-  - If you put modded sail on trader and remove mod later, that trader will be dismiss automatically.
 - Local office cooperation: Add trade book to your office
   - Everything this port produce will be 10% cheaper if you buy from here (it still spawn at other office's spawning area). 
   - You cannot sell back the goods you bought here to local port.
@@ -219,6 +211,14 @@
   - The pier also act as shipyard, there will be a wharfmaster spawn on the pier, you can click the shipyard document to enter shipyard.
   - Cleaning, repairing, painting ship and shipyard fee is free in office wharf. If Shipwright and Transportation is installed, storage fee is also free.
   - You can customlized how wharfmaster looks, just like clerk, but cannot move it's position.
+### Trade fleet and council (Require Shipwright and Transportation mod 0.2.0 or higher.)
+- Trader fleet and Council chamber are both office upgrade, which let you have your own trader trading in the world.
+- It will become new visible trader on map, and it will look like how your donated ship is.
+  - Fisherman's Staysail is not supported, since it require custom script that trader don't know how to use.
+- There will be a short freeze when new trader is created (game adding new ship).
+- Each office can support 3 ship. So each region could get 6 ship total.
+- There will be a new tab in treasury UI to see trade fleet's statistic. Same UI can be access in Logbook, too.
+- If you put modded sail on trader and remove mod later, that trader will be dismiss automatically.
   
 ## Taking Loan
 <img width="3840" height="2160" alt="208E48~1" src="https://github.com/user-attachments/assets/9866c668-7421-4560-92a7-5f5f60a0a645" />
@@ -355,16 +355,27 @@
 ### Placement mode for plank
 - You can press H to change plank into placement mode.
 - Under this mode you it will attached one end at where you aimed, scrolling mouse wheel will rotate at the attached point.
-- Hold Q/E and scrolling mouse wheel can to other 2 kinds of rotation.
-- Under placement mode, you can change size of plank.
+- Hold Q/E and scrolling mouse wheel can do other 2 kinds of rotation.
+- Under placement mode, you can change size and shap of plank.
   - Press Q/E to change length, O/L to change width, I/K to change the thickness. You can still adjust it's dimension after attached.
+  - Press T to start assigning the area you want to bent, press again to confirm, then scroll mouse wheel to bend it.
+  - Holding Q/E while scrolling to bent it other way.
+  - After bent, press T again to confrim the bent.
+  - Benting also apply to poles (see below pole section)
 - All wall attachtable item can attach to nailed wood plank, including other plank.
 - Hold Shift will enter Snap mode, let you attached plank onto each other more easily
+- After plank is attached on other bent plank, hold SHIFT and scroll mouse wheel will make plank auto bent to match attached plank's bent angle
 - If nailed the item on plank, when you pick up the plank it will stay on it.
 - If you didn't nail the item, it will be drop when picked up
 - When there is item nailed on the plank, you cannot change it's size.
 - Plank will act as table when it comes to placing small items.
 - In configurator you can select the texture and color of the plank, press R on plank to change it's color/texture.
+### Grouping
+- When holding hammer, Press Q to assign plank/pole as grouping candidate. After done, press E to group all candidate into one group
+  - Each candidate need to touch each other, or else grouping will fail
+- Grouped plank/pole will be picked up together. Pressing Q on individual plank/pole can take that plank/pole our of group
+- Aim at individual plank/pole with hammer and press Q again will remove it from the group
+- If said plank/pole is the connecting part of the group, it will make group split from the removed plank.
 ### Carpenter work
 <img width="3840" height="2160" alt="20A5B7~1" src="https://github.com/user-attachments/assets/dcf2865c-90cb-4cd7-8843-1cbf5b48706c" />
 
@@ -380,6 +391,7 @@
   - When aiming with Hatchet, the green part is the one will be cut off
   - The part cutting off will just disappeared
 - Newly cut plank will have collision and weight match with their new look
+- Bent plank/pole cannot be drawn on and cut.
 ## Canvas pack for rain shelter
 <img width="1536" height="864" alt="image" src="https://github.com/user-attachments/assets/544e796a-4dce-4e3e-b087-f69c2185ec88" />
 
@@ -404,7 +416,6 @@
 - Each Tarp can be apply color separately 
 - Custom Color option offered. You can input the Hexcode in Configurator to make custom color for your tarp.
 - If just press R at tarp knot without manually select any color in configurator, it will just cycle to next color with every press.
-
 ## Wood pole
 <img width="3840" height="2160" alt="20E978~1" src="https://github.com/user-attachments/assets/76e1bdbb-07ce-415f-9337-56bec8d42296" />
 
