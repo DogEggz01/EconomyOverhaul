@@ -211,15 +211,52 @@
   - The pier also act as shipyard, there will be a wharfmaster spawn on the pier, you can click the shipyard document to enter shipyard.
   - Cleaning, repairing, painting ship and shipyard fee is free in office wharf. If Shipwright and Transportation is installed, storage fee is also free.
   - You can customlized how wharfmaster looks, just like clerk, but cannot move it's position.
-### Trade fleet and council (Require Shipwright and Transportation mod 0.2.0 or higher.)
-- Trader fleet and Council chamber are both office upgrade, which let you have your own trader trading in the world.
-- It will become new visible trader on map, and it will look like how your donated ship is.
-  - Fisherman's Staysail is not supported, since it require custom script that trader don't know how to use.
-- There will be a short freeze when new trader is created (game adding new ship).
-- Each office can support 3 ship. So each region could get 6 ship total.
-- There will be a new tab in treasury UI to see trade fleet's statistic. Same UI can be access in Logbook, too.
-- If you put modded sail on trader and remove mod later, that trader will be dismiss automatically.
-  
+## Trade fleet and council (Require Shipwright and Transportation mod 0.2.4 or higher.)
+- Trader fleet and Council chamber are both office upgrade, which let you have your own trader trading in the world, and promote them into councilor to provide you benefits.
+- Stored ship in Shipwright can now be assigned a trader to start working for you. It will become new visible trader on map.
+  - There will be a short freeze when new trader is created (game adding new ship).
+- You will be promt to select from 1 of the 3 traders. Each have their own origin and personality, which gives different effect.
+### Opinion system
+- Trader got it's own opinion toward you, affect by trade profitability, the contract with you, random events and personality trait.
+- Trader will change behavior toward you depends on the opinion. There are 5 level: Loyal, Happy, Neutral, Unsatisfied, Angry
+  - Loyal and happy will yield berth to you, yield waterway when met you on sea, and have friendly dialogue
+  - Neutral will not yield nor delibrately bump into you. He's here for work.
+  - Unsatisfied will act rudely. He really own him money.
+  - Angry trader will stop trading and stop talking to you. He demand a better contract or he will left with the ship you gave him.
+- Opinion goes up when the trade is good, he think he earn more than he should or just generous contract
+- Opinion goes down if you fire other happy trader and generally when he lose money.
+### Contract, trader's fund and random event 
+- You need to negotiate contract with the trader. Contract period is fixed 30 days. If you change contract for fire trader before contract end, you will affect other trader's opinion.
+- There is 2 slider to control: Trade share and Wage
+  - Trade share is your cut from trader's trading profit.
+  - Wage is the basic salary you paid for trader.
+- Trader needs to pay for all the maintaince cost for ship himself, so try to adjust wage and trade share to make both of you profitable.
+- Following is the cost that payed by trader
+  - Crew Wage: A fix cost depend on ship size
+  - Supplies: Food, water, sail cloth... The longer the trip, the more this cost.
+  - Upkeep: Ship repairing and maintaince. Repairing cost of the ship.
+  - Harbour due: Paid everytime a trader stop in port.
+- Trader comes with his own starting fund and will trade from that money.  If he trade loss, you don't get money and trader take the loss all by himself.
+- If he runs out of money he will take money from office treasury to continued. If your treasury runs dried he will stop trading and blaming on you.
+- During trader's trip he will met random event, everyday there is a chance to trigger one, and once it's trigger the rest of the trip cannot trigger another event again
+- Good and bad event's probability is equal
+  - Good events gives trader cost discount, faster sailing, fresh price or straight up money 
+  - Bad events increase cost, stay in port longer, sail slower or even steal your cut from the trade.
+### Trader level, origin, personality
+- Trader will gain level overtime, depend on his profit. Higher level makes trader's origin ability more powerful
+- Personality is not affected by trader level. It will give bonus as well as penalty
+- [Full list of origin and personality effect is here](https://github.com/DogEggz01/EconomyOverhaul/blob/main/Trader%20Origin%20and%20Personalities.md)
+### Council Chamber
+- After unlock this office upgrade, you will open up 5 position in your chamber. Assign trader to work here, they will provide you bonus that only apply to you.
+  - Chancellor of Trade: Sell cargo for 5% more in this region
+  - Grand Treasurer: Buy things for 5% less in this region
+  - Office speaker: Gain 10% more reputation in this region
+  - Master Shipwright: 50% slower ship wearing in this region
+  - Port Warden: All port in region grow their port capacity faster.(This one applies to all trader, including not from your office)
+- Aside from a fixed salary of 20 gold per day(in local currency), they also take 1% of office's trade share.
+- Unlike trader, their bonus is also depends on opinion, so managing their opinion is more important.
+- Office treasury amount, average opinion of traders, your reputation, how profitable the office is will affect their opinion, as long as other councilor's personality.
+- Firing a councilor required to pay severance. Fire a angry councilor need to pay even more, so choose your councilor wisely!
 ## Taking Loan
 <img width="3840" height="2160" alt="208E48~1" src="https://github.com/user-attachments/assets/9866c668-7421-4560-92a7-5f5f60a0a645" />
 
