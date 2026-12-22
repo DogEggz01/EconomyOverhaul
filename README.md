@@ -211,8 +211,10 @@
   - The pier also act as shipyard, there will be a wharfmaster spawn on the pier, you can click the shipyard document to enter shipyard.
   - Cleaning, repairing, painting ship and shipyard fee is free in office wharf. If Shipwright and Transportation is installed, storage fee is also free.
   - You can customlized how wharfmaster looks, just like clerk, but cannot move it's position.
+- Port Development: Only available in main city. You can use money to increase port capacity in the region. This is meant to be a money sink.
 ## Trade fleet and council (Require Shipwright and Transportation mod 0.2.4 or higher.)
 - Trader fleet and Council chamber are both office upgrade, which let you have your own trader trading in the world, and promote them into councilor to provide you benefits.
+- Councilor chamber can only be upgrade in main city.
 - Stored ship in Shipwright can now be assigned a trader to start working for you. It will become new visible trader on map.
   - There will be a short freeze when new trader is created (game adding new ship).
 - You will be promt to select from 1 of the 3 traders. Each have their own origin and personality, which gives different effect.
@@ -223,15 +225,17 @@
   - Neutral will not yield nor delibrately bump into you. He's here for work.
   - Unsatisfied will act rudely. He really own him money.
   - Angry trader will stop trading and stop talking to you. He demand a better contract or he will left with the ship you gave him.
-- Opinion goes up when the trade is good, he think he earn more than he should or just generous contract
-- Opinion goes down if you fire other happy trader and generally when he lose money.
 ### Contract, trader's fund and random event 
 - You need to negotiate contract with the trader. Contract period is fixed 30 days. If you change contract for fire trader before contract end, you will affect other trader's opinion.
 - There is 2 slider to control: Trade share and Wage
   - Trade share is your cut from trader's trading profit.
   - Wage is the basic salary you paid for trader.
+- For trade route, only the destination and port stopping time following the NPC visible trader. Each hull now have it's own speed and cargo capacity.
+  - Aestrin ships tend to take more cargo but be a bit slower and require higher cost to run.
+  - Emerald Ships are fastes amoung it's size but take less cargo weight (cargo slot is same).
+  - Al'ankh ships is your average joe, aside from Baghlah which is the ship that can take most cargo weight but slower.
 - Trader needs to pay for all the maintaince cost for ship himself, so try to adjust wage and trade share to make both of you profitable.
-- Following is the cost that payed by trader
+- Following is the cost that paid by trader
   - Crew Wage: A fix cost depend on ship size
   - Supplies: Food, water, sail cloth... The longer the trip, the more this cost.
   - Upkeep: Ship repairing and maintaince. Repairing cost of the ship.
