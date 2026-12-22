@@ -178,7 +178,7 @@
 - Trade reciept will now show detail at selling day. Where you buy the cargo, how much profit you earn, and how much profit loss from cargo damage/loan(see later readme)
 ## Establish Trade office
 <img width="3840" height="2160" alt="20DAA3~1" src="https://github.com/user-attachments/assets/f06930f4-6917-474e-be98-77daf2c2c824" />
-<img width="3840" height="2160" alt="202611~2" src="https://github.com/user-attachments/assets/8b8ddb90-f0b7-4354-b45a-b6de5f6ab5b1" />
+<img width="3840" height="2160" alt="202612~1" src="https://github.com/user-attachments/assets/aac53e7a-d07e-4609-93cf-32c5430c8eed" />
 
 - Unlock after rep 6.
 - Once you bought the house, there will be a option to pay 10% additional to turn it into trade office.
@@ -213,6 +213,8 @@
   - You can customlized how wharfmaster looks, just like clerk, but cannot move it's position.
 - Port Development: Only available in main city. You can use money to increase port capacity in the region. This is meant to be a money sink.
 ## Trade fleet and council (Require Shipwright and Transportation mod 0.2.4 or higher.)
+<img width="3840" height="2160" alt="20E92C~1" src="https://github.com/user-attachments/assets/b25d9301-74f0-4775-a9af-65fce01c166a" />
+
 - Trader fleet and Council chamber are both office upgrade, which let you have your own trader trading in the world, and promote them into councilor to provide you benefits.
 - Councilor chamber can only be upgrade in main city.
 - Stored ship in Shipwright can now be assigned a trader to start working for you. It will become new visible trader on map.
@@ -226,6 +228,9 @@
   - Unsatisfied will act rudely. He really own him money.
   - Angry trader will stop trading and stop talking to you. He demand a better contract or he will left with the ship you gave him.
 ### Contract, trader's fund and random event 
+<img width="3840" height="2160" alt="20E1F4~1" src="https://github.com/user-attachments/assets/8b2cce75-fdfb-4edc-be55-b382168060ce" />
+<img width="3840" height="2160" alt="20409E~1" src="https://github.com/user-attachments/assets/c57e020c-fd52-4fde-9e2c-25c907f984eb" />
+
 - You need to negotiate contract with the trader. Contract period is fixed 30 days. If you change contract for fire trader before contract end, you will affect other trader's opinion.
 - There is 2 slider to control: Trade share and Wage
   - Trade share is your cut from trader's trading profit.
@@ -251,6 +256,8 @@
 - Personality is not affected by trader level. It will give bonus as well as penalty
 - [Full list of origin and personality effect is here](https://github.com/DogEggz01/EconomyOverhaul/blob/main/Trader%20Origin%20and%20Personalities.md)
 ### Council Chamber
+<img width="3840" height="2160" alt="2072E3~1" src="https://github.com/user-attachments/assets/d5f63a9b-924f-4794-bf8b-0f2fea08d433" />
+
 - After unlock this office upgrade, you will open up 5 position in your chamber. Assign trader to work here, they will provide you bonus that only apply to you.
   - Chancellor of Trade: Sell cargo for 5% more in this region
   - Grand Treasurer: Buy things for 5% less in this region
