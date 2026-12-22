@@ -39,7 +39,7 @@
 - Tamarack Island: compatible with newly added island.
 - Scramble sea: Visible trader still show up, background speed depends on map size
 - Sail Damage: Rental Ship will charge for repairing sails
-
+- Ship Shuffle: Rental ship will work normally.
 # Full Feature
 ## Port Capacity and Port production
 - All ports is separate into 4 tiers. Each tier have differenct port capacity, which affect their cargo hold capacity, production speed and demands.
@@ -517,6 +517,7 @@
 - Chronos now have it's own reputation, use GOLD LION as their local currency. This mean they loan in Gold lion too.
 - They only have 1/2 of the Gold lion exchange fee, so it's cheaper to accquire Gold lion in Chronos.
 - Chronos need double the rep to level it up. Aside from level 10, which is same as other reputation.
+- All things chornos don't produce themself got their price double. So it's worth to sail all the way there to trade.
 ## Vanilla mechanics changed
 - Pushing cargo quantity over port capacity no longer stop production/consumption. Consumption will remain at max speed, and production will accerlate in deficit instead of stop producing.
 - All price now calculate against port capacity, instead of fixed capacity of 100
