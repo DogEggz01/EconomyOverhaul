@@ -237,7 +237,7 @@
   - Wage is the basic salary you paid for trader.
 - For trade route, only the destination and port stopping time following the NPC visible trader. Each hull now have it's own speed and cargo capacity.
   - Aestrin ships tend to take more cargo but be a bit slower and require higher cost to run.
-  - Emerald Ships are fastes amoung it's size but take less cargo weight (cargo slot is same).
+  - Emerald Ships are fastes amoung it's size but take less cargo weight.
   - Al'ankh ships is your average joe, aside from Baghlah which is the ship that can take most cargo weight but slower.
 - Trader needs to pay for all the maintaince cost for ship himself, so try to adjust wage and trade share to make both of you profitable.
 - Following is the cost that paid by trader
