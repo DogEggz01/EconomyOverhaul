@@ -47,12 +47,15 @@ namespace EconomyOverhaul
     public enum PriceProfile { Staple, ConsumerGoods, Industrial, Precious, Luxury }
     internal sealed class GoodRow { internal int Good, BuyFrom = -1, Rep = -1; internal PriceProfile? Profile; internal bool WaterProof, Liquid, Demand, Fragile, Cargo, CapFlow, NoSale, NoOffice, Lie; internal float Cap, CapitalCap, PriceCap, FragileOdds; }
     internal enum OfficeHome { Region, Capital, None }
-    internal sealed class OfficeKindRow { internal string Name, Route, Group; internal OfficeHome Home; internal float Fee, Share, ShareBig; internal double Early, EarlyBig; internal int[] Hulls; internal int ChronosRep; }
+    internal enum RouteMarket { Small, Medium, Slots, Chronos }
+    internal sealed class OfficeKindRow { internal string Name, Route, Group; internal OfficeHome Home; internal float OldFee, OldShare, OldShareBig, SeaDays, Arrivals, Start, StartBig, Sales, SalesBig, Fixed, FixedBig, Middle; internal int[] Hulls; internal int ChronosRep, HomeWeight; internal RouteMarket Market; }
+    internal sealed class OfficeHullRow { internal int Kind, Hull, Units, Weight; internal float Speed, SeaDays, Arrivals, Middle; internal float[] Alone; }
+    internal sealed class RouteProfitRow { internal int Kind, Region = -1, Big = -1; internal float Alone, Small, Medium, Slots, Chronos, Abroad; }
     internal sealed class HullPlace { internal string Kind, Name; internal float[] V; }
     internal sealed class HullRow
     {
         internal string Key, Object, Mod, Name; internal int Number, Index, Class, Pool, Lantern, Units, Weight; internal bool Cabin; internal float[] Helm;
-        internal float Length, Beam, Draft, Force;
+        internal float Length, Beam, Draft, Force, Wear; internal int Hands, Dues;
         internal readonly List<HullPlace> Places = new List<HullPlace>();
     }
     internal sealed class HouseSpot { internal string Part; internal int Index; internal float[] V; }
@@ -61,6 +64,327 @@ namespace EconomyOverhaul
     {
         internal int House, Port, Region, Table; internal string Object, Mod, Name, Cart; internal WharfRow Wharf;
         internal readonly List<HouseSpot> Places = new List<HouseSpot>(), WharfPlaces = new List<HouseSpot>();
+    }
+    internal enum PortService { Cart, Tavern, Dude }
+    internal enum ServicePart { Notice, Trigger, Seat, CartDude, Cart }
+    internal sealed class ServiceRow { internal int Port, Person = -1, Cloth = -1; internal PortService Service; internal float Share, Price; internal string Seat; }
+    internal sealed class ServiceSpot { internal int Port; internal ServicePart Part; internal Vector3 Position, Scale; internal Quaternion Turn; }
+    internal sealed class SeatRow { internal string Kind, Pose; internal int Item = -1; internal float Pivot, Top, Lean, Size; }
+    internal sealed class BoneTurn { internal string Bone; internal Quaternion Turn; }
+    internal sealed class ServiceTables
+    {
+        internal const string RowsFile = "port_services.csv", SpotsFile = "port_service_spots.csv", SeatsFile = "seats.csv", PosesFile = "seat_poses.csv";
+        private static readonly string[] serviceNames = { "cart", "tavern", "dude" };
+        internal readonly List<ServiceRow> Rows = new List<ServiceRow>();
+        internal readonly List<ServiceSpot> Spots = new List<ServiceSpot>();
+        internal readonly List<SeatRow> Seats = new List<SeatRow>();
+        internal readonly Dictionary<string, List<BoneTurn>> Poses = new Dictionary<string, List<BoneTurn>>();
+        internal int[] Ports = new int[0];
+        internal ServiceRow Row(int port, PortService service) { foreach (var r in Rows) if (r.Port == port && r.Service == service) return r; return null; }
+        internal ServiceSpot Spot(int port, ServicePart part) { foreach (var s in Spots) if (s.Port == port && s.Part == part) return s; return null; }
+        internal SeatRow Seat(string kind) { foreach (var s in Seats) if (s.Kind == kind) return s; return null; }
+        internal static PortService ServiceOf(ServicePart part) => part == ServicePart.Seat ? PortService.Dude : part == ServicePart.CartDude || part == ServicePart.Cart ? PortService.Cart : PortService.Tavern;
+        private static InvalidDataException Bad(string file, string[] c, string why) => new InvalidDataException(file + ", row \"" + string.Join(",", c) + "\": " + why);
+        private static void Cells(string file, string[] c, int count) { if (c.Length != count) throw Bad(file, c, "has " + c.Length + " columns, not " + count); }
+        private static float Number(string file, string[] c, int at)
+        {
+            if (!float.TryParse(c[at], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v) || float.IsNaN(v) || float.IsInfinity(v)) throw Bad(file, c, "\"" + c[at] + "\" is not a number");
+            return v;
+        }
+        private static int Whole(string file, string[] c, int at)
+        {
+            if (c[at].Length == 0) return -1;
+            if (!int.TryParse(c[at], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int v)) throw Bad(file, c, "\"" + c[at] + "\" is not a whole number");
+            return v;
+        }
+        private static Quaternion Turn(string file, string[] c, int at)
+        {
+            var q = new Quaternion(Number(file, c, at), Number(file, c, at + 1), Number(file, c, at + 2), Number(file, c, at + 3));
+            if (Math.Abs(Math.Sqrt((double)q.x * q.x + (double)q.y * q.y + (double)q.z * q.z + (double)q.w * q.w) - 1) > .001) throw Bad(file, c, "its turn is not a whole one (length 1)");
+            return q;
+        }
+        internal static ServiceTables Read(IEnumerable<string[]> rows, IEnumerable<string[]> spots, IEnumerable<string[]> seats, IEnumerable<string[]> poses, Func<int, PortRow> port)
+        {
+            var t = new ServiceTables();
+            foreach (var c in poses)
+            {
+                Cells(PosesFile, c, 6);
+                if (c[0].Length == 0 || c[1].Length == 0) throw Bad(PosesFile, c, "names no pose or no bone");
+                if (!t.Poses.TryGetValue(c[0], out var bones)) t.Poses.Add(c[0], bones = new List<BoneTurn>());
+                if (bones.Any(b => b.Bone == c[1])) throw Bad(PosesFile, c, "the bone stands twice in the pose");
+                bones.Add(new BoneTurn { Bone = c[1], Turn = Turn(PosesFile, c, 2) });
+            }
+            HashSet<string> first = null;
+            foreach (var pose in t.Poses)
+            {
+                var names = new HashSet<string>(pose.Value.Select(b => b.Bone));
+                if (first == null) first = names; else if (!first.SetEquals(names)) throw new InvalidDataException(PosesFile + ": pose " + pose.Key + " turns other bones than the pose before it");
+            }
+            foreach (var c in seats)
+            {
+                Cells(SeatsFile, c, 7);
+                var s = new SeatRow { Kind = c[0], Item = Whole(SeatsFile, c, 1), Top = Number(SeatsFile, c, 3), Pose = c[4], Lean = Number(SeatsFile, c, 5), Size = Number(SeatsFile, c, 6) };
+                if (s.Item >= 0) s.Pivot = Number(SeatsFile, c, 2); else if (c[2].Length > 0) throw Bad(SeatsFile, c, "gives a height for a chair it doesn't name");
+                if (s.Kind.Length == 0 || t.Seat(s.Kind) != null) throw Bad(SeatsFile, c, "has no kind, or one that stands twice");
+                if (!t.Poses.ContainsKey(s.Pose)) throw Bad(SeatsFile, c, "names a pose " + PosesFile + " doesn't have");
+                if (!(s.Top > 0) || !(s.Size > 0)) throw Bad(SeatsFile, c, "its seat's height and its person's size must be above 0");
+                t.Seats.Add(s);
+            }
+            PortRow Known(int p) { var row = p >= 0 ? port(p) : null; return row != null && !row.Vanilla ? row : null; }
+            foreach (var c in rows)
+            {
+                Cells(RowsFile, c, 7);
+                int service = Array.IndexOf(serviceNames, c[1]);
+                if (service < 0) throw Bad(RowsFile, c, "has no service of " + string.Join(", ", serviceNames));
+                var r = new ServiceRow { Port = Whole(RowsFile, c, 0), Service = (PortService)service, Share = Number(RowsFile, c, 2), Person = Whole(RowsFile, c, 4), Cloth = Whole(RowsFile, c, 5), Seat = c[6] };
+                var own = Known(r.Port);
+                if (own == null || own.Tier < 1 || own.Has("noaward")) throw Bad(RowsFile, c, "its port is not one of the game's whose capacity grows");
+                if (t.Row(r.Port, r.Service) != null) throw Bad(RowsFile, c, "the port's service stands twice");
+                if (!(r.Share > 0) || r.Share > 1) throw Bad(RowsFile, c, "its share must be above 0 and at most 1");
+                bool tavern = r.Service == PortService.Tavern, dude = r.Service == PortService.Dude;
+                if (tavern) r.Price = Number(RowsFile, c, 3);
+                if (tavern ? !(r.Price > 0) : c[3].Length > 0) throw Bad(RowsFile, c, "a tavern has a price above 0, the others none");
+                if (tavern && r.Person >= 0 || dude && r.Person < 0 || r.Cloth >= 0 && r.Person < 0) throw Bad(RowsFile, c, "a tavern dude has a person, a tavern none, and clothes go with a person");
+                if (r.Person >= 0 && Known(r.Person) == null || r.Cloth >= 0 && Known(r.Cloth) == null) throw Bad(RowsFile, c, "its person or clothes come from a port the game doesn't have");
+                if (dude ? t.Seat(r.Seat) == null : r.Seat.Length > 0) throw Bad(RowsFile, c, "a tavern dude has a seat of " + SeatsFile + ", the others none");
+                t.Rows.Add(r);
+            }
+            foreach (var c in spots)
+            {
+                Cells(SpotsFile, c, 12);
+                if (!Enum.TryParse(c[1], out ServicePart part) || part.ToString() != c[1]) throw Bad(SpotsFile, c, "has no part of " + string.Join(", ", Enum.GetNames(typeof(ServicePart))));
+                var s = new ServiceSpot { Port = Whole(SpotsFile, c, 0), Part = part, Position = new Vector3(Number(SpotsFile, c, 2), Number(SpotsFile, c, 3), Number(SpotsFile, c, 4)), Turn = Turn(SpotsFile, c, 5),
+                    Scale = new Vector3(Number(SpotsFile, c, 9), Number(SpotsFile, c, 10), Number(SpotsFile, c, 11)) };
+                if (t.Row(s.Port, ServiceOf(part)) == null) throw Bad(SpotsFile, c, "its port has no such service in " + RowsFile);
+                if (t.Spot(s.Port, part) != null) throw Bad(SpotsFile, c, "the port's part stands twice");
+                if (!(s.Scale.x > 0) || !(s.Scale.y > 0) || !(s.Scale.z > 0)) throw Bad(SpotsFile, c, "its size must be above 0");
+                t.Spots.Add(s);
+            }
+            foreach (var r in t.Rows)
+                foreach (ServicePart part in Enum.GetValues(typeof(ServicePart)))
+                    if (ServiceOf(part) == r.Service && t.Spot(r.Port, part) == null) throw new InvalidDataException(SpotsFile + " has no " + part + " for port " + r.Port + "'s " + serviceNames[(int)r.Service] + " in " + RowsFile);
+            t.Ports = t.Rows.Select(r => r.Port).Distinct().ToArray();
+            return t;
+        }
+    }
+    internal sealed class TraderNameRow { internal int Region, Origin; internal string Name; internal bool Woman; }
+    internal sealed class TraderOriginRow { internal string Key, Name, Text, Council; internal int Region = -1, Digits; internal float[] Step, Most; internal float Base, CouncilStep, CouncilMost; internal int[][] Levers; internal char[] Forms; internal int Speaks; internal string[] Ranks; internal readonly int[] Lines = { -1, -1 }; }
+    internal sealed class TraderPersonalityRow { internal string Key, Name, Good, Bad, Council; internal int[] Never; internal float Step; internal int Top; internal double[] Levers; internal int Speaks; internal readonly int[] Lines = { -1, -1 }; }
+    internal sealed class TraderEventRow { internal string Key, Name, Text; internal bool Good; internal float Faces; internal int When; internal double[] Effects; }
+    internal sealed class TraderLookRow { internal int Region, Style, Origin = -1, Never = -1; internal bool Woman; internal string[] Pieces; }
+    internal sealed class TraderTables
+    {
+        internal const string NamesFile = "trader_names.csv", OriginsFile = "trader_origins.txt", PersonalitiesFile = "trader_personalities.txt", EventsFile = "trader_events.txt", LinesFile = "trader_lines.txt", LooksFile = "trader_looks.csv";
+        internal const int LinesEach = 4, SpeaksPlain = -1, SpeaksSailor = 1, RanksEach = 4;
+        internal static readonly string[] LineVoices = { "plain", "sailor" };
+        internal static readonly string[] LineOccasions = { "greeting happy", "greeting neutral", "greeting unsatisfied", "apology happy", "apology neutral", "apology unsatisfied", "berth happy" };
+        internal static readonly string[] EventEffects = { "supplies", "opinion", "speed", "news", "reward", "rep", "find", "stay", "healer", "soaked", "soakedprice", "repair", "lost", "wage", "crew",
+            "demand", "books", "holiday", "gift" };
+        internal static readonly string[] EventWhen = { "Debt", "Unsatisfied", "Happy", "Loyal" };
+        internal static readonly string[] LeverNames = { "speed", "port", "slots", "weight", "crew", "supplies", "upkeep", "dues", "buy", "sell", "share", "good", "bad", "experience", "levelcost",
+            "tripup", "dealdown", "rep", "repwin", "miles", "nocapacity", "raise", "raisemost", "want", "tripdown", "accept", "others", "othersmost", "chatty", "chattymost", "join", "calm",
+            "anyroute", "smallspeed", "quiet", "fullports", "bycrate", "fixedprice", "keep", "book", "goldshare", "envy", "noseat", "seattop", "seatup", "seatdown", "seatchat", "seatgift",
+            "seatkeep", "seatchange", "seatothers", "seatlow", "seathigh", "seatrough", "seatenvy", "seatself", "seatplus", "seatpay", "seatwise", "smallhold", "dealzero", "smallhome" };
+        internal static readonly string[] LookStyles = { "Al'Ankh", "Emerald", "Aestrin", "Lagoon", "Senna", "generic" };
+        internal static readonly string[] LookColumns = { "All_01_Hair #", "HeadCoverings_#", "Male_02_FacialHair #", "@_Head_All_Elements #", "@_01_Eyebrows #", "@_03_Torso #", "@_04_Arm_Upper_Right #|@_05_Arm_Upper_Left #",
+            "All_05_Shoulder_Attachment_Right #|All_06_Shoulder_Attachment_Left #", "@_06_Arm_Lower_Right #", "@_07_Arm_Lower_Left #", "@_08_Hand_Right #", "@_09_Hand_Left #", "@_10_Hips #", "All_09_Hips_Attachment #",
+            "@_11_Leg_Right #|@_12_Leg_Left #" };
+        internal static int LeverIndex(string name) => Array.IndexOf(LeverNames, name);
+        private static bool Times(int lever) => lever >= 0 && lever < Rules.LeverTimesCount;
+        internal readonly List<TraderOriginRow> Origins = new List<TraderOriginRow>();
+        internal readonly List<TraderPersonalityRow> Personalities = new List<TraderPersonalityRow>();
+        internal readonly List<TraderNameRow> Names = new List<TraderNameRow>();
+        internal readonly List<TraderEventRow> Events = new List<TraderEventRow>();
+        internal readonly List<TraderLookRow> Looks = new List<TraderLookRow>();
+        private static readonly int[] noLooks = new int[0];
+        private int[][] looksOf = new int[0][];
+        internal string[] Lines = new string[0];
+        private readonly List<string> lineBlocks = new List<string>();
+        internal int NamesPer, RegionCount;
+        private TraderNameRow[][][] grid = new TraderNameRow[0][][];
+        internal bool Serves(int origin, int region) => origin >= 0 && origin < Origins.Count && (Origins[origin].Region < 0 || Origins[origin].Region == region);
+        internal TraderNameRow Name(int region, int origin, int slot) =>
+            region >= 0 && region < grid.Length && origin >= 0 && origin < grid[region].Length && grid[region][origin] != null && slot >= 0 && slot < grid[region][origin].Length ? grid[region][origin][slot] : null;
+        internal bool HasNames(int region) => region >= 0 && region < grid.Length && grid[region].Any(o => o != null);
+        internal TraderLookRow Look(int look) { int row = Rules.LookRow(look); return row >= 0 && row < Looks.Count ? Looks[row] : null; }
+        internal int LookRank(int look, int origin) { var l = Look(look); return l == null ? 4 : l.Origin >= 0 ? l.Origin == origin ? 0 : 2 : l.Never == origin && origin >= 0 ? 3 : 1; }
+        internal int[] LooksOf(int region, bool woman) { int at = region * 2 + (woman ? 1 : 0); return region >= 0 && at < looksOf.Length ? looksOf[at] : noLooks; }
+        internal bool Sailor(int origin, int personality)
+        {
+            int a = origin >= 0 && origin < Origins.Count ? Origins[origin].Speaks : 0, b = personality >= 0 && personality < Personalities.Count ? Personalities[personality].Speaks : 0;
+            return a >= 0 && b >= 0 && a + b > 0;
+        }
+        internal int LineAt(int origin, int personality, int occasion, int slot)
+        {
+            int voice = Sailor(origin, personality) ? 1 : 0;
+            var blocks = slot < LinesEach ? origin >= 0 && origin < Origins.Count ? Origins[origin].Lines : null : personality >= 0 && personality < Personalities.Count ? Personalities[personality].Lines : null;
+            return blocks == null || blocks[voice] < 0 ? -1 : blocks[voice] + occasion * LinesEach + slot % LinesEach;
+        }
+        internal string LineName(int line)
+        {
+            int block = LineOccasions.Length * LinesEach;
+            return line >= 0 && line < Lines.Length ? lineBlocks[line / block] + " " + (line % block + 1) : "line " + line;
+        }
+        private static InvalidDataException Bad(string file, string[] c, string why) => new InvalidDataException(file + ", row \"" + string.Join("|", c) + "\": " + why);
+        private static float Number(string file, string[] c, string s)
+        {
+            if (!float.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v) || float.IsNaN(v) || float.IsInfinity(v)) throw Bad(file, c, "\"" + s + "\" is not a number");
+            return v;
+        }
+        private static double Exact(string file, string[] c, string s)
+        {
+            if (!double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) || double.IsNaN(v) || double.IsInfinity(v)) throw Bad(file, c, "\"" + s + "\" is not a number");
+            return v;
+        }
+        private static float[] Numbers(string file, string[] c, string s) => s.Length == 0 ? new float[0] : s.Split(' ').Select(x => Number(file, c, x)).ToArray();
+        private static int Speech(string file, string[] c, string s) => s.Length == 0 ? 0 : s == LineVoices[0] ? SpeaksPlain : s == LineVoices[1] ? SpeaksSailor : throw Bad(file, c, "\"" + s + "\" is not plain, sailor or empty");
+        private void ReadLines(IEnumerable<string[]> rows)
+        {
+            var lines = new List<string>();
+            foreach (var c in rows)
+            {
+                if (c.Length != 3 + LinesEach || c.Any(x => x.Length == 0)) throw Bad(LinesFile, c, "needs a name, a voice, an occasion and " + LinesEach + " lines");
+                int voice = Array.IndexOf(LineVoices, c[1]), occasion = lines.Count / LinesEach % LineOccasions.Length;
+                if (voice < 0 || c[2] != LineOccasions[occasion]) throw Bad(LinesFile, c, "has a voice other than plain or sailor, or not the next occasion, \"" + LineOccasions[occasion] + "\"");
+                var o = Origins.FirstOrDefault(x => x.Key == c[0]); var p = o == null ? Personalities.FirstOrDefault(x => x.Key == c[0]) : null;
+                if (o == null && p == null) throw Bad(LinesFile, c, "names no origin or personality");
+                var starts = o != null ? o.Lines : p.Lines;
+                if (occasion == 0 && starts[voice] < 0) { starts[voice] = lines.Count; lineBlocks.Add((o != null ? o.Name : p.Name) + " " + c[1]); }
+                else if (occasion == 0 || starts[voice] != lines.Count - occasion * LinesEach) throw Bad(LinesFile, c, "stands twice, or apart from the rest of its block");
+                lines.AddRange(c.Skip(3));
+            }
+            if (lines.Count % (LineOccasions.Length * LinesEach) != 0) throw new InvalidDataException(LinesFile + ": its last block is not whole");
+            foreach (var x in Origins.Select(o => new { o.Name, o.Speaks, o.Lines }).Concat(Personalities.Select(p => new { p.Name, p.Speaks, p.Lines })))
+                if (x.Lines[0] < 0 || x.Lines[1] < 0 != (x.Speaks == SpeaksPlain)) throw new InvalidDataException(LinesFile + ": " + x.Name + " needs plain lines, and sailor ones unless always plain");
+            Lines = lines.ToArray();
+        }
+        private void ReadLooks(IEnumerable<string[]> rows, int[] needed)
+        {
+            foreach (var c in rows)
+            {
+                if (c.Length != 4 + LookColumns.Length) throw Bad(LooksFile, c, "has " + c.Length + " columns, not " + (4 + LookColumns.Length));
+                var l = new TraderLookRow { Woman = c[1] == "1", Style = Array.IndexOf(LookStyles, c[2]) }; var pieces = new List<string>();
+                if (!int.TryParse(c[0], out l.Region) || l.Region < 0 || c[1] != "0" && c[1] != "1" || l.Style < 0) throw Bad(LooksFile, c, "has no region's number, a woman's mark other than 0 or 1, or a style not one of " + string.Join(", ", LookStyles));
+                bool never = c[3].StartsWith("not ", StringComparison.Ordinal); int origin = c[3].Length == 0 ? -1 : Origins.FindIndex(o => o.Key == (never ? c[3].Substring(4) : c[3]));
+                if (c[3].Length > 0 && !Serves(origin, l.Region)) throw Bad(LooksFile, c, "names an origin " + OriginsFile + " doesn't have, or not of its region");
+                if (never) l.Never = origin; else l.Origin = origin;
+                for (int k = 0; k < LookColumns.Length; k++)
+                {
+                    string cell = c[4 + k]; bool own = LookColumns[k][0] == '@';
+                    if (cell.Length == 0 && !own) continue;
+                    string tail = LookColumns[k].EndsWith("_#", StringComparison.Ordinal) ? cell.Substring(cell.LastIndexOf(' ') + 1) : cell;
+                    if (!int.TryParse(tail, out int n) || n < 0 || tail != n.ToString() || l.Woman && LookColumns[k][0] == 'M') throw Bad(LooksFile, c, "\"" + cell + "\" is not a piece's number, or a beard on a woman");
+                    foreach (string piece in LookColumns[k].Split('|')) pieces.Add(piece.Replace("@", l.Woman ? "Female" : "Male").Replace("#", cell));
+                }
+                l.Pieces = pieces.ToArray();
+                if (Looks.Any(x => x.Region == l.Region && x.Style == l.Style && x.Pieces.SequenceEqual(l.Pieces))) throw Bad(LooksFile, c, "stands twice");
+                Looks.Add(l);
+            }
+            looksOf = Enumerable.Range(0, Looks.Count == 0 ? 0 : 2 * Looks.Max(l => l.Region) + 2).Select(k => Enumerable.Range(0, Looks.Count).Where(i => Looks[i].Region * 2 + (Looks[i].Woman ? 1 : 0) == k).Select(i => Rules.LookFirst + i).ToArray()).ToArray();
+            foreach (int r in needed)
+                foreach (bool woman in new[] { true, false })
+                    if (LooksOf(r, woman).Length < Names.Count(n => n.Region == r && n.Woman == woman)) throw new InvalidDataException(LooksFile + ": region " + r + " needs as many " + (woman ? "women's" : "men's") + " looks as " + NamesFile + " has names");
+        }
+        internal static int Places(string text) { int n = 0; while (text.Contains("{" + n + "}")) n++; return n; }
+        internal static TraderTables Read(IEnumerable<string[]> names, IEnumerable<string[]> origins, IEnumerable<string[]> personalities, IEnumerable<int> regions, IEnumerable<string[]> events = null, IEnumerable<string[]> lines = null, IEnumerable<string[]> looks = null)
+        {
+            var t = new TraderTables(); var needed = regions.Distinct().ToArray();
+            t.RegionCount = needed.Length == 0 ? 0 : needed.Max() + 1;
+            foreach (var c in origins)
+            {
+                if (c.Length != 14) throw Bad(OriginsFile, c, "has " + c.Length + " columns, not 14");
+                var o = new TraderOriginRow { Key = c[0], Name = c[1], Text = c[3], Step = Numbers(OriginsFile, c, c[4]), Most = Numbers(OriginsFile, c, c[5]), Base = c[6].Length > 0 ? Number(OriginsFile, c, c[6]) : 0f };
+                if (c[2].Length > 0) { if (!int.TryParse(c[2], out o.Region) || o.Region < 0) throw Bad(OriginsFile, c, "its region is not a region's number"); }
+                if (!int.TryParse(c[7], out o.Digits) || o.Digits < 0) throw Bad(OriginsFile, c, "its digits are not a whole number");
+                o.Speaks = Speech(OriginsFile, c, c[9]); o.Ranks = c[10].Length > 0 ? c[10].Split(',') : null;
+                if (o.Ranks != null && (o.Ranks.Length != RanksEach || o.Ranks.Any(r => r.Length == 0))) throw Bad(OriginsFile, c, "needs " + RanksEach + " ranks or none");
+                o.Council = c[11]; if (Places(o.Council) != 1 || !o.Council.EndsWith(".", StringComparison.Ordinal)) throw Bad(OriginsFile, c, "needs a sentence of its effect in the council with one number ({0})");
+                o.CouncilStep = Number(OriginsFile, c, c[12]); o.CouncilMost = c[13].Length > 0 ? Number(OriginsFile, c, c[13]) : 0f;
+                if (!(o.CouncilStep > 0) || o.CouncilMost < 0) throw Bad(OriginsFile, c, "needs a council step above 0 and a council most above 0 or none");
+                if (o.Key.Length == 0 || o.Name.Length == 0 || t.Origins.Any(x => x.Key == o.Key)) throw Bad(OriginsFile, c, "has no key or name, or a key that stands twice");
+                int places = Places(o.Text);
+                if (places == 0 || o.Step.Length != places || o.Most.Length != 0 && o.Most.Length != places || o.Step.Any(s => !(s > 0)))
+                    throw Bad(OriginsFile, c, "needs a step above 0 for each of its numbers ({0}, {1}), and a most for each or none");
+                var entries = c[8].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (entries.Length != places) throw Bad(OriginsFile, c, "needs one lever entry for each of its numbers ({0}, {1})");
+                o.Levers = new int[places][]; o.Forms = new char[places];
+                for (int k = 0; k < places; k++)
+                {
+                    string e = entries[k]; char form = e[e.Length - 1];
+                    if (form == '+' || form == '-' || form == '*') e = e.Substring(0, e.Length - 1); else form = ' ';
+                    o.Forms[k] = form; o.Levers[k] = e.Split(',').Select(LeverIndex).ToArray();
+                    if (o.Levers[k].Any(x => x < 0) || o.Levers[k].Any(x => Times(x)) && form == ' ') throw Bad(OriginsFile, c, "names a lever " + string.Join(", ", LeverNames) + " don't hold, or a factor without + - or *");
+                }
+                t.Origins.Add(o);
+            }
+            foreach (var c in personalities)
+            {
+                if (c.Length != 10) throw Bad(PersonalitiesFile, c, "has " + c.Length + " columns, not 10");
+                var p = new TraderPersonalityRow { Key = c[0], Name = c[1], Good = c[2], Bad = c[3], Council = c[9], Step = c[5].Length > 0 ? Number(PersonalitiesFile, c, c[5]) : 0f, Top = Rules.TraderTopLevel, Speaks = Speech(PersonalitiesFile, c, c[8]) };
+                if (c[6].Length > 0 && (!int.TryParse(c[6], out p.Top) || p.Top < Rules.TraderTopLevel)) throw Bad(PersonalitiesFile, c, "its top level is not a whole number of " + Rules.TraderTopLevel + " or more");
+                p.Never = c[4].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(k => t.Origins.FindIndex(o => o.Key == k)).ToArray();
+                if (p.Key.Length == 0 || p.Name.Length == 0 || p.Good.Length == 0 || p.Bad.Length == 0 || p.Council.Length == 0 || t.Personalities.Any(x => x.Key == p.Key)) throw Bad(PersonalitiesFile, c, "has an empty cell or a key that stands twice");
+                if (p.Never.Any(o => o < 0)) throw Bad(PersonalitiesFile, c, "names an origin " + OriginsFile + " doesn't have");
+                if ((Places(p.Good) + Places(p.Bad) > 0) != (p.Step > 0)) throw Bad(PersonalitiesFile, c, "a step goes with a number ({0}) in its text, and only then");
+                p.Levers = LeverNames.Select((n, x) => Times(x) ? 1.0 : 0.0).ToArray();
+                foreach (var pair in c[7].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int at = pair.IndexOf('='), x = at > 0 ? LeverIndex(pair.Substring(0, at)) : -1;
+                    if (x < 0) throw Bad(PersonalitiesFile, c, "\"" + pair + "\" is not a lever=number of " + string.Join(", ", LeverNames));
+                    p.Levers[x] = Exact(PersonalitiesFile, c, pair.Substring(at + 1));
+                }
+                t.Personalities.Add(p);
+            }
+            if (t.Origins.Count == 0 || t.Personalities.Count == 0) throw new InvalidDataException(OriginsFile + " and " + PersonalitiesFile + " need a row each at least");
+            foreach (var c in events ?? Enumerable.Empty<string[]>())
+            {
+                if (c.Length != 7) throw Bad(EventsFile, c, "has " + c.Length + " columns, not 7");
+                var e = new TraderEventRow { Key = c[0], Name = c[1], Good = c[2] == "good", Faces = Number(EventsFile, c, c[3]), Text = c[6], Effects = new double[EventEffects.Length] };
+                if (e.Key.Length == 0 || e.Name.Length == 0 || e.Text.Length == 0 || c[2] != "good" && c[2] != "bad" || t.Events.Any(x => x.Key == e.Key))
+                    throw Bad(EventsFile, c, "has an empty cell, a side other than good or bad, or a key that stands twice");
+                if (!(e.Faces >= 0)) throw Bad(EventsFile, c, "has faces below 0");
+                foreach (var w in c[4].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int x = Array.IndexOf(EventWhen, w);
+                    if (x < 0) throw Bad(EventsFile, c, "\"" + w + "\" is not one of " + string.Join(", ", EventWhen));
+                    e.When |= 1 << x;
+                }
+                foreach (var pair in c[5].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int at = pair.IndexOf('='), x = at > 0 ? Array.IndexOf(EventEffects, pair.Substring(0, at)) : -1;
+                    if (x < 0) throw Bad(EventsFile, c, "\"" + pair + "\" is not an effect=number of " + string.Join(", ", EventEffects));
+                    e.Effects[x] = Exact(EventsFile, c, pair.Substring(at + 1));
+                }
+                if (e.Effects.All(v => v == 0)) throw Bad(EventsFile, c, "has no effect");
+                t.Events.Add(e);
+            }
+            if (t.Events.Sum(e => e.Faces * Math.Max(1, Rules.EventBits(e.When))) > Rules.EventFaces) throw new InvalidDataException(EventsFile + ": its faces add up to more than the die's " + Rules.EventFaces);
+            foreach (var c in names)
+            {
+                if (c.Length != 4) throw Bad(NamesFile, c, "has " + c.Length + " columns, not 4");
+                var n = new TraderNameRow { Name = c[2], Woman = c[3] == "1", Origin = t.Origins.FindIndex(o => o.Key == c[1]) };
+                if (!int.TryParse(c[0], out n.Region) || n.Region < 0) throw Bad(NamesFile, c, "its region is not a region's number");
+                if (n.Origin < 0 || !t.Serves(n.Origin, n.Region)) throw Bad(NamesFile, c, "its origin is not in " + OriginsFile + " or not of its region");
+                if (n.Name.Length == 0 || c[3] != "0" && c[3] != "1" || t.Names.Any(x => x.Name == n.Name)) throw Bad(NamesFile, c, "has no name, a name that stands twice, or a woman's mark other than 0 or 1");
+                t.Names.Add(n);
+            }
+            if (lines != null) t.ReadLines(lines);
+            if (looks != null) t.ReadLooks(looks, needed);
+            int regionsNamed = Math.Max(t.RegionCount, t.Names.Count == 0 ? 0 : t.Names.Max(n => n.Region) + 1);
+            t.grid = new TraderNameRow[regionsNamed][][];
+            for (int r = 0; r < regionsNamed; r++)
+            {
+                t.grid[r] = new TraderNameRow[t.Origins.Count][];
+                for (int o = 0; o < t.Origins.Count; o++) { var list = t.Names.Where(n => n.Region == r && n.Origin == o).ToArray(); if (list.Length > 0) t.grid[r][o] = list; }
+            }
+            var groups = t.grid.SelectMany(g => g).Where(g => g != null).ToArray();
+            t.NamesPer = groups.Length > 0 ? groups[0].Length : 0;
+            if (groups.Any(g => g.Length != t.NamesPer)) throw new InvalidDataException(NamesFile + ": every origin of a region needs " + t.NamesPer + " names, as the first one has");
+            foreach (int r in needed)
+                for (int o = 0; o < t.Origins.Count; o++)
+                    if (t.Serves(o, r) && t.Name(r, o, 0) == null) throw new InvalidDataException(NamesFile + " has no " + t.Origins[o].Name + " names for region " + r + ", where a trade office stands");
+            return t;
+        }
     }
     internal sealed class ContentPack
     {
@@ -87,6 +411,10 @@ namespace EconomyOverhaul
         }
         private static readonly List<OfficeKindRow> officeKinds = new List<OfficeKindRow>();
         internal static OfficeKindRow[] OfficeKinds() { if (!loaded) Load(); return officeKinds.ToArray(); }
+        private static readonly List<OfficeHullRow> officeHulls = new List<OfficeHullRow>();
+        internal static OfficeHullRow[] OfficeHulls() { if (!loaded) Load(); return officeHulls.ToArray(); }
+        private static readonly List<RouteProfitRow> routeProfits = new List<RouteProfitRow>();
+        internal static RouteProfitRow[] RouteProfits() { if (!loaded) Load(); return routeProfits.ToArray(); }
         private static readonly List<HullRow> hulls = new List<HullRow>();
         internal static HullRow[] Hulls() { if (!loaded) Load(); return hulls.ToArray(); }
         internal static IReadOnlyList<HullRow> HullList { get { if (!loaded) Load(); return hulls; } }
@@ -99,6 +427,10 @@ namespace EconomyOverhaul
         internal static HouseRow[] Houses() { if (!loaded) Load(); return houses.ToArray(); }
         internal static HouseRow House(int house) { if (!loaded) Load(); foreach (var h in houses) if (h.House == house) return h; return null; }
         internal static bool Live(HouseRow h) => h != null && (h.Mod.Length == 0 || ModLoaded(h.Mod));
+        private static ServiceTables services;
+        internal static ServiceTables Services { get { if (!loaded) Load(); return services; } }
+        private static TraderTables traders;
+        internal static TraderTables Traders { get { if (!loaded) Load(); return traders; } }
         internal static int HullNumber(string token, string file)
         {
             if (!loaded) Load();
@@ -284,6 +616,8 @@ namespace EconomyOverhaul
         internal static HashSet<int> GoodSet(Func<GoodRow, bool> test) { if (!loaded) Load(); return new HashSet<int>(Goods.Values.Where(test).Select(g => g.Good)); }
         internal static bool Priced(int good) => Good(good)?.Profile.HasValue == true;
         private static bool gameChecked;
+        private const string LeavesPort = "EconomyOverhaul leaves port ";
+        internal static bool Bridge(string line) => line.StartsWith(LeavesPort, StringComparison.Ordinal);
         internal static List<string> Uncovered(global::Port[] ports, int goods, Func<int, string> goodName)
         {
             if (!loaded) Load();
@@ -300,7 +634,7 @@ namespace EconomyOverhaul
                         lines.Add("EconomyOverhaul has no table row for port " + p.portIndex + " (" + p.GetPortName() + ", region " + (int)p.region + ")" + Stays);
                     else if (Ports.TryGetValue(p.portIndex, out row) && row.ModRun && ModOn(row))
                         lines.Add(Matches(row, p)
-                            ? "EconomyOverhaul leaves port " + row.Port + " (" + row.Name + ", region " + row.Region + ") to its mod " + row.Mod + ": the game's market clock stays off it."
+                            ? LeavesPort + row.Port + " (" + row.Name + ", region " + row.Region + ") to its mod " + row.Mod + ": the game's market clock stays off it."
                             : "EconomyOverhaul's row for port " + row.Port + " names " + row.Name + " in region " + row.Region + ", run by its mod " + row.Mod + ", but the game's port " + p.portIndex + " is " +
                                 p.GetPortName() + " in region " + (int)p.region + Stays);
                 }
@@ -324,7 +658,7 @@ namespace EconomyOverhaul
             {
                 var directory = PrefabsDirectory.instance;
                 foreach (string line in Uncovered(global::Port.ports, GameGoods(), g => { var item = directory ? directory.GetGood(g) : null; return item ? item.name : null; }))
-                    Plugin.Log.LogInfo(line);
+                    if (Bridge(line)) Plugin.Log.LogInfo(line); else Plugin.Log.LogWarning(line);
                 foreach (string line in PastGame(MarketGoods())) Plugin.Log.LogWarning(line);
             }
             catch (Exception e) { Plugin.Log.LogWarning("EconomyOverhaul's content check stopped: " + e.Message); }
@@ -342,7 +676,7 @@ namespace EconomyOverhaul
             catch
             {
                 Regions.Clear(); Ports.Clear(); Goods.Clear(); Production.Clear(); Packs.Clear(); managed.Clear(); islandAccounts.Clear(); fleet.Clear(); packPorts.Clear();
-                hulls.Clear(); officeKinds.Clear(); houses.Clear(); planPools = new Dictionary<string, int>();
+                hulls.Clear(); officeKinds.Clear(); officeHulls.Clear(); routeProfits.Clear(); houses.Clear(); services = null; traders = null; planPools = new Dictionary<string, int>();
                 packPortList = new int[0]; SetLive(new ContentPack[0]);
                 goodTable = new GoodRow[0]; goodCount = 0; hub = -1; regionTable = new RegionRow[0]; gold = ownRep = null; loaded = false;
                 tableCount = 0; floating = currencyRows = new bool[0]; floatingList = new int[0];
@@ -387,11 +721,29 @@ namespace EconomyOverhaul
             foreach (var c in Embedded.Csv("office_fleet.csv"))
             {
                 var row = new OfficeKindRow { Name = c[1], Route = c[2], Group = c[3], Home = (OfficeHome)TraderKind.Choice(c[4], "home", "region", "capital", "none"),
-                    Fee = Number(c[5]), Share = Number(c[6]), ShareBig = Number(c[7]), Early = double.Parse(c[8], System.Globalization.CultureInfo.InvariantCulture), EarlyBig = double.Parse(c[9], System.Globalization.CultureInfo.InvariantCulture),
-                    Hulls = HullIds(c[10], "office_fleet.csv") ?? new int[0], ChronosRep = int.Parse(c[11]) };
-                if (int.Parse(c[0]) != officeKinds.Count || !kinds.ContainsKey(row.Group) || row.Hulls.Length == 0 || row.Hulls.Any(n => hulls.First(h => h.Number == n).Mod.Length > 0))
-                    throw new InvalidDataException("office_fleet.csv: kind " + c[0] + " is not the next number, names no main fleet group, allows no hull or a modded one");
+                    OldFee = Number(c[5]), OldShare = Number(c[6]), OldShareBig = Number(c[7]),
+                    Hulls = HullIds(c[8], "office_fleet.csv") ?? new int[0], ChronosRep = int.Parse(c[9]), SeaDays = Number(c[10]), Arrivals = Number(c[11]), Start = Number(c[12]), StartBig = Number(c[13]), Market = (RouteMarket)int.Parse(c[14]),
+                    Sales = Number(c[15]), SalesBig = Number(c[16]), Fixed = Number(c[17]), FixedBig = Number(c[18]), Middle = Number(c[19]), HomeWeight = int.Parse(c[20]) };
+                if (int.Parse(c[0]) != officeKinds.Count || !kinds.ContainsKey(row.Group) || row.Hulls.Length == 0 || row.Hulls.Any(n => hulls.First(h => h.Number == n).Mod.Length > 0) || !Enum.IsDefined(typeof(RouteMarket), row.Market) ||
+                    !(row.Sales >= 1) || !(row.SalesBig >= 1) || !(row.Fixed >= 1) || !(row.FixedBig >= 1) || !(row.Middle > 0) || row.HomeWeight < 0)
+                    throw new InvalidDataException("office_fleet.csv: kind " + c[0] + " is not the next number, names no main fleet group, allows no hull or a modded one, counts in no market, has sales or fixed below 1, no middle trip or a home weight below 0");
                 officeKinds.Add(row);
+            }
+            foreach (var c in Embedded.Csv("office_hulls.csv"))
+            {
+                var row = new OfficeHullRow { Kind = int.Parse(c[0]), Hull = HullNumber(c[1], "office_hulls.csv"), Units = int.Parse(c[2]), Weight = int.Parse(c[3]), Speed = (float)(Number(c[4]) / Rules.KnotsPerSpeed), SeaDays = Number(c[5]), Arrivals = Number(c[6]),
+                    Middle = Number(c[7]), Alone = c.Skip(8).Select(Number).ToArray() };
+                if (row.Kind < 0 || row.Kind >= officeKinds.Count || Array.IndexOf(officeKinds[row.Kind].Hulls, row.Hull) < 0 || officeHulls.Any(h => h.Kind == row.Kind && h.Hull == row.Hull) || row.Units < 1 || row.Weight < 1 ||
+                    !(row.Speed > 0) || !(row.SeaDays > 0) || !(row.Arrivals > 0) || !(row.Middle > 0) || row.Alone.Length == 0 || row.Alone.Any(a => !(a > 0)))
+                    throw new InvalidDataException("Invalid office_hulls.csv row: " + string.Join(",", c));
+                officeHulls.Add(row);
+            }
+            foreach (var c in Embedded.Csv("route_profit.csv"))
+            {
+                var row = new RouteProfitRow { Kind = int.Parse(c[0]), Region = Id(c[1]), Big = Id(c[2]), Alone = Number(c[3]), Small = Number(c[4]), Medium = Number(c[5]), Slots = Number(c[6]), Chronos = Number(c[7]), Abroad = Number(c[8]) };
+                if (row.Kind < 0 || row.Kind >= officeKinds.Count || row.Big > 1 || !(row.Alone > 0) || row.Small < 0 || row.Medium < 0 || row.Slots < 0 || row.Chronos < 0 || row.Abroad < 0)
+                    throw new InvalidDataException("Invalid route_profit.csv row: " + string.Join(",", c));
+                routeProfits.Add(row);
             }
             string routes = RouteProblem(officeKinds, hulls);
             if (routes != null) throw new InvalidDataException(routes);
@@ -420,6 +772,10 @@ namespace EconomyOverhaul
             if (lagoon != null) throw new InvalidDataException(lagoon);
             planPools = PlanPools(fleet);
             ReadHouses();
+            services = ServiceTables.Read(Embedded.Csv(ServiceTables.RowsFile), Embedded.Csv(ServiceTables.SpotsFile), Embedded.Csv(ServiceTables.SeatsFile), Embedded.Csv(ServiceTables.PosesFile),
+                p => Ports.TryGetValue(p, out var row) ? row : null);
+            traders = TraderTables.Read(Embedded.Csv(TraderTables.NamesFile), Embedded.Bars(TraderTables.OriginsFile), Embedded.Bars(TraderTables.PersonalitiesFile), houses.Select(h => h.Region),
+                Embedded.Bars(TraderTables.EventsFile), Embedded.Bars(TraderTables.LinesFile), Embedded.Csv(TraderTables.LooksFile));
         }
         private static void ReadHouses()
         {
@@ -484,10 +840,12 @@ namespace EconomyOverhaul
             {
                 var h = new HullRow { Key = c[0], Index = Id(c[1]), Object = c[2], Mod = c[3], Name = c[4], Class = TraderKind.Choice(c[5], "class", "small", "medium", "large"), Pool = int.Parse(c[6]),
                     Lantern = int.Parse(c[7]), Units = Id(c[8]), Weight = Id(c[9]), Helm = c[10].Length > 0 ? c[10].Split(' ').Select(Number).ToArray() : null,
-                    Cabin = TraderKind.Choice(c[11], "deck", "open", "cabin") == 1, Length = Measured(c[12]), Beam = Measured(c[13]), Draft = Measured(c[14]), Force = Measured(c[15]) };
+                    Cabin = TraderKind.Choice(c[11], "deck", "open", "cabin") == 1, Length = Measured(c[12]), Beam = Measured(c[13]), Draft = Measured(c[14]), Force = Measured(c[15]),
+                    Hands = Id(c[16]), Dues = Id(c[17]), Wear = Measured(c[18]) };
                 h.Number = h.Index >= 0 ? h.Index : 1000 + hulls.Count;
                 if (h.Key.Length == 0 || h.Key.All(char.IsDigit) || hulls.Any(x => x.Key == h.Key || x.Number == h.Number) || (h.Index >= 0) == (h.Object.Length > 0) ||
-                    h.Mod.Length == 0 && h.Index < 0 || h.Name.Length == 0 || h.Pool < 1 || h.Helm != null && h.Helm.Length != 3 || (h.Units >= 0) != (h.Weight >= 0))
+                    h.Mod.Length == 0 && h.Index < 0 || h.Name.Length == 0 || h.Pool < 1 || h.Helm != null && h.Helm.Length != 3 || (h.Units >= 0) != (h.Weight >= 0) ||
+                    h.Hands == 0 || h.Dues == 0 || h.Wear <= 0 || h.Mod.Length == 0 && (h.Hands < 0 || h.Dues < 0 || float.IsNaN(h.Wear)))
                     throw new InvalidDataException("Invalid hulls.csv row: " + string.Join(",", c));
                 hulls.Add(h);
             }
@@ -571,17 +929,20 @@ namespace EconomyOverhaul
     [BepInDependency(ScrambledSeasCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(VirtualCrewCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(CustomShipPaintCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(DeftHands.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(SailDamageCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(CouncilStorms.BetterStorm, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.2.4";
+        public const string Version = "1.3.0";
         internal const string Namespace = "EconomyOverhaul";
-        internal static ManualLogSource Log;
+        internal static ModLog Log;
         internal static Plugin Instance;
         private Harmony harmony;
         private void Awake()
         {
-            Instance = this; Log = Logger;
+            Instance = this; Log = new ModLog(Logger);
             try
             {
                 Settings.Bind(Config);
@@ -599,13 +960,19 @@ namespace EconomyOverhaul
                 catch (Exception e) { Logger.LogWarning("Scrambled Seas start compatibility unavailable: " + e.Message); }
                 try { VirtualCrewCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("Virtual Crew compatibility unavailable: " + e.Message); }
+                try { SailWearCompatibility.Install(harmony); }
+                catch (Exception e) { Logger.LogWarning("Sail Damage's tearing unavailable to the Council Chamber: " + e.Message); }
+                try { CouncilStorms.Install(harmony); }
+                catch (Exception e) { Logger.LogWarning("The storms' range unavailable to the Council Chamber: " + e.Message); }
                 try { PostalBoardCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("Postal Expansion board compatibility unavailable: " + e.Message); }
                 try { CustomShipPaintCompat.AfterScan = HullStrip.Unpaint; CustomShipPaintCompat.Install(harmony, "planks, poles and the visible traders (the trade fleet's ships keep its look)"); }
                 catch (Exception e) { Logger.LogWarning("Custom Ship Paint compatibility unavailable: " + e.Message); }
+                DeftHands.Start(BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(DeftHands.Guid, out var deftHands) ? deftHands : null);
                 try { OfficeCarts.FindModScenes(); }
                 catch (Exception e) { Logger.LogWarning("Custom Island API's island scenes unavailable: " + e.Message); }
-                Logger.LogInfo("EconomyOverhaul " + Version + " loaded; zero starting stock for new games, experimental port economy and capacity-based purchase floors.");
+                UnityEngine.SceneManagement.SceneManager.sceneLoaded += PortServices.SceneLoaded;
+                Log.LogInfo("EconomyOverhaul " + Version + " loaded; zero starting stock for new games, experimental port economy and capacity-based purchase floors.");
             }
             catch (Exception e)
             {
@@ -630,7 +997,7 @@ namespace EconomyOverhaul
             foreach (var water in UnityEngine.Object.FindObjectsOfType<BoatDamageWater>()) BoatWater.Register(water);
             WetOutline.Hook();
         }
-        private void OnDestroy() { Startup.Cancel(); harmony?.UnpatchSelf(); TradeSaleCompatibility.Restore(); WetOutline.Unhook(); }
+        private void OnDestroy() { UnityEngine.SceneManagement.SceneManager.sceneLoaded -= PortServices.SceneLoaded; Startup.Cancel(); harmony?.UnpatchSelf(); TradeSaleCompatibility.Restore(); WetOutline.Unhook(); }
     }
     internal static class Fields
     {
@@ -659,6 +1026,14 @@ namespace EconomyOverhaul
             {
                 if (header) reader.ReadLine();
                 for (string line; (line = reader.ReadLine()) != null;) yield return line.Split(',');
+            }
+        }
+        internal static IEnumerable<string[]> Bars(string name)
+        {
+            using (var reader = new StreamReader(typeof(Embedded).Assembly.GetManifestResourceStream("EconomyOverhaul.Data." + name)))
+            {
+                reader.ReadLine();
+                for (string line; (line = reader.ReadLine()) != null;) if (line.Length > 0) yield return line.Split('|');
             }
         }
         internal static IEnumerable<string> Names(string prefix) => typeof(Embedded).Assembly.GetManifestResourceNames()
@@ -843,7 +1218,7 @@ namespace EconomyOverhaul
                     try { if (office) Missions.Migrate(m, office, MarketData(row.Port)); }
                     catch (Exception e) { Plugin.Log.LogError("Warehouse migration failed at port " + row.Port + "; its old warehouse is kept. " + e); }
                 }
-                Plugin.Log.LogInfo("Mission warehouses migrated to state version 5 (port capacity + 100, 80% filled).");
+                Plugin.Log.LogAlways("Mission warehouses migrated to state version 5 (port capacity + 100, 80% filled).");
             }
             State.version = SaveState.Current;
             Ready = true; Loading = false;
@@ -851,7 +1226,7 @@ namespace EconomyOverhaul
             if (firstInstall)
             {
                 Startup.Begin(zeroStock: true);
-                Plugin.Log.LogInfo("First installation: market stock and warehouses cleared; the new game's preparation queued.");
+                Plugin.Log.LogAlways("First installation: market stock and warehouses cleared; the new game's preparation queued.");
                 return;
             }
             Fleet.ReconcileNetworks();
@@ -868,8 +1243,8 @@ namespace EconomyOverhaul
         internal static void Prefix() { World.Reset(); World.Loading = true; GameState.modData.Remove(Plugin.Guid); }
         internal static void Postfix() { World.Loading = false; }
     }
-    [HarmonyPatch(typeof(SaveLoadManager), "SaveModData")] internal static class SavePatch { static void Prefix(SaveLoadManager __instance) => World.SaveForGame(__instance); }
-    [HarmonyPatch(typeof(SaveLoadManager), "LoadModData")] internal static class LoadPatch { static void Postfix() => World.Load(); }
+    [HarmonyPatch(typeof(SaveLoadManager), "SaveModData")] internal static class SavePatch { static void Prefix(SaveLoadManager __instance) { WoodCuts.Save(); WoodGroups.Save(); World.SaveForGame(__instance); } }
+    [HarmonyPatch(typeof(SaveLoadManager), "LoadModData")] internal static class LoadPatch { static void Postfix() { WoodCuts.Load(); WoodGroups.Load(); World.Load(); } }
     [HarmonyPatch(typeof(SaveLoadManager), "SaveGame")] internal static class ProtectSavePatch
     { static bool Prefix(SaveLoadManager __instance, bool compressed) => World.GameRefusesSave(__instance) || Startup.RequestSave(compressed); }
     [HarmonyPatch(typeof(StartMenu), "ButtonClick", new[] { typeof(StartMenuButtonType) })] internal static class QuitSavePatch
@@ -878,8 +1253,19 @@ namespace EconomyOverhaul
         static void Prefix(StartMenuButtonType button, bool __runOriginal) { if (__runOriginal && button == StartMenuButtonType.Quit) World.Quitting = true; }
     }
 
+    internal sealed class ModLog
+    {
+        internal readonly ManualLogSource Source;
+        internal ModLog(ManualLogSource source) { Source = source; }
+        internal void LogInfo(object data) { if (Settings.DebugLog) Source.LogInfo(data); }
+        internal void LogAlways(object data) => Source.LogInfo(data);
+        internal void LogWarning(object data) => Source.LogWarning(data);
+        internal void LogError(object data) => Source.LogError(data);
+    }
     internal static class Settings
     {
+        internal static ConfigEntry<bool> DebugLogOption;
+        internal static bool DebugLog => DebugLogOption?.Value ?? false;
         internal static ConfigEntry<bool> WaterDamage, WaterDamageHint, CoverHint, TarpWear, CargoDamageHint, FragileCargo;
         internal static ConfigEntry<string> TarpColour, TarpColourCode;
         internal static ConfigEntry<string> PlankTexture, PlankColour, PlankColourCode;
@@ -887,13 +1273,13 @@ namespace EconomyOverhaul
         internal static bool FragileEnabled => FragileCargo?.Value ?? true;
         internal static bool CoverHintEnabled => CoverHint?.Value ?? false;
         internal static bool CargoDamageHintEnabled => CargoDamageHint?.Value ?? true;
-        internal static ConfigEntry<KeyboardShortcut> BraceKey, PuntKey, SnapKey;
+        internal static ConfigEntry<KeyboardShortcut> BraceKey, PuntKey, SnapKey, GroupSelectKey, MakeGroupKey;
         internal static ConfigEntry<KeyboardShortcut> PoleLongerKey, PoleShorterKey, PoleThickerKey, PoleThinnerKey,
             PlankLongerKey, PlankShorterKey, PlankWiderKey, PlankNarrowerKey, PlankThickerKey, PlankThinnerKey;
         internal static ConfigEntry<bool> ShowRodWeight;
         internal static bool RodWeightShown => ShowRodWeight?.Value ?? false;
         internal static ConfigEntry<float> PlankWeight, PoleWeight;
-        internal static ConfigEntry<bool> PalletNailToSnap, CargoNailToMove, JoinSideBySide;
+        internal static ConfigEntry<bool> PalletNailToSnap, CargoNailToMove;
         internal enum PlankCount { FeeEquivalent, FixedHalfPercent }
         internal static ConfigEntry<int> HammerTime;
         internal static ConfigEntry<PlankCount> PlanksNeeded;
@@ -952,6 +1338,8 @@ namespace EconomyOverhaul
         internal static bool VisibleTradersEnabled => VisibleTraders?.Value ?? true;
         internal static void Bind(ConfigFile config)
         {
+            DebugLogOption = config.Bind("Debug", "Debug log", false,
+                "Also log the mod's info lines, for bug reports. Off: only warnings and errors.");
             WaterDamage = config.Bind("Cargo", "Enable water damage", true,
                 "Cargo gets wet and loses value. Off: damage pauses, cargo at full value.");
             WaterDamageHint = config.Bind("Cargo", "Show water damage percentage", true,
@@ -979,21 +1367,27 @@ namespace EconomyOverhaul
             FragileCargo = config.Bind("Cargo", "Enable fragile cargo", true,
                 "Hull impacts damage fragile cargo; fragile missions pay x2 if intact. Off: damage pauses, taken missions lose the x2.");
             FragileCargo.SettingChanged += (s,e) => { Missions.DropFragile(); foreach(var c in CargoCondition.Active) { c.RefreshHint(); c.RefreshAppearance(); } };
-            ConfigEntry<KeyboardShortcut> Key(string section, string key, KeyCode code, string shown, int order, string tip) =>
-                config.Bind(section, key, new KeyboardShortcut(code), new ConfigDescription(tip, null, new ConfigurationManagerAttributes { DispName = shown, Order = order }));
-            BraceKey = Key("Wood pole", "Brace key", KeyCode.H, "Brace key", 6, "Brace a held pole; with the pick-up key it pushes boats, docks or the sea bed.");
-            PoleLongerKey = Key("Wood pole", "Longer key", KeyCode.Q, "Increase length", 5, "Lengthen a held or attached (not nailed) pole by 0.1 m. With the mouse wheel: lean it.");
-            PoleShorterKey = Key("Wood pole", "Shorter key", KeyCode.E, "Decrease length", 4, "Shorten a held or attached (not nailed) pole by 0.1 m.");
-            PoleThickerKey = Key("Wood pole", "Thicker key", KeyCode.O, "Increase thickness", 3, "Thicken a held or attached (not nailed) pole.");
-            PoleThinnerKey = Key("Wood pole", "Thinner key", KeyCode.L, "Decrease thickness", 2, "Thin a held or attached (not nailed) pole.");
-            PuntKey = Key("Wood pole", "Punt mode key", KeyCode.P, "Punt mode key", 1, "Hold a pole upright to punt: Q forward, R back.");
-            SnapKey = Key("Wood pole", "Snap key", KeyCode.LeftShift, "Snap key", 1, "Hold to snap a plank or pole you place to a placed one beside it or end to end.");
-            PlankLongerKey = Key("Wood plank", "Longer key", KeyCode.Q, "Increase length", 6, "Lengthen a plank being placed or attached (not nailed) by 0.1 m.");
-            PlankShorterKey = Key("Wood plank", "Shorter key", KeyCode.E, "Decrease length", 5, "Shorten a plank being placed or attached (not nailed) by 0.1 m.");
-            PlankWiderKey = Key("Wood plank", "Wider key", KeyCode.O, "Increase width", 4, "Widen a plank being placed or attached (not nailed) by 0.05 m.");
-            PlankNarrowerKey = Key("Wood plank", "Narrower key", KeyCode.L, "Decrease width", 3, "Narrow a plank being placed or attached (not nailed) by 0.05 m.");
-            PlankThickerKey = Key("Wood plank", "Thicker key", KeyCode.I, "Increase thickness", 2, "Thicken a plank being placed or attached (not nailed) by 0.05 m.");
-            PlankThinnerKey = Key("Wood plank", "Thinner key", KeyCode.K, "Decrease thickness", 1, "Thin a plank being placed or attached (not nailed) by 0.05 m.");
+            KeyPanel.Clear();
+            ConfigEntry<KeyboardShortcut> Key(string section, string key, KeyCode code, string shown, string tip) =>
+                KeyPanel.Add(config.Bind(section, key, new KeyboardShortcut(code), new ConfigDescription(tip, null, new ConfigurationManagerAttributes { DispName = shown, Browsable = false })), shown);
+            BraceKey = Key("Wood pole", "Brace key", KeyCode.H, "Brace key", "Brace a held pole; with the pick-up key it pushes boats, docks or the sea bed.");
+            PoleLongerKey = Key("Wood pole", "Longer key", KeyCode.Q, "Increase length", "Lengthen a held or attached (not nailed) pole by 0.1 m. With the mouse wheel: lean it.");
+            PoleShorterKey = Key("Wood pole", "Shorter key", KeyCode.E, "Decrease length", "Shorten a held or attached (not nailed) pole by 0.1 m.");
+            PoleThickerKey = Key("Wood pole", "Thicker key", KeyCode.O, "Increase thickness", "Thicken a held or attached (not nailed) pole.");
+            PoleThinnerKey = Key("Wood pole", "Thinner key", KeyCode.L, "Decrease thickness", "Thin a held or attached (not nailed) pole.");
+            PuntKey = Key("Wood pole", "Punt mode key", KeyCode.P, "Punt mode key", "Hold a pole upright to punt: Q forward, R back.");
+            SnapKey = Key("Wood pole", "Snap key", KeyCode.LeftShift, "Snap key", "Hold to snap a plank or pole you place to a placed one beside it or end to end.");
+            GroupSelectKey = Key("Wood pole", "Group select key", KeyCode.Q, "Group select key", "With the hammer: select a plank or pole for a group, or take a grouped one out.");
+            MakeGroupKey = Key("Wood pole", "Make group key", KeyCode.E, "Make group key", "With the hammer: make the selected pieces a group, or add them to the group you point at.");
+            PlankLongerKey = Key("Wood plank", "Longer key", KeyCode.Q, "Increase length", "Lengthen a plank being placed or attached (not nailed) by 0.1 m.");
+            PlankShorterKey = Key("Wood plank", "Shorter key", KeyCode.E, "Decrease length", "Shorten a plank being placed or attached (not nailed) by 0.1 m.");
+            PlankWiderKey = Key("Wood plank", "Wider key", KeyCode.O, "Increase width", "Widen a plank being placed or attached (not nailed) by 0.05 m.");
+            PlankNarrowerKey = Key("Wood plank", "Narrower key", KeyCode.L, "Decrease width", "Narrow a plank being placed or attached (not nailed) by 0.05 m.");
+            PlankThickerKey = Key("Wood plank", "Thicker key", KeyCode.I, "Increase thickness", "Thicken a plank being placed or attached (not nailed) by 0.05 m.");
+            PlankThinnerKey = Key("Wood plank", "Thinner key", KeyCode.K, "Decrease thickness", "Thin a plank being placed or attached (not nailed) by 0.05 m.");
+            config.Bind("Key bindings", "Key bindings", "", new ConfigDescription(
+                "Show or hide the mod's keys.",
+                null, new ConfigurationManagerAttributes { CustomDrawer = KeyPanel.Draw, HideDefaultButton = true, HideSettingName = true }));
             ShowRodWeight = config.Bind("Wood pole", "Show pole and plank weight", false,
                 "Show a held pole's or plank's weight.");
             PoleTexture = config.Bind("Wood pole", "Pole texture", Rules.PlankDefault, new ConfigDescription("", null, new ConfigurationManagerAttributes { CustomDrawer = PlankLooks.DrawPoleTexture }));
@@ -1021,8 +1415,6 @@ namespace EconomyOverhaul
             PoleWeight = config.Bind("Wood pole", "Pole weight", Rules.PoleLbPerMetre, new ConfigDescription(
                 "Weight per meter of pole. Thicker poles weigh more.",
                 new AcceptableValueRange<float>(Rules.WoodLeast, Rules.PoleWeightMost), new ConfigurationManagerAttributes { CustomDrawer = WoodWeights.DrawPole }));
-            JoinSideBySide = config.Bind("Wood plank", "Join side by side", true,
-                "Pick up planks or poles nailed side by side together.");
             PlankWeight.SettingChanged += (s,e) => WoodWeights.Changed();
             PoleWeight.SettingChanged += (s,e) => WoodWeights.Changed();
             PalletNailToSnap = config.Bind("Wood pallet", "Pallet must be nailed to snap cargo", true,
@@ -1048,6 +1440,60 @@ namespace EconomyOverhaul
             config.Bind("Uninstall", "Prepare to uninstall", "", new ConfigDescription(
                 "Removes the mod's items, ends a rental, charges open loans. Then save, quit and remove the mod. Click twice.",
                 null, new ConfigurationManagerAttributes { CustomDrawer = Uninstall.Draw, HideDefaultButton = true }));
+        }
+    }
+
+    internal static class KeyPanel
+    {
+        private static readonly List<KeyValuePair<GUIContent, ConfigEntry<KeyboardShortcut>>> rows = new List<KeyValuePair<GUIContent, ConfigEntry<KeyboardShortcut>>>();
+        private static ConfigEntry<KeyboardShortcut> waiting;
+        private static KeyCode[] codes;
+        private static bool open;
+        internal static IEnumerable<string> Rows => rows.Select(r => r.Value.Definition.Section + ": " + r.Key.text);
+        internal static void Clear() { rows.Clear(); waiting = null; }
+        internal static ConfigEntry<KeyboardShortcut> Add(ConfigEntry<KeyboardShortcut> entry, string shown)
+        {
+            rows.Add(new KeyValuePair<GUIContent, ConfigEntry<KeyboardShortcut>>(new GUIContent(shown, entry.Description.Description), entry));
+            return entry;
+        }
+        internal static void Draw(ConfigEntryBase entry)
+        {
+            bool shown = open; string section = null;
+            GUILayout.BeginVertical();
+            if (GUILayout.Button(shown ? "[-] Key bindings" : "[+] Key bindings", GUILayout.ExpandWidth(true))) { open = !shown; waiting = null; }
+            if (shown)
+                foreach (var row in rows)
+                {
+                    if (row.Value.Definition.Section != section) GUILayout.Label(section = row.Value.Definition.Section);
+                    Row(row.Key, row.Value);
+                }
+            GUILayout.EndVertical();
+        }
+        private static void Row(GUIContent name, ConfigEntry<KeyboardShortcut> key)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(name, GUILayout.Width(160));
+            if (waiting == key)
+            {
+                GUILayout.Label("Press a key", GUILayout.ExpandWidth(true));
+                GUIUtility.keyboardControl = -1;
+                if (GUILayout.Button("Cancel", GUILayout.ExpandWidth(false))) waiting = null;
+                else if (Event.current.type == EventType.Repaint) Read(key);
+            }
+            else
+            {
+                if (GUILayout.Button(key.Value.ToString(), GUILayout.ExpandWidth(true))) waiting = key;
+                if (GUILayout.Button("Clear", GUILayout.ExpandWidth(false))) key.Value = KeyboardShortcut.Empty;
+                if (GUILayout.Button("Reset", GUILayout.ExpandWidth(false))) key.Value = (KeyboardShortcut)key.DefaultValue;
+            }
+            GUILayout.EndHorizontal();
+        }
+        private static void Read(ConfigEntry<KeyboardShortcut> key)
+        {
+            var input = UnityInput.Current;
+            if (codes == null) codes = input.SupportedKeyCodes.Where(c => c != KeyCode.None && c != KeyCode.Mouse0).ToArray();
+            foreach (var code in codes)
+                if (input.GetKeyUp(code)) { key.Value = new KeyboardShortcut(code, codes.Where(c => input.GetKey(c)).ToArray()); waiting = null; return; }
         }
     }
 
@@ -1109,21 +1555,31 @@ namespace EconomyOverhaul
     public sealed class LoanAction : GoPointerButton
     {
         internal Action action;
+        internal Action<float> along;
         internal Material ownedMaterial;
         internal Mesh ownedMesh;
         internal void SetTint(Color tint)
         {
             if (ownedMaterial && ownedMaterial.HasProperty("_Color")) ownedMaterial.color = tint;
         }
+        public override void Start() { base.Start(); UpdateColor(); }
         public override void OnActivate() { if (!unclickable) action?.Invoke(); }
+        public override void OnActivateHit(RaycastHit hit) { if (!unclickable && along != null) along(Rules.SliderPart(transform.InverseTransformPoint(hit.point).x)); }
+        internal bool At(Ray ray, out float part)
+        {
+            part = 0; var t = transform; float face = t.InverseTransformPoint(ray.origin).z < 0 ? -BookPage.BarThick / 2 : BookPage.BarThick / 2;
+            if (!new Plane(t.forward, t.TransformPoint(0, 0, face)).Raycast(ray, out float far)) return false;
+            part = Rules.SliderPart(t.InverseTransformPoint(ray.GetPoint(far)).x); return true;
+        }
         private void OnDestroy() { if (ownedMaterial) Destroy(ownedMaterial); if (ownedMesh) Destroy(ownedMesh); }
     }
 
     internal static class BookUI
     {
         internal static readonly Color Ink = Color.black, Warning = Color.black;
-        private const float TextScale = .8f;
-        internal const float ClickLock = .5f;
+        private const float TextScale = .8f, PlateDepth = .012f;
+        private const int TextSize = 64;
+        internal const float ClickLock = .5f, Flat = .014f;
         internal static string RegionName(int r) => Content.Region(r)?.Name ?? "";
         internal static float MeasureLine(TextMesh text, string value)
         {
@@ -1134,6 +1590,16 @@ namespace EconomyOverhaul
             foreach (char character in value)
                 if (text.font.GetCharacterInfo(character, out var info, text.fontSize, text.fontStyle))
                     width += info.advance * .1f * text.characterSize * scale;
+            return width;
+        }
+        internal static float Measure(Font font, string value, float size)
+        {
+            if (!font || string.IsNullOrEmpty(value)) return 0;
+            font.RequestCharactersInTexture(value, TextSize, FontStyle.Normal);
+            float scale = size * TextScale / 6.4f, width = 0;
+            foreach (char character in value)
+                if (font.GetCharacterInfo(character, out var info, TextSize, FontStyle.Normal))
+                    width += info.advance * .1f * scale;
             return width;
         }
         internal static string Money(int amount, string currency) => amount.ToString("N0") + " " + currency;
@@ -1159,10 +1625,10 @@ namespace EconomyOverhaul
                 ? new Vector3(nativeScale.x / Mathf.Max(parentScale.x, .0001f), nativeScale.y / Mathf.Max(parentScale.y, .0001f), nativeScale.z / Mathf.Max(parentScale.z, .0001f))
                 : Vector3.one * (size * TextScale / 6.4f);
             var t = go.AddComponent<TextMesh>(); t.font = nativeStyle ? nativeStyle.font : font;
-            t.fontSize = nativeStyle ? nativeStyle.fontSize : 64; t.characterSize = nativeStyle ? nativeStyle.characterSize : 1;
+            t.fontSize = nativeStyle ? nativeStyle.fontSize : TextSize; t.characterSize = nativeStyle ? nativeStyle.characterSize : 1;
             t.fontStyle = nativeStyle ? nativeStyle.fontStyle : FontStyle.Normal;
             t.anchor = nativeStyle ? nativeStyle.anchor : anchor;
-            t.alignment = nativeStyle ? nativeStyle.alignment : anchor == TextAnchor.LowerRight ? TextAlignment.Right : anchor == TextAnchor.MiddleCenter ? TextAlignment.Center : TextAlignment.Left;
+            t.alignment = nativeStyle ? nativeStyle.alignment : anchor == TextAnchor.LowerRight ? TextAlignment.Right : anchor == TextAnchor.MiddleCenter || anchor == TextAnchor.UpperCenter ? TextAlignment.Center : TextAlignment.Left;
             t.color = color ?? Ink; t.richText = false; t.lineSpacing = nativeStyle ? nativeStyle.lineSpacing : .58f; t.text = text;
             go.GetComponent<MeshRenderer>().sharedMaterial = t.font.material;
             if (width > 0) { var fit = go.AddComponent<LoanTextFit>(); fit.maxWidth = width; fit.originalScale = go.transform.localScale; }
@@ -1174,7 +1640,7 @@ namespace EconomyOverhaul
             var go = new GameObject("Respondentia " + label); go.layer = native.gameObject.layer; go.transform.SetParent(parent, false);
             var mesh = native.GetComponent<MeshFilter>().sharedMesh;
             var material = new Material(native.sharedMaterial); if (material.HasProperty("_Color")) material.color = tint;
-            Vector3 targetCenter = Position(x, y, .012f);
+            Vector3 targetCenter = Position(x, y, PlateDepth);
             LoanAction button;
             if (useNativeLabelStyle)
             {
@@ -1193,22 +1659,7 @@ namespace EconomyOverhaul
                 else { collider.center = mesh.bounds.center; collider.size = mesh.bounds.size; }
                 button = go.AddComponent<LoanAction>();
             }
-            else
-            {
-                var frame = native.transform.parent.parent.parent;
-                var rotation = Quaternion.Inverse(frame.rotation) * native.transform.rotation;
-                var raw = mesh.bounds; var bounds = new Bounds(rotation * raw.center, Vector3.zero);
-                for (int i = 0; i < 8; i++) bounds.Encapsulate(rotation * (raw.center + Vector3.Scale(raw.extents,
-                    new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1))));
-                go.transform.localPosition = targetCenter;
-                go.transform.localScale = new Vector3(width / bounds.size.x, .006f / Mathf.Max(bounds.size.y, .001f), height / bounds.size.z);
-                var surface = new GameObject(label + " bookmark"); surface.layer = go.layer; surface.transform.SetParent(go.transform, false);
-                surface.transform.localPosition = -bounds.center; surface.transform.localRotation = rotation;
-                surface.AddComponent<MeshFilter>().sharedMesh = mesh;
-                surface.AddComponent<MeshRenderer>().sharedMaterial = material;
-                var collider = surface.AddComponent<BoxCollider>(); collider.center = raw.center; collider.size = raw.size;
-                button = surface.AddComponent<LoanAction>();
-            }
+            else button = Sheet(go, native, mesh, label, targetCenter, width, height, material);
             button.action = action; button.ownedMaterial = material; button.lookText = label;
             var nativeText = useNativeLabelStyle ? native.GetComponentInChildren<TextMesh>(true) : null;
             text = Text(parent, font, label, x, y, .019f, width * .94f, TextAnchor.MiddleCenter, null, nativeText, useNativeLabelStyle);
@@ -1220,6 +1671,28 @@ namespace EconomyOverhaul
                 text.transform.localPosition = targetCenter + relativeLabel;
             }
             return button;
+        }
+        internal static LoanAction Surface(Transform parent, MeshRenderer native, string label, float x, float y, float width, float height, Material material)
+        {
+            var go = new GameObject("Respondentia " + label); go.layer = native.gameObject.layer; go.transform.SetParent(parent, false);
+            var button = Sheet(go, native, native.GetComponent<MeshFilter>().sharedMesh, label, Position(x, y, PlateDepth), width, height, material);
+            button.lookText = label; return button;
+        }
+        private static LoanAction Sheet(GameObject go, MeshRenderer native, Mesh mesh, string label, Vector3 targetCenter, float width, float height, Material material)
+        {
+            var frame = native.transform.parent.parent.parent;
+            var rotation = Quaternion.Inverse(frame.rotation) * native.transform.rotation;
+            var raw = mesh.bounds; var bounds = new Bounds(rotation * raw.center, Vector3.zero);
+            for (int i = 0; i < 8; i++) bounds.Encapsulate(rotation * (raw.center + Vector3.Scale(raw.extents,
+                new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1))));
+            go.transform.localPosition = targetCenter;
+            go.transform.localScale = new Vector3(width / bounds.size.x, .006f / Mathf.Max(bounds.size.y, .001f), height / bounds.size.z);
+            var surface = new GameObject(label + " bookmark"); surface.layer = go.layer; surface.transform.SetParent(go.transform, false);
+            surface.transform.localPosition = -bounds.center; surface.transform.localRotation = rotation;
+            surface.AddComponent<MeshFilter>().sharedMesh = mesh;
+            surface.AddComponent<MeshRenderer>().sharedMaterial = material;
+            var collider = surface.AddComponent<BoxCollider>(); collider.center = raw.center; collider.size = raw.size;
+            return surface.AddComponent<LoanAction>();
         }
         internal static Bounds InFrameBounds(MeshRenderer renderer, Transform frame)
         {
@@ -1233,6 +1706,373 @@ namespace EconomyOverhaul
                 bounds.Encapsulate(frame.InverseTransformPoint(renderer.transform.TransformPoint(corner)));
             }
             return bounds;
+        }
+    }
+
+    internal struct BookBit
+    {
+        internal string Text; internal int Coin;
+        internal const int Wording = -2;
+        public static implicit operator BookBit(string text) => new BookBit { Text = text ?? "", Coin = -1 };
+        internal static BookBit Words(string text) => new BookBit { Text = text ?? "", Coin = Wording };
+        internal static BookBit Of(int coin) => new BookBit { Text = OfficeUiParts.ShortCoin(coin), Coin = coin };
+    }
+
+    internal sealed class BookText
+    {
+        internal readonly TextMesh Mesh; private readonly Vector3 scale; private readonly float most; private string shown;
+        internal BookText(TextMesh mesh, float most) { Mesh = mesh; scale = mesh.transform.localScale; this.most = most; shown = mesh.text; Fit(); }
+        internal void Set(string value) { value = value ?? ""; if (value == shown) return; shown = value; Mesh.text = value; Fit(); }
+        internal void Paint(Color colour) => Mesh.color = colour;
+        private void Fit()
+        {
+            Mesh.transform.localScale = scale; if (most <= 0) return;
+            float wide = BookUI.MeasureLine(Mesh, shown); if (wide > most) Mesh.transform.localScale = scale * (most / wide);
+        }
+    }
+
+    internal sealed class BookRow
+    {
+        internal readonly LoanAction Button; private readonly MeshRenderer look; private readonly Material on, off; private bool lit;
+        internal BookRow(LoanAction button, Material on, Material off, bool lit) { Button = button; look = button.GetComponent<MeshRenderer>(); this.on = on; this.off = off; this.lit = lit; }
+        internal void Light(bool value) { if (value == lit) return; lit = value; look.sharedMaterial = value ? on : off; }
+        internal void Hide() { if (look.enabled) look.enabled = false; }
+    }
+
+    internal sealed class BookPlate
+    {
+        internal readonly LoanAction Button; internal readonly BookText Label; private readonly BookPage page; private readonly MeshRenderer look; private Color tint; private bool grey;
+        internal BookPlate(BookPage page, LoanAction button, BookText label, Color tint, bool grey) { this.page = page; Button = button; Label = label; look = button.GetComponent<MeshRenderer>(); this.tint = tint; this.grey = grey; }
+        internal void Look(Color value, bool off)
+        {
+            if (value == tint && off == grey) return; tint = value; grey = off;
+            look.sharedMaterial = page.PlateLook(value, off); Button.unclickable = off;
+        }
+    }
+
+    internal sealed class BookBar
+    {
+        private readonly MeshRenderer fill; private readonly float x0, y0, x1, y1; private float part = float.NaN;
+        internal BookBar(MeshRenderer fill, float x0, float y0, float x1, float y1) { this.fill = fill; this.x0 = x0; this.y0 = y0; this.x1 = x1; this.y1 = y1; }
+        internal void Set(float value)
+        {
+            value = Mathf.Clamp01(value); if (value == part) return; part = value; fill.enabled = value > 0;
+            if (value > 0) BookPage.Place(fill.transform, x0, y0, x0 + (x1 - x0) * value, y1, BookPage.FillDepth);
+        }
+    }
+
+    internal sealed class BookMood
+    {
+        private readonly Transform mark; private readonly float x0, y0, x1, y1; private int at = int.MinValue;
+        internal BookMood(Transform mark, float x0, float y0, float x1, float y1) { this.mark = mark; this.x0 = x0; this.y0 = y0; this.x1 = x1; this.y1 = y1; }
+        internal void Set(int opinion)
+        {
+            if (opinion == at) return; at = opinion; float m = BookPage.Along(x0, x1, opinion);
+            BookPage.Place(mark, m - 4, y0 - 7, m + 4, y1 + 7, BookPage.MarkDepth);
+        }
+    }
+
+    internal sealed class BookRun
+    {
+        private readonly BookPage page; private readonly float px, basePy, size, most; private readonly TextAnchor at; private readonly Color? colour;
+        private readonly List<BookText> made = new List<BookText>(); private BookBit[] shown;
+        internal BookRun(BookPage page, float px, float basePy, float size, TextAnchor at, Color? colour, float most) { this.page = page; this.px = px; this.basePy = basePy; this.size = size; this.at = at; this.colour = colour; this.most = most; }
+        internal void Set(params BookBit[] bits)
+        {
+            if (Same(bits)) return;
+            foreach (var t in made) if (t.Mesh) UnityEngine.Object.Destroy(t.Mesh.gameObject);
+            made.Clear(); shown = (BookBit[])bits.Clone(); page.Lay(made, shown, px, basePy, size, at, colour, most);
+        }
+        private bool Same(BookBit[] bits)
+        {
+            if (shown == null || shown.Length != bits.Length) return false;
+            for (int i = 0; i < bits.Length; i++) if (shown[i].Coin != bits[i].Coin || shown[i].Text != bits[i].Text) return false;
+            return true;
+        }
+    }
+
+    internal sealed class BookPager
+    {
+        internal readonly BookPlate Back, Next; internal readonly BookText Label;
+        internal BookPager(BookPlate back, BookPlate next, BookText label) { Back = back; Next = next; Label = label; }
+    }
+
+    internal sealed class BookSlider
+    {
+        internal readonly BookRun Value; internal readonly BookBar Bar; private readonly LoanAction grip; private readonly Transform knob; private readonly float x0, x1, y; private float part = float.NaN;
+        internal BookSlider(BookRun value, BookBar bar, LoanAction grip, Transform knob, float x0, float x1, float y) { Value = value; Bar = bar; this.grip = grip; this.knob = knob; this.x0 = x0; this.x1 = x1; this.y = y; }
+        internal bool At(Ray ray, out float value) { value = 0; return grip && grip.At(ray, out value); }
+        internal void Move(float value)
+        {
+            value = Mathf.Clamp01(value); if (value == part) return; part = value; Bar.Set(value);
+            float k = x0 + (x1 - x0) * value; BookPage.Place(knob, k - 6, y + 22, k + 6, y + 56, BookPage.MarkDepth);
+        }
+    }
+
+    internal sealed class BookPageStore : MonoBehaviour
+    {
+        private readonly Dictionary<long, Material> owned = new Dictionary<long, Material>(); private bool hooked;
+        internal Material Look(long key, Func<Material> make) { if (!owned.TryGetValue(key, out var m) || !m) owned[key] = m = make(); return m; }
+        internal Material Letters(Font font, bool white)
+        {
+            return Look(BookPage.Key(white ? 5 : 4, font.GetInstanceID()), () =>
+            {
+                var m = new Material(font.material); var shader = Shader.Find("GUI/Text Shader"); if (shader) m.shader = shader; if (white) m.color = Color.white;
+                if (!hooked) { Font.textureRebuilt += Refresh; hooked = true; }
+                return m;
+            });
+        }
+        private void Refresh(Font font)
+        {
+            if (!font) return;
+            if (owned.TryGetValue(BookPage.Key(4, font.GetInstanceID()), out var a) && a) a.mainTexture = font.material.mainTexture;
+            if (owned.TryGetValue(BookPage.Key(5, font.GetInstanceID()), out var b) && b) b.mainTexture = font.material.mainTexture;
+        }
+        private void OnDestroy() { if (hooked) Font.textureRebuilt -= Refresh; foreach (var m in owned.Values) if (m) Destroy(m); owned.Clear(); }
+    }
+
+    internal sealed class BookPage
+    {
+        internal const float Unit = 1776.8f, Left = 285, LeftEnd = 905, Right = 1020, RightEnd = 1640, WordsDrop = .40f, FiguresDrop = .27f;
+        internal const float BarThick = .01f, BoxDepth = .0135f, LineDepth = .0137f, MarkDepth = .0138f, GroundDepth = .0132f, FillDepth = .0136f, FrontDepth = .021f;
+        private const float MidX = 960f, MidY = 545.4f, AtX = .165f, AtY = .154f, Lens = 1482.6f, Eye = .8484f, Gap = .22f, Step = 157, Wide = 149;
+        internal static readonly Color Red = new Color32(58, 2, 1, 255), Orange = new Color32(74, 14, 0, 255), Green = new Color32(0, 7, 1, 255), Soft = new Color(0f, 0f, 0f, .75f), Plain = Color.black, Gold = new Color32(190, 140, 40, 255);
+        internal static readonly Color Blue = new Color(.38f, .8f, 1f), Warm = new Color(1f, .55f, .22f), Off = new Color(.74f, .71f, .66f);
+        private static readonly Color Ground = new Color32(112, 86, 66, 255), Blank = new Color32(120, 92, 70, 255);
+        private static readonly float[] MoodEdges = { -100, -70, -21, 21, 70, 100 };
+        private static readonly Color[] MoodColours = { new Color32(122, 34, 26, 255), new Color32(168, 96, 40, 255), new Color32(140, 112, 88, 255), new Color32(84, 118, 62, 255), new Color32(48, 92, 44, 255) };
+
+        internal readonly Transform Parent; internal readonly Font Writing, Figures;
+        private readonly MeshRenderer plate, row; private readonly Material rowOn, rowOff; private readonly BookPageStore store;
+        private readonly Dictionary<int, Font> coins = new Dictionary<int, Font>();
+
+        private BookPage(Transform parent, Font writing, Font figures, MeshRenderer plate, MeshRenderer row, Material rowOn, Material rowOff)
+        {
+            Parent = parent; Writing = writing; Figures = figures; this.plate = plate; this.row = row; this.rowOn = rowOn; this.rowOff = rowOff;
+            store = parent.GetComponent<BookPageStore>(); if (!store) store = parent.gameObject.AddComponent<BookPageStore>();
+        }
+        private BookPage(BookPage whole, Transform parent)
+        {
+            Parent = parent; Writing = whole.Writing; Figures = whole.Figures; plate = whole.plate; row = whole.row; rowOn = whole.rowOn; rowOff = whole.rowOff; store = whole.store; coins = whole.coins;
+        }
+        internal BookPage On(Transform parent) => new BookPage(this, parent);
+        internal static BookPage Open(Transform parent)
+        {
+            var log = MissionListUI.instance; var trade = EconomyUI.instance; if (!parent || !log || !trade) return null;
+            Font writing = OfficeUiParts.FontOf(log, "Architect", null), figures = OfficeUiParts.FontOf(log, "Kaushan", null); if (!writing || !figures) return null;
+            var looks = Fields.Get<Material[]>(trade, "buttonMaterials");
+            var plate = Fields.Get<EconomyUIButton>(trade, "buyButton").GetComponent<MeshRenderer>();
+            var row = Fields.Get<EconomyUIButton[]>(trade, "goodsListButtons").First(b => b && b.GetComponent<MeshFilter>()).GetComponent<MeshRenderer>();
+            return new BookPage(parent, writing, figures, plate, row, looks[2], looks[0]);
+        }
+
+        internal static float X(float px) => AtX + (px - MidX) / Unit;
+        internal static float Y(float py) => AtY - (py - MidY) / Unit;
+        internal static float PixelsAt(float depth) => Lens / (Eye - depth);
+        internal static float Middle(float top, float height, float size) => top + height / 2 + .315f * size * Unit;
+        internal static float Along(float x0, float x1, float opinion) => x0 + (x1 - x0) * (opinion + 100f) / 200f;
+        internal static float Start(float px, float total, TextAnchor at) => at == TextAnchor.LowerRight ? px - total : at == TextAnchor.LowerCenter ? px - total / 2 : px;
+        internal static float Shrink(float total, float most) => most > 0 && total > most ? most / total * .995f : 1f;
+        internal static long Key(int kind, int value) => (long)kind << 32 | (uint)value;
+        internal static float Spaced(float[] wide, bool[] tight, float gap)
+        {
+            float total = 0;
+            for (int i = 0; i < wide.Length; i++) { if (i + 1 < wide.Length && !tight[i + 1]) wide[i] += gap; total += wide[i]; }
+            return total;
+        }
+        internal static List<string> Lines(string text, float width, Func<string, float> measure)
+        {
+            var lines = new List<string>(); string line = "";
+            foreach (var word in (text ?? "").Split(' '))
+            {
+                string next = line.Length == 0 ? word : line + " " + word;
+                if (line.Length > 0 && measure(next) > width) { lines.Add(line); line = word; } else line = next;
+            }
+            lines.Add(line); return lines;
+        }
+        internal static void CoinLook(string font, out float size, out float lift, out float tail)
+        {
+            size = 1; lift = 0; tail = 0; font = font ?? "";
+            if (font.IndexOf("Callimundial", StringComparison.OrdinalIgnoreCase) >= 0) { size = 1.1f; lift = .24f; tail = .35f; }
+            else if (font.IndexOf("Polo", StringComparison.OrdinalIgnoreCase) >= 0) lift = .56f;
+            else if (font.IndexOf("IMMORTAL", StringComparison.OrdinalIgnoreCase) >= 0) lift = .13f;
+        }
+        internal static void Place(Transform t, float x0, float y0, float x1, float y1, float depth)
+        {
+            float k = PixelsAt(depth);
+            t.localPosition = BookUI.Position(AtX + ((x0 + x1) / 2 - MidX) / k, AtY - ((y0 + y1) / 2 - MidY) / k, depth);
+            t.localScale = new Vector3((x1 - x0) / k, (y1 - y0) / k, 1);
+        }
+        private static int Pack(Color colour) { Color32 c = colour; return c.r << 24 | c.g << 16 | c.b << 8 | c.a; }
+
+#pragma warning disable SW014
+        internal Font CoinFont(int coin)
+        {
+            if (coins.TryGetValue(coin, out var font)) return font;
+            font = Figures; var fx = CurrencyExchangeUI.instance;
+            if (fx)
+                foreach (var b in fx.GetComponentsInChildren<CurrencyExchangeUIButton>(true))
+                    if (Fields.Get<object>(b, "function").ToString() == "selectSellCurrency" && Fields.Get<int>(b, "index") == coin)
+                    { var t = b.GetComponentInChildren<TextMesh>(true); if (t && t.font) font = t.font; break; }
+            coins[coin] = font; return font;
+        }
+#pragma warning restore SW014
+        internal Material PlateLook(Color tint, bool off) => store.Look(Key(off ? 2 : 1, Pack(tint)), () =>
+        {
+            var m = new Material(plate.sharedMaterial); if (m.HasProperty("_Color")) m.color = tint; if (off) m.mainTexture = null; return m;
+        });
+
+        private BookText Make(Font font, string s, float px, float basePy, float size, TextAnchor at, Color? colour, float drop, float lift, float widthPx, bool white)
+        {
+            var t = BookUI.Text(Parent, font, s, X(px), Y(basePy) - drop * size + lift, size, 0, at);
+            var p = t.transform.localPosition; t.transform.localPosition = new Vector3(p.x, BookUI.Flat, p.z);
+            t.GetComponent<MeshRenderer>().sharedMaterial = store.Letters(font, white); t.color = colour ?? Plain;
+            return new BookText(t, widthPx / Unit);
+        }
+        internal BookText Text(string s, float px, float basePy, float size, TextAnchor at = TextAnchor.LowerLeft, Color? colour = null, bool figures = false, float widthPx = 0) =>
+            Make(figures ? Figures : Writing, s, px, basePy, size, at, colour, figures ? FiguresDrop : WordsDrop, 0, widthPx, false);
+        internal BookText Coin(string s, int coin, float px, float basePy, float size, Color? colour = null)
+        {
+            var font = CoinFont(coin); CoinLook(font.name, out _, out float lift, out _);
+            return Make(font, s, px, basePy, size, TextAnchor.LowerLeft, colour, WordsDrop, lift * size, 0, true);
+        }
+        internal float Wrap(string s, float px, float basePy, float size, float widthPx, float step, Color? colour = null)
+        {
+            foreach (var line in Lines(s, widthPx, w => BookUI.Measure(Writing, w, size) * Unit)) { Text(line, px, basePy, size, TextAnchor.LowerLeft, colour); basePy += step; }
+            return basePy;
+        }
+        internal BookRun Run(float px, float basePy, float size, TextAnchor at, Color? colour, float mostPx, params BookBit[] bits)
+        {
+            var run = new BookRun(this, px, basePy, size, at, colour, mostPx); run.Set(bits); return run;
+        }
+        internal void Lay(List<BookText> made, BookBit[] bits, float px, float basePy, float size, TextAnchor at, Color? colour, float mostPx)
+        {
+            var wide = new float[bits.Length]; var tight = new bool[bits.Length];
+            for (int i = 0; i < bits.Length; i++)
+            {
+                var b = bits[i]; tight[i] = b.Text.Length > 0 && b.Text[0] == ')';
+                if (b.Coin < 0) { wide[i] = BookUI.Measure(b.Coin == BookBit.Wording ? Writing : Figures, b.Text, size) * Unit; continue; }
+                var font = CoinFont(b.Coin); CoinLook(font.name, out float grow, out _, out float tail);
+                wide[i] = BookUI.Measure(font, b.Text, size * grow) * Unit - tail * size * Unit;
+            }
+            float total = Spaced(wide, tight, size * Unit * Gap);
+            if (mostPx > 0 && total > mostPx) { Lay(made, bits, px, basePy, size * Shrink(total, mostPx), at, colour, 0); return; }
+            float from = Start(px, total, at);
+            for (int i = 0; i < bits.Length; i++)
+            {
+                var b = bits[i];
+                if (b.Coin < 0) made.Add(Text(b.Text, from, basePy, size, TextAnchor.LowerLeft, colour, b.Coin != BookBit.Wording));
+                else { CoinLook(CoinFont(b.Coin).name, out float grow, out _, out _); made.Add(Coin(b.Text, b.Coin, from, basePy, size * grow, colour)); }
+                from += wide[i];
+            }
+        }
+
+        internal BookRow Row(float x0, float y0, float x1, float y1, bool on, Action action = null)
+        {
+            var b = BookUI.Surface(Parent, row, "", X((x0 + x1) / 2), Y((y0 + y1) / 2), (x1 - x0) / Unit, (y1 - y0) / Unit, on ? rowOn : rowOff);
+            b.action = action; return new BookRow(b, rowOn, rowOff, on);
+        }
+        internal BookPlate Plate(string label, float x0, float y0, float x1, float y1, Color tint, float size = .0155f, bool off = false, Action action = null)
+        {
+            var b = BookUI.Surface(Parent, plate, label, X((x0 + x1) / 2), Y((y0 + y1) / 2), (x1 - x0) / Unit, (y1 - y0) / Unit, PlateLook(tint, off));
+            b.action = action; b.unclickable = off;
+            var t = Text(label, (x0 + x1) / 2 + 4, (y0 + y1) / 2 + .315f * size * Unit, size, TextAnchor.LowerCenter, null, false, x1 - x0 - 30);
+            return new BookPlate(this, b, t, tint, off);
+        }
+        private MeshRenderer Quad(float x0, float y0, float x1, float y1, float depth)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Quad); UnityEngine.Object.DestroyImmediate(go.GetComponent<Collider>());
+            go.layer = Parent.gameObject.layer; go.transform.SetParent(Parent, false); go.transform.localRotation = Quaternion.LookRotation(Vector3.down, Vector3.back);
+            Place(go.transform, x0, y0, x1, y1, depth); return go.GetComponent<MeshRenderer>();
+        }
+        internal MeshRenderer Box(float x0, float y0, float x1, float y1, Color colour, float depth = BoxDepth)
+        {
+            var r = Quad(x0, y0, x1, y1, depth); r.sharedMaterial = store.Look(Key(0, Pack(colour)), () => new Material(Shader.Find("Unlit/Color")) { color = colour }); return r;
+        }
+        internal MeshRenderer Line(float x0, float x1, float y, float thick = 1f) => Box(x0, y - thick / 2, x1, y + thick / 2, Plain, LineDepth);
+        internal void Frame(float x0, float y0, float x1, float y1, float w = 3f, float depth = BoxDepth)
+        {
+            Box(x0 - w, y0 - w, x1 + w, y0, Plain, depth); Box(x0 - w, y1, x1 + w, y1 + w, Plain, depth); Box(x0 - w, y0, x0, y1, Plain, depth); Box(x1, y0, x1 + w, y1, Plain, depth);
+        }
+        internal MeshRenderer Face(Texture picture, float x0, float y0, float x1, float y1, float w = 3f)
+        {
+            Frame(x0, y0, x1, y1, w, FrontDepth); if (!picture) return Box(x0, y0, x1, y1, Blank, FrontDepth);
+            var r = Quad(x0, y0, x1, y1, FrontDepth); r.sharedMaterial = store.Look(Key(3, picture.GetInstanceID()), () => new Material(Shader.Find("Unlit/Texture")) { mainTexture = picture }); return r;
+        }
+        internal LedgerOrnament Ornament(float x0, float x1, float y)
+        {
+            var o = LedgerOrnament.Create(Parent, "book ornament", X(x0), X(x1), Y(y)); o.transform.localPosition = new Vector3(0, BookUI.Flat - LedgerOrnament.Depth, 0); return o;
+        }
+        internal BookBar Bar(float x0, float y0, float x1, float y1, float part, Color fill)
+        {
+            Frame(x0, y0, x1, y1, 2f); Box(x0, y0, x1, y1, Ground, GroundDepth);
+            var bar = new BookBar(Box(x0, y0, x1, y1, fill, FillDepth), x0, y0, x1, y1); bar.Set(part); return bar;
+        }
+        internal BookMood Mood(float x0, float y0, float x1, float y1, int opinion)
+        {
+            Frame(x0, y0, x1, y1, 2f);
+            for (int i = 0; i + 1 < MoodEdges.Length; i++) Box(Along(x0, x1, MoodEdges[i]), y0, Along(x0, x1, MoodEdges[i + 1]), y1, MoodColours[i]);
+            var mood = new BookMood(Box(x0, y0, x1, y1, Plain, MarkDepth).transform, x0, y0, x1, y1); mood.Set(opinion); return mood;
+        }
+        internal BookText Pair(string label, string value, float x, float y, float at, Color? colour = null, float size = .0135f)
+        {
+            Text(label, x, y, size); return Text(value, x + at, y, size * 1.08f, TextAnchor.LowerLeft, colour, true);
+        }
+        internal BookText Title(string head, string under, float x0, float x1, float rule = 196)
+        {
+            var t = Text(head, x0, 124, .026f, TextAnchor.LowerLeft, null, false, x1 - x0);
+            if (under.Length > 0) Text(under, x0, 162, .0142f, TextAnchor.LowerLeft, null, false, x1 - x0);
+            if (rule > 0) Ornament(x0, x1, rule); return t;
+        }
+        internal BookPager Pager(string label, float middle, float y, Action back = null, Action next = null)
+        {
+            var b = Plate("<", middle - 156, y - 21, middle - 104, y + 21, Color.white, .0155f, false, back); var n = Plate(">", middle + 104, y - 21, middle + 156, y + 21, Color.white, .0155f, false, next);
+            return new BookPager(b, n, Text(label, middle, y + 8, .015f, TextAnchor.LowerCenter));
+        }
+        internal LoanAction Along(float x0, float y0, float x1, float y1, Action<float> set)
+        {
+            var r = Quad(x0, y0, x1, y1, GroundDepth); r.enabled = false; r.gameObject.name = "book slider bar";
+            r.gameObject.AddComponent<BoxCollider>().size = new Vector3(1, 1, BarThick);
+            var b = r.gameObject.AddComponent<LoanAction>(); b.along = set; return b;
+        }
+        internal BookSlider Slider(string name, float x0, float x1, float y, float part, Action less, Action more, Action<float> set, params BookBit[] value)
+        {
+            Text(name, x0, y, .0175f); var shown = Run(x1, y, .019f, TextAnchor.LowerRight, null, 0, value);
+            Plate("-", x0, y + 18, x0 + 56, y + 60, Color.white, .02f, false, less); Plate("+", x1 - 56, y + 18, x1, y + 60, Color.white, .02f, false, more);
+            var grip = set != null ? Along(x0 + 76, y + 18, x1 - 76, y + 60, set) : null;
+            var slider = new BookSlider(shown, Bar(x0 + 76, y + 32, x1 - 76, y + 46, part, Gold), grip, Box(x0, y, x1, y, Plain, MarkDepth).transform, x0 + 76, x1 - 76, y); slider.Move(part); return slider;
+        }
+        internal BookRow[] Tabs(float x, string[] names, float[] wide, int on, Action<int> pick = null)
+        {
+            var rows = new BookRow[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                int k = i; rows[i] = Row(x, 76, x + wide[i], 112, i == on, pick == null ? (Action)null : () => pick(k));
+                Text(names[i], x + wide[i] / 2, 101, .0138f, TextAnchor.LowerCenter, null, false, wide[i] - 14); x += wide[i] + 10;
+            }
+            return rows;
+        }
+        internal BookPager Listing(string title, string[] names, string[] values, float x0, float x1, float y, string page, Action back = null, Action next = null)
+        {
+            Text(title, x0, y, .0155f); BookPager pager = null;
+            if (page != null)
+            {
+                var b = Plate("", x1 - 124, y - 26, x1 - 86, y + 8, Color.white, .0125f, false, back); Text("<", x1 - 104, y - 1, .0155f, TextAnchor.LowerCenter); var label = Text(page, x1 - 62, y - 1, .0118f, TextAnchor.LowerCenter);
+                var n = Plate("", x1 - 38, y - 26, x1, y + 8, Color.white, .0125f, false, next); Text(">", x1 - 18, y - 1, .0155f, TextAnchor.LowerCenter); pager = new BookPager(b, n, label);
+            }
+            for (int i = 0; i < names.Length; i++) { Text(names[i], x0, y + 32 + i * 28, .0128f, TextAnchor.LowerLeft, null, false, x1 - x0 - 82); Text(values[i], x1, y + 32 + i * 28, .0138f, TextAnchor.LowerRight, null, true); }
+            return pager;
+        }
+        internal BookRun Entry(string label, float x0, float x1, float y, params BookBit[] value) { Text(label, x0, y, .0135f); return Run(x1 - 2, y, .0146f, TextAnchor.LowerRight, null, 330, value); }
+        internal BookPlate[] Actions(float x, string[] labels, int warm, float size, int off, params Action[] actions)
+        {
+            var plates = new BookPlate[labels.Length];
+            for (int i = 0; i < labels.Length; i++)
+            {
+                bool grey = (off >> i & 1) != 0;
+                plates[i] = Plate(labels[i], x + i * Step, 846, x + i * Step + Wide, 896, grey ? Off : i == warm ? Warm : Blue, size, grey, i < actions.Length ? actions[i] : null);
+            }
+            return plates;
         }
     }
 
@@ -1290,7 +2130,7 @@ namespace EconomyOverhaul
     {
         private const float ReferenceScale = .00032f;
         private const float HalfStroke = 2f * ReferenceScale;
-        private const float Depth = .022f;
+        internal const float Depth = .022f;
         private Mesh ownedMesh;
         private Material ownedMaterial;
 
@@ -1300,7 +2140,7 @@ namespace EconomyOverhaul
             if (ownedMaterial) Destroy(ownedMaterial);
         }
 
-        internal static void Create(Transform parent, string name, float left, float right, float centerY)
+        internal static LedgerOrnament Create(Transform parent, string name, float left, float right, float centerY)
         {
             var curl = new List<Vector2> { new Vector2(91, 123) };
             Bezier(curl, new Vector2(78, 123), new Vector2(69, 116), new Vector2(69, 105));
@@ -1330,6 +2170,7 @@ namespace EconomyOverhaul
             go.AddComponent<MeshRenderer>().sharedMaterial = material;
             var owner = go.AddComponent<LedgerOrnament>();
             owner.ownedMesh = mesh; owner.ownedMaterial = material;
+            return owner;
         }
 
         private static Vector2 Map(Vector2 point, float edgeX, float mirrorX, float centerY, float mirrorY)
@@ -1386,6 +2227,17 @@ namespace EconomyOverhaul
         }
     }
 
+    internal static class CursorRay
+    {
+        private static readonly AccessTools.FieldRef<MouseButtonPointer, Camera> camera = AccessTools.FieldRefAccess<MouseButtonPointer, Camera>("uiCam");
+        private static readonly AccessTools.FieldRef<MouseButtonPointer, bool> mouse = AccessTools.FieldRefAccess<MouseButtonPointer, bool>("trackMouse");
+        internal static bool At(out Ray ray)
+        {
+            ray = default; var p = MouseButtonPointer.instance; var c = p ? camera(p) : null; if (!c) return false;
+            ray = c.ScreenPointToRay(mouse(p) ? Input.mousePosition : c.WorldToScreenPoint(p.controllerPointer.position)); return true;
+        }
+    }
+
     internal static class OfficeUiParts
     {
         private static GameObject stash;
@@ -1411,6 +2263,14 @@ namespace EconomyOverhaul
             ?? Resources.FindObjectsOfTypeAll<Font>().FirstOrDefault(f => f && f.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0) ?? fallback;
 #pragma warning restore SW014
         internal static void Click() { if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUIClickSound(); }
+        internal static void Leave(GameObject page) { if (!page) return; page.SetActive(false); UnityEngine.Object.Destroy(page); }
+        internal static void LookAgain()
+        {
+            if (!GameState.inCursorMenu || !CursorRay.At(out var ray)) return;
+            Physics.SyncTransforms();
+            if (!Physics.Raycast(ray, out var hit, 160f, 32)) return;
+            var b = hit.collider.GetComponent<LoanAction>(); if (b && !b.unclickable) b.Look(null);
+        }
         internal static void Take() { MouseLook.ToggleMouseLookAndCursor(false); Refs.SetPlayerControl(false); }
         internal static void Give() { MouseLook.ToggleMouseLookAndCursor(true); Refs.SetPlayerControl(true); }
         internal static string ShortCoin(int c) => Content.Coin(c);
@@ -1460,6 +2320,7 @@ namespace EconomyOverhaul
         [System.Runtime.Serialization.OptionalField] public List<ReportState> reportTable;
         [System.Runtime.Serialization.OptionalField] public bool tutorialRespondentia;
         [System.Runtime.Serialization.OptionalField] public bool tutorialBottomry;
+        [System.Runtime.Serialization.OptionalField] public bool tutorialOffice;
         [System.Runtime.Serialization.OptionalField] public OfficeState office;
         [System.Runtime.Serialization.OptionalField] public List<BoatState> playerFleet;
         [System.Runtime.Serialization.OptionalField] public List<ReceiptState> receipts = new List<ReceiptState>();
@@ -1601,7 +2462,7 @@ namespace EconomyOverhaul
             }
             foreach (var m in s.markets) { Join(m.reports); Join(m.incoming); }
             foreach (var b in s.fleet) Join(b.reports);
-            Plugin.Log?.LogInfo("Economic save of state version " + s.version + ": its " + total + " price reports joined into " + shared.Count + " shared ones (written as version " + SaveState.Current + " from the next save).");
+            Plugin.Log?.LogAlways("Economic save of state version " + s.version + ": its " + total + " price reports joined into " + shared.Count + " shared ones (written as version " + SaveState.Current + " from the next save).");
         }
         private sealed class SameReport : IEqualityComparer<ReportState>
         {
@@ -1626,9 +2487,9 @@ namespace EconomyOverhaul
             if (result != null) result.receipts = TradeReceipts.Clean(result.receipts);
             if (result?.demand != null && result.demand.heard == null) result.demand.heard = new List<int>();
             var dropped = Fleet.DropAbsent(result);
-            if (dropped.Count > 0) Plugin.Log?.LogInfo("Economic save with " + (result.fleet.Count + dropped.Count) + " traders: " + dropped.Count + " dropped, their pack's mod not loaded (" + string.Join(", ", dropped.Select(b => b.group + " of " + b.home + ", id " + b.id).ToArray()) + ").");
+            if (dropped.Count > 0) Plugin.Log?.LogWarning("Economic save with " + (result.fleet.Count + dropped.Count) + " traders: " + dropped.Count + " dropped, their pack's mod not loaded (" + string.Join(", ", dropped.Select(b => b.group + " of " + b.home + ", id " + b.id).ToArray()) + ").");
             int added = Fleet.TopUp(result);
-            if (added > 0) Plugin.Log?.LogInfo("Economic save with " + (result.fleet.Count - added) + " traders: " + added + " added (" + string.Join(", ", result.fleet.Skip(result.fleet.Count - added).Select(b => b.group + " of " + b.home + " at port " + b.origin).ToArray()) + ").");
+            if (added > 0) Plugin.Log?.LogWarning("Economic save with " + (result.fleet.Count - added) + " traders: " + added + " added (" + string.Join(", ", result.fleet.Skip(result.fleet.Count - added).Select(b => b.group + " of " + b.home + " at port " + b.origin).ToArray()) + ").");
             Validate(result);
             if (result.version < 6) Share(result);
             float[] values = null;
@@ -1668,7 +2529,7 @@ namespace EconomyOverhaul
             foreach (var market in s.markets)
                 if (market?.lastDeparture != null && (!ValidDeparture(market.lastDeparture) || market.lastDeparture.origin != market.port))
                 { Plugin.Log?.LogWarning("Discarded invalid historical departure report at port " + market.port); market.lastDeparture = null; }
-            valid = s.markets.All(m => m != null && PortId(m.port) && Finite(m.bonus) && m.bonus >= 0 && Finite(m.timer) && Finite(m.warehouseTimer) &&
+            valid = s.markets.All(m => m != null && PortId(m.port) && Finite(m.bonus) && m.bonus >= 0 && m.developed >= 0 && m.developed <= Rules.DevelopLevels && Finite(m.timer) && Finite(m.warehouseTimer) &&
                 m.reports != null && m.reports.All(Checked)) && s.markets.Select(m => m.port).Distinct().Count() == s.markets.Count;
             valid &= s.cargo.All(c => c != null && c.id > 0 && Rules.CargoGood(c.good) && Finite(c.health) && c.health >= 0 && c.health <= 100 && Finite(c.impact) && c.impact >= 0 && c.impact <= 100 &&
                 Finite(c.fxPressure) && c.fxPressure >= 0 && (c.fxPressure == 0 || FxRules.Floats(c.fxCurrency)) &&
@@ -1957,7 +2818,9 @@ namespace EconomyOverhaul
                 Failed = true; World.SaveBlocked = true; GameState.playing = false;
                 Progress = "Economy preparation failed. Reload your save; see BepInEx log.";
                 Plugin.Log?.LogError(Progress + " " + e);
+                return;
             }
+            foreach (var step in Lifecycle.Prepared) step();
         }
 
         internal static bool RequestSave(bool compressed)
@@ -2083,7 +2946,7 @@ namespace EconomyOverhaul
             if (Prepared || Refusal() != null) return -1;
             foreach (var step in Lifecycle.Uninstall) step();
             Prepared = true; World.Ready = false; World.SaveBlocked = false;
-            Plugin.Log.LogInfo("Prepared to uninstall: " + itemsRemoved + " items of the mod removed; the next save holds no data of the mod.");
+            Plugin.Log.LogAlways("Prepared to uninstall: " + itemsRemoved + " items of the mod removed; the next save holds no data of the mod.");
             Notice.Show("EconomyOverhaul removed from this game (" + itemsRemoved + " items). Save, quit, then remove the mod.");
             return itemsRemoved;
         }
@@ -2121,7 +2984,13 @@ namespace EconomyOverhaul
         internal static PriceReport[] SavedPrices(IslandMarket m) => Prepared ? null : m.knownPrices;
         internal static int[] SavedWarehouse(IslandMissionOffice o) => Prepared ? null : o.GetData();
     }
-    internal sealed class ConfigurationManagerAttributes { public Action<ConfigEntryBase> CustomDrawer; public bool? HideDefaultButton; public bool? Browsable; public string DispName; public int? Order; }
+    internal sealed class ConfigurationManagerAttributes { public Action<ConfigEntryBase> CustomDrawer; public bool? HideDefaultButton; public bool? HideSettingName; public bool? Browsable; public string DispName; public int? Order; }
+    internal sealed class SteppedRange : AcceptableValueRange<float>
+    {
+        private readonly float step;
+        internal SteppedRange(float least, float most, float step) : base(least, most) { this.step = step; }
+        public override object Clamp(object value) => Mathf.Round((float)base.Clamp(value) / step) * step;
+    }
     internal static class UninstallSavePatch
     {
         internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
@@ -2248,7 +3117,7 @@ namespace EconomyOverhaul
             {
                 s.Away = !home;
                 var ci = System.Globalization.CultureInfo.InvariantCulture;
-                if (s.Away) Plugin.Log.LogInfo("EconomyOverhaul's pack " + row.Pack + " finds port " + row.Port + " " + row.Name + " at " + real.x.ToString("0", ci) + ", " + real.z.ToString("0", ci) +
+                if (s.Away) Plugin.Log.LogWarning("EconomyOverhaul's pack " + row.Pack + " finds port " + row.Port + " " + row.Name + " at " + real.x.ToString("0", ci) + ", " + real.z.ToString("0", ci) +
                     ", more than " + row.Radius.ToString("0", ci) + " m from its place " + row.X.ToString("0", ci) + ", " + row.Z.ToString("0", ci) + ": the pack stays off while the port lies elsewhere.");
             }
             return home;
@@ -2372,7 +3241,7 @@ namespace EconomyOverhaul
             Plugin.Log?.LogInfo("Dangerous Waters: financed cargo a boarding party takes counts as lost with a sinking.");
         }
         private static void Begin() => Loans.BeginPlunder();
-        private static Exception End(Exception __exception) { Loans.EndPlunder(); return __exception; }
+        private static void End() { Loans.EndPlunder(); }
     }
     internal static class VirtualCrewCompatibility
     {
@@ -2390,9 +3259,9 @@ namespace EconomyOverhaul
 #pragma warning restore SW016
                 return;
             }
-            var sell = trade == null ? null : AccessTools.Method(trade, "TrySellCargoAtPort", new[] { typeof(ShipItem), typeof(IslandMarket), typeof(int) });
+            var sell = SaleMethod(trade);
             var price = trade == null ? null : AccessTools.Method(trade, "GetSellPrice", new[] { typeof(IslandMarket), typeof(int), typeof(int) });
-            if (sell == null || sell.ReturnType != typeof(bool) || price == null || price.ReturnType != typeof(int))
+            if (sell == null || price == null || price.ReturnType != typeof(int))
                 Plugin.Log?.LogWarning("Virtual Crew sale compatibility unavailable: SupercargoTradeService.TrySellCargoAtPort or GetSellPrice changed.");
             else
             {
@@ -2428,6 +3297,10 @@ namespace EconomyOverhaul
                 Plugin.Log?.LogInfo("Virtual Crew: its crew pay counts each crate the trade book buys or sells, at this mod's price.");
             }
         }
+        internal static MethodInfo SaleMethod(Type trade) => trade?.GetMethods(AccessTools.all).FirstOrDefault(m =>
+        {
+            var p = m.GetParameters(); return m.Name == "TrySellCargoAtPort" && m.IsStatic && m.ReturnType == typeof(bool) && p.Length >= 3 && p[0].ParameterType == typeof(ShipItem) && p[0].Name == "item" && p[1].ParameterType == typeof(IslandMarket) && p[1].Name == "market" && p[2].ParameterType == typeof(int);
+        });
         private static FieldInfo pendingSale, pendingPurchase; private static MethodInfo instance, recordSale, recordPurchase; private static bool payWarned;
         internal static void ClearPending()
         {
@@ -2456,17 +3329,20 @@ namespace EconomyOverhaul
             if (payWarned) return; payWarned = true;
             Plugin.Log?.LogWarning("Virtual Crew: a trade-book trade's crew pay was not recorded: " + (e.InnerException ?? e).Message);
         }
-        private static void Begin(ShipItem item, IslandMarket market)
+        private static bool Begin(ShipItem item, IslandMarket market, ref bool __result)
         {
             sale = null;
             int currency = GameState.currentCurrency;
-            if (!World.Ready || !item || PlayerGold.currency == null || currency < 0 || currency >= PlayerGold.currency.Length) return;
+            if (!World.Ready || !item || PlayerGold.currency == null || currency < 0 || currency >= PlayerGold.currency.Length) return true;
+            int region = market ? MarketEntry.Reputations.Account(market) : -1;
+            if (FleetTraderEntry.Council.SaleBanned(region)) { Notice.Show(FleetTraderEntry.Council.SaleBan(region)); __result = false; return false; }
             sale = new Sale { Item = item, Loan = Loans.Find(item), Market = market, Currency = currency, Before = PlayerGold.currency[currency] };
             if (sale.Loan != null) Loans.HoldForCrewSale(sale.Loan);
+            return true;
         }
         private static void Price(ref int __result)
         {
-            if (sale != null && sale.Item) __result = Rules.CrewSalePrice(__result, CargoCondition.Factor(sale.Item));
+            if (sale != null && sale.Item) __result = Rules.CrewSalePrice(MarketEntry.CouncilTrade.Sale(sale.Market, sale.Item, __result, MarketEntry.CouncilTrade.Part(MarketEntry.Reputations.Account(sale.Market), false), LoanEntry.Loans.Rate(sale.Currency)), CargoCondition.Factor(sale.Item));
             if (sale != null && sale.Item && CargoCondition.OutOfTrade(sale.Item)) __result = Rules.OpenedBarrelPrice;
         }
         private static void Sold(bool __result)
@@ -2475,14 +3351,56 @@ namespace EconomyOverhaul
             try { Loans.SettleCrewSale(s.Loan, checked(PlayerGold.currency[s.Currency] - s.Before), s.Currency, s.Market); }
             catch (Exception e) { Plugin.Log?.LogWarning("Virtual Crew: a financed crate's loan was not settled: " + e.Message); }
         }
-        private static Exception End(Exception __exception) { sale = null; Loans.HoldForCrewSale(null); return __exception; }
+        private static void End() { sale = null; Loans.HoldForCrewSale(null); }
         private static void Water(ShipItemBottle bottle, ref bool __result) { if (__result && World.Ready && Loans.Find(bottle) != null) __result = false; }
     }
     internal static class ScrambledSeasCompatibility
     {
         internal const string Guid = "com.nandbrew.scrambledseas";
+        private static FieldInfo enabled, setUp;
+        private static PropertyInfo container, separation;
+        private static Type scrambler;
+        private static bool warned, scaleWarned;
+        internal static bool Present { get; private set; }
+        internal static bool Scrambled
+        {
+            get
+            {
+                if (!Present) return false;
+                if (enabled != null && setUp != null) return enabled.GetValue(null) is bool on && on && setUp.GetValue(null) is bool ran && ran;
+                if (!warned) { warned = true; Plugin.Log?.LogWarning("Scrambled Seas: whether this game is scrambled can't be read (its version changed), so it is judged by the ports moved from their vanilla places."); }
+                return MapStretch.MaxMove() > 50;
+            }
+        }
+        internal static double WorldScale
+        {
+            get
+            {
+                if (!Scrambled) return 0;
+                try { if (container != null && separation != null && container.GetValue(null) is object c && separation.GetValue(c) is int s) return Rules.WorldScale(s); }
+                catch (Exception) { }
+                if (!scaleWarned) { scaleWarned = true; Plugin.Log?.LogWarning("Scrambled Seas: its world scale can't be read (its version changed), so missions keep its own reach."); }
+                return 0;
+            }
+        }
+        private static FieldInfo StaticBool(Type type, string name)
+        {
+            var f = type == null ? null : AccessTools.Field(type, name);
+            return f != null && f.IsStatic && f.FieldType == typeof(bool) ? f : null;
+        }
         internal static void Install(Harmony harmony)
         {
+            var main = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("ScrambledSeas.Main", false)).FirstOrDefault(t => t != null);
+#pragma warning disable SW016
+            Present = main != null || BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(Guid);
+#pragma warning restore SW016
+            scrambler = main?.Assembly.GetType("ScrambledSeas.WorldScrambler", false);
+            enabled = StaticBool(main, "pluginEnabled"); setUp = StaticBool(scrambler, "setupRan");
+            container = main == null ? null : AccessTools.Property(main, "saveContainer");
+            if (container?.GetGetMethod(true)?.IsStatic != true) container = null;
+            separation = container == null ? null : AccessTools.Property(container.PropertyType, "minArchipelagoSeparation");
+            if (separation?.PropertyType != typeof(int)) separation = null;
+            if (Present && enabled != null && setUp != null) Plugin.Log?.LogInfo("Scrambled Seas: a scrambled game is told by Scrambled Seas' own state; on one a local trader keeps to its own island group.");
             var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("ScrambledSeas.Patches+StartNewGamePatch", false)).FirstOrDefault(t => t != null);
             if (type == null)
             {
@@ -2498,6 +3416,23 @@ namespace EconomyOverhaul
             Plugin.Log?.LogInfo("Scrambled Seas: its new-game start runs on time; play begins once the economy is prepared.");
         }
         private static void Gate(ref IEnumerator __result, object[] __args) => __result = Startup.StartOnTime(__result, __args.Length > 0 ? __args[0] as StartMenu : null);
+        internal static Dictionary<int, int> IslandGroups()
+        {
+            try
+            {
+                if (scrambler == null || !(AccessTools.Field(scrambler, "regionDefs")?.GetValue(null) is IEnumerable defs)) return null;
+                var groups = new Dictionary<int, int>();
+                foreach (var def in defs)
+                {
+                    if (def == null) continue;
+                    var t = def.GetType();
+                    if (!(AccessTools.Property(t, "index")?.GetValue(def) is int group) || !(AccessTools.Property(t, "islands")?.GetValue(def) is IEnumerable<int> members)) return null;
+                    foreach (int island in members) groups[island] = group;
+                }
+                return groups;
+            }
+            catch (Exception e) { Plugin.Log?.LogWarning("Scrambled Seas: its island groups could not be read: " + e.Message); return null; }
+        }
     }
     internal static class NandCommandCompatibility
     {
@@ -2536,32 +3471,33 @@ namespace EconomyOverhaul
         internal static readonly Action[] Reset =
         {
             Startup.Cancel, TradeBook.Reset, World.Clear, Fleet.BeginRegistrationGrace, Missions.Reset, () => Missions.DeliveredItems.Clear(),
-            TarpRecords.Clear, global::EconomyOverhaul.Uninstall.Reset, VisibleTraders.Reset, Bottomry.ForgetYards
+            TarpRecords.Clear, global::EconomyOverhaul.Uninstall.Reset, VisibleTraders.Reset, TraderPortraits.Reset, Bottomry.ForgetYards, WoodCuts.Reset, PortServices.Reset
         };
         internal static readonly Action[] Loaded =
         {
             () => Fx.Ensure(), Fx.Sync, Fleet.BeginRegistrationGrace, Economy.Configure, TradeBook.Loaded, Bottomry.Loaded, Rentals.Loaded, TarpRecords.Loaded,
-            Missions.Loaded, OfficeFleet.Loaded, World.RefreshMarkets, () => { foreach (var c in new List<CargoCondition>(CargoCondition.Active)) c.Restore(); },
-            Loans.PurgeRemoved
+            Missions.Loaded, OfficeFleet.Loaded, FleetTraders.Loaded, Council.Loaded, TraderPortraits.Loaded, World.RefreshMarkets, () => { foreach (var c in new List<CargoCondition>(CargoCondition.Active)) c.Restore(); },
+            Loans.PurgeRemoved, PortServices.Loaded
         };
+        internal static readonly Action[] Prepared = { PortServices.Prepared };
         internal static readonly Action[] Saving =
         {
             () => { foreach (var c in CargoCondition.Active) c.PrepareSave(); }, CargoRecords.Prune, TradeBook.Collect,
             () => { var tarps = TarpRecords.Records(); World.State.tarps = tarps.Where(TarpRecords.FourSpots).ToList(); World.State.otherTarps = tarps.Where(t => !TarpRecords.FourSpots(t)).ToList(); }
         };
         internal static readonly Action<int>[] Day = { Fx.AdvanceDay, TradeBook.AdvanceDay, Rentals.AdvanceDay, Bottomry.AdvanceDay };
-        internal static readonly Action<int>[] ReportDay = { Demand.Midnight, Office.Midnight };
+        internal static readonly Action<int>[] ReportDay = { Demand.Midnight, Office.Midnight, Council.Midnight, PortServices.Midnight };
         internal static readonly Action[] Frame =
         {
             WoodPlanks.Tick, KnotNails.Tick, RentalSign.Poll, OfficeSites.Poll, () => { if (!Startup.Running) Packs.Poll(); },
-            () => { if (Startup.IsPreparing) Startup.Pump(); else { World.Tick(); TradeBook.Watch(); } }, Startup.SaveWhenReady, World.SaveRetryTick, VisibleTraders.Update
+            () => { if (Startup.IsPreparing) Startup.Pump(); else { World.Tick(); TradeBook.Watch(); } }, Startup.SaveWhenReady, World.SaveRetryTick, VisibleTraders.Update, TraderPortraits.Tick
         };
         internal static readonly Action[] Uninstall =
         {
             Rentals.EndForUninstall, () => { foreach (var c in World.State.cargo.Where(c => c.loan).ToList()) Loans.Collect(c); },
             () => { foreach (var l in World.State.bottomry.ToList()) { World.State.bottomry.Remove(l); Bottomry.Charge(l, Bottomry.Owed(l)); } },
-            TarpRecords.Clear, () => { int treasury = Office.Uninstall(); if (treasury > 0) Plugin.Log.LogInfo("Prepared to uninstall: " + treasury + " coins of the trade offices' treasuries paid into the wallet."); },
-            global::EconomyOverhaul.Uninstall.RemoveAll, Missions.Reset
+            TarpRecords.Clear, () => { int treasury = Office.Uninstall(); if (treasury > 0) Plugin.Log.LogAlways("Prepared to uninstall: " + treasury + " coins of the trade offices' treasuries paid into the wallet."); },
+            PortServices.Uninstall, global::EconomyOverhaul.Uninstall.RemoveAll, Missions.Reset
         };
     }
     internal static class Hooks
@@ -2599,13 +3535,11 @@ namespace EconomyOverhaul
                 FxBoothLocationPatch.Prefix(__instance, out __state);
                 return FxQuantityClickPatch.Prefix(__instance);
             }
-            static Exception Finalizer(Exception __exception, int? __state)
+            static void Finalizer(Exception __exception, int? __state)
             {
-                if (__exception == null) return OfficeTreasuryClickPatch.Finalizer(FxBoothLocationPatch.Finalizer(null, __state));
-                var e = __exception;
-                try { e = FxBoothLocationPatch.Finalizer(e, __state); } catch (Exception x) { Failed(x, nameof(FxBoothLocationPatch)); }
-                try { e = OfficeTreasuryClickPatch.Finalizer(e); } catch (Exception x) { Failed(x, nameof(OfficeTreasuryClickPatch)); }
-                return e;
+                if (__exception == null) { FxBoothLocationPatch.Finalizer(__state); OfficeTreasuryClickPatch.Finalizer(); return; }
+                try { FxBoothLocationPatch.Finalizer(__state); } catch (Exception x) { Failed(x, nameof(FxBoothLocationPatch)); }
+                try { OfficeTreasuryClickPatch.Finalizer(); } catch (Exception x) { Failed(x, nameof(OfficeTreasuryClickPatch)); }
             }
         }
         [HarmonyPatch(typeof(EconomyUI), "CloseUI")] internal static class EconomyUICloseUI
@@ -2632,15 +3566,13 @@ namespace EconomyOverhaul
         }
         [HarmonyPatch(typeof(GoPointer), "DropItem")] internal static class GoPointerDropItem
         {
-            internal struct State { internal bool brace; internal ShipItem cargo; }
-            static bool Prefix(GoPointer __instance, out State __state)
+            static bool Prefix(GoPointer __instance, out ShipItem __state)
             {
-                __state = default;
-                bool run = PoleBraceDropPatch.Prefix(__instance, out __state.brace);
-                CargoPlacementPatch.Prefix(__instance, out __state.cargo);
+                bool run = PoleBraceDropPatch.Prefix(__instance);
+                CargoPlacementPatch.Prefix(__instance, out __state);
                 return run;
             }
-            static void Postfix(State __state) { PoleBraceDropPatch.Postfix(__state.brace); CargoPlacementPatch.Postfix(__state.cargo); }
+            static void Postfix(ShipItem __state) => CargoPlacementPatch.Postfix(__state);
         }
         [HarmonyPatch(typeof(GoPointer), "LateUpdate")] internal static class GoPointerLateUpdate
         {
@@ -2651,12 +3583,12 @@ namespace EconomyOverhaul
                 PoleBracePointerPatch.Postfix(); PoleKeysPatch.Postfix(__instance); PoleLeanPointerPatch.Postfix();
                 PalletPointerPatch.Postfix(__instance); TarpAimPatch.Postfix(__instance);
             }
-            static Exception Finalizer(Exception __exception) => PoleBracePointerPatch.Finalizer(__exception);
+            static void Finalizer() => PoleBracePointerPatch.Finalizer();
         }
         [HarmonyPatch(typeof(GoPointer), "PickUpItem")] internal static class GoPointerPickUpItem
         {
             static void Prefix(PickupableItem item) => CoverPickupPatch.Prefix(item);
-            [HarmonyAfter(DeftHands.Guid)] static void Postfix(GoPointer __instance, PickupableItem item) { PoleDeftPickupPatch.Postfix(item); PackHoldPatch.Postfix(__instance, item); }
+            [HarmonyAfter(DeftHands.Guid)] static void Postfix(GoPointer __instance, PickupableItem item) => PackHoldPatch.Postfix(__instance, item);
         }
         [HarmonyPatch(typeof(IslandMarketWarehouseArea), "IsGoodValid")] internal static class IslandMarketWarehouseAreaIsGoodValid
         {
@@ -2678,6 +3610,7 @@ namespace EconomyOverhaul
                 TarpKnotHint.Postfix(__instance, button, ___controlsText);
             }
             [HarmonyPostfix, HarmonyPriority(Priority.Last)] static void PostfixLast(LookUI __instance, GoPointerButton button) => ClerkLookTextPatch.Postfix(__instance, button);
+            [HarmonyPostfix, HarmonyPriority(Priority.Last), HarmonyAfter(RodHints.NudgeGuid)] static void PostfixAfterNudge(LookUI __instance) => RodHintIconGuardPatch.Postfix(__instance);
         }
         [HarmonyPatch(typeof(MissionListUI), "EnablePortMissionUI")] internal static class MissionListUIEnablePortMissionUI
         {
@@ -2703,13 +3636,11 @@ namespace EconomyOverhaul
                 TradeBookSavePatch.Prefix(out __state.book);
                 SeizedSavePatch.Prefix(out __state.seized);
             }
-            static Exception Finalizer(Exception __exception, State __state)
+            static void Finalizer(Exception __exception, State __state)
             {
-                if (__exception == null) return SeizedSavePatch.Finalizer(TradeBookSavePatch.Finalizer(null, __state.book), __state.seized);
-                var e = __exception;
-                try { e = TradeBookSavePatch.Finalizer(e, __state.book); } catch (Exception x) { Failed(x, nameof(TradeBookSavePatch)); }
-                try { e = SeizedSavePatch.Finalizer(e, __state.seized); } catch (Exception x) { Failed(x, nameof(SeizedSavePatch)); }
-                return e;
+                if (__exception == null) { TradeBookSavePatch.Finalizer(__state.book); SeizedSavePatch.Finalizer(__state.seized); return; }
+                try { TradeBookSavePatch.Finalizer(__state.book); } catch (Exception x) { Failed(x, nameof(TradeBookSavePatch)); }
+                try { SeizedSavePatch.Finalizer(__state.seized); } catch (Exception x) { Failed(x, nameof(SeizedSavePatch)); }
             }
             static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) => UninstallSavePatch.Transpiler(instructions);
         }
@@ -2721,7 +3652,7 @@ namespace EconomyOverhaul
         }
         [HarmonyPatch(typeof(SaveablePrefab), "Load")] internal static class SaveablePrefabLoad
         {
-            static void Prefix(SavePrefabData data) => OfficeCartLoadPatch.Prefix(data);
+            static void Prefix(SavePrefabData data) => AddedCarrierLoadPatch.Prefix(data);
             static void Postfix(SaveablePrefab __instance, SavePrefabData data) { PlankLoadPatch.Postfix(__instance, data); CargoLoadPatch.Postfix(__instance); }
         }
         [HarmonyPatch(typeof(ShipItem), "DestroyItem")] internal static class ShipItemDestroyItem
@@ -2784,8 +3715,9 @@ namespace EconomyOverhaul
             static bool Prefix(bool __runOriginal)
             {
                 bool run = __runOriginal;
+                run &= PlankViewEscapePatch.Prefix(run);
                 run &= RentalPanelEscapePatch.Prefix(run);
-                run &= OfficePanelEscapePatch.Prefix(run);
+                run &= OfficeEscapePatch.Prefix(run);
                 return run;
             }
         }
@@ -2801,7 +3733,7 @@ namespace EconomyOverhaul
         {
             static void Prefix(ShipItemBottle ___currentDrink, out bool __state) { DemandAskPatch.Prefix(___currentDrink, out __state); RumorDrinkPatch.Prefix(___currentDrink); }
             static void Postfix(TavernRumorsDude __instance, ShipItemBottle ___currentDrink, bool __state, bool __runOriginal) => DemandAskPatch.Postfix(__instance, ___currentDrink, __state, __runOriginal);
-            static Exception Finalizer(Exception __exception) => RumorDrinkPatch.Finalizer(__exception);
+            static void Finalizer() => RumorDrinkPatch.Finalizer();
         }
         [HarmonyPatch(typeof(TavernRumorsDude), "OnTriggerEnter")] internal static class TavernRumorsDudeOnTriggerEnter
         {

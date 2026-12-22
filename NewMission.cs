@@ -65,7 +65,21 @@ namespace EconomyOverhaul
         public static bool MissionWorthwhile(float profit, float distance) => distance * DistanceFee <= profit;
         public static int MissionTotal(float unitProfit, int count, float distance, bool ocean, MissionCategory c) =>
             count <= 0 ? 0 : Mathf.RoundToInt(MissionGold(unitProfit * count, distance, ocean, c)) / count * count;
+        public static double SaleWithout(int sell, float factor)
+        {
+            if (factor == 1) return sell;
+            double raw = sell / (factor * (1 - Spread(sell)));
+            return Round(raw * (1 - Spread(raw)));
+        }
+        public static float MissionUnit(int sell, int cost, float sellFactor, float costFactor) => (float)(SaleWithout(sell, sellFactor) - cost / (double)costFactor);
         public static int MaxMissions(int level) => Math.Min(5, Math.Max(0, level) + 2);
+        public const double ScrambledReach = 1.25, WorldScaleUnit = 30000;
+        public const int OtherRegionLevel = 2;
+        public static double WorldScale(int separation) => separation > 0 ? separation / WorldScaleUnit : 0;
+        public static float ScrambledRange(float vanillaRange, double worldScale) =>
+            worldScale > 0 && !double.IsInfinity(worldScale) ? vanillaRange * (float)Math.Max(1, ScrambledReach * worldScale) : vanillaRange;
+        public static bool RegionOpen(bool scrambled, int level, int originAccount, int destinationAccount) =>
+            !scrambled || originAccount == destinationAccount || level >= OtherRegionLevel;
         public const int MissionListCap = 30;
         public static bool[] KeepOffers(bool[] mail, int cap)
         {
@@ -683,7 +697,7 @@ namespace EconomyOverhaul
                     mission.totalPrice = Rules.BulkGold(mission.totalPrice, mission.goodCount, count); mission.goodCount = count;
                 }
                 mission.totalPrice *= Rules.ModifierGold(mods);
-                if ((mods & MissionModifier.Rush) != 0) mission.dueDay = GameState.day + Rules.RushDays(mission.distance, Rules.RushKnots(c), Sun.sun.GetRealtimeDayLength());
+                if ((mods & MissionModifier.Rush) != 0) mission.dueDay = GameState.day + MissionDays.More(mission.originPort, Rules.RushDays(mission.distance, Rules.RushKnots(c), Sun.sun.GetRealtimeDayLength()));
                 mission.missionName = Rules.ModifierPrefix(mods) + mission.missionName;
                 offerModifiers[mission] = mods;
             }
@@ -697,6 +711,9 @@ namespace EconomyOverhaul
             var pricing = new Dictionary<Mission, (float unit, bool ocean, MissionCategory category)>();
             if (!Rules.MissionsFrom(origin.portIndex)) return list;
             int level = MarketEntry.Reputations.PortLevel(origin);
+            int account = MarketEntry.Reputations.Account(origin);
+            float range = MarketEntry.Reputations.MaxDistance(account);
+            bool scrambled = ScrambledSeasCompatibility.Scrambled;
             var stock = new int[m.currentSupply.Length];
             foreach (int x in warehouse) if (x > 0 && x < stock.Length) stock[x]++;
             foreach (var dest in Port.ports)
@@ -705,7 +722,8 @@ namespace EconomyOverhaul
                 var report = m.knownPrices[dest.portIndex];
                 if (report == null || !report.approved) continue;
                 float distance = Mission.GetDistance(origin, dest);
-                if ((distance >= 140) != world || distance > MarketEntry.Reputations.MaxDistance(MarketEntry.Reputations.Account(origin))) continue;
+                if ((distance >= 140) != world || distance > range) continue;
+                if (!Rules.RegionOpen(scrambled, level, account, MarketEntry.Reputations.Account(dest))) continue;
                 bool ocean = Mission.UseOceanMapFor(origin, dest);
                 int other = 0;
                 for (int g = 1; g < m.currentSupply.Length; g++)
@@ -715,9 +733,8 @@ namespace EconomyOverhaul
                     var item = PrefabsDirectory.instance.GetGood(g); if (!item) continue;
                     var good = item.GetComponent<Good>();
                     if (!good || good.requiredRepLevel > level || Already(origin, dest, item.gameObject)) continue;
-                    float profit = (report.sellPrices[g] - m.GetGoodPrice(g)) * count;
-                    if (!Rules.MissionWorthwhile(profit, distance)) continue;
-                    float unit = report.sellPrices[g] - m.GetGoodPrice(g);
+                    float unit = Rules.MissionUnit(report.sellPrices[g], m.GetGoodPrice(g), Rules.PriceFactor(dest.portIndex, (int)dest.region, g), Rules.PriceFactor(origin.portIndex, (int)origin.region, g));
+                    if (!Rules.MissionWorthwhile(unit * count, distance)) continue;
                     var offer = new Mission(origin, dest, item.gameObject, count, Rules.MissionTotal(unit, count, distance, ocean, category), 1, 0, origin.GetDueDay(dest, good));
                     list.Add(offer); pricing[offer] = (unit, ocean, category); other++;
                 }
@@ -834,7 +851,7 @@ namespace EconomyOverhaul
             if (!float.IsNaN(room) && full > 0)
             {
                 share = Mathf.Clamp(room / full, MinWidth, Width); x = listLeft + ListGap + full * share / 2;
-                if (room / full < MinWidth && !narrowLogged) { narrowLogged = true; Plugin.Log.LogInfo("EconomyOverhaul: little room left of the mission board on this screen (" + (room / full * 100).ToString("F0") + "% of a row): its dropdowns may run off the screen's edge."); }
+                if (room / full < MinWidth && !narrowLogged) { narrowLogged = true; Plugin.Log.LogWarning("EconomyOverhaul: little room left of the mission board on this screen (" + (room / full * 100).ToString("F0") + "% of a row): its dropdowns may run off the screen's edge."); }
             }
             builtRoom = room;
             SortDrop = Make(pages.transform, source, "sort", x, SortY, share, Rules.BoardSortNames.Length, i => Pick(true, i), () => Toggle(true));
@@ -971,12 +988,30 @@ namespace EconomyOverhaul
         internal static void Click(int delta) { var a = delta < 0 ? less : more; if (a) a.GetComponentInChildren<LoanAction>(true)?.OnActivate(); }
     }
 
+    internal static class MissionDays
+    {
+        internal static int More(Port origin, int days) => origin ? FleetTraderEntry.Council.MoreDays(MarketEntry.Reputations.Account(origin), days) : days;
+    }
+    [HarmonyPatch(typeof(Port), nameof(Port.GetDueDay))] internal static class CouncilDueDayPatch
+    { static void Postfix(Port __instance, ref int __result) { int days = __result - GameState.day; __result += MissionDays.More(__instance, days) - days; } }
+    [HarmonyPatch(typeof(PlayerMissions), nameof(PlayerMissions.AbandonMission))] internal static class CouncilAbandonPatch
+    {
+        static void Prefix(int missionIndex, out Mission __state) => __state = PlayerMissions.missions != null && missionIndex >= 0 && missionIndex < PlayerMissions.missions.Length ? PlayerMissions.missions[missionIndex] : null;
+        [HarmonyPriority(Priority.Last)] static void Postfix(Mission __state)
+        {
+            if (__state == null || !__state.originPort) return; int whole = -100 * Math.Max(0, __state.goodCount - __state.GetDeliveredCount()), left = MarketEntry.Reputations.PenaltyLeft(whole, MarketEntry.Reputations.Account(__state.originPort));
+            if (left != whole) Notice.Show("Abandoning mission:\n" + __state.missionName + "\n" + (left == 0 ? "No reputation lost" : left + " reputation"));
+        }
+    }
     internal static class PostalBoardCompatibility
     {
         internal static void Install(Harmony harmony)
         {
             var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("PostalExpansion.PostalMissionUi", false)).FirstOrDefault(t => t != null);
             if (type == null) return;
+            var adjust = AccessTools.Field(type.Assembly.GetType("PostalExpansion.MailDeliveryDays"), "Adjust");
+            if (adjust != null && adjust.IsStatic && adjust.FieldType == typeof(Func<Port, int, int>)) adjust.SetValue(null, (Func<Port, int, int>)MissionDays.More);
+            else Plugin.Log?.LogInfo("Postal Expansion: a Navigator councilor gives its mail no more days; this Postal Expansion has no hook for them.");
             var method = AccessTools.GetDeclaredMethods(type).FirstOrDefault(x => x.Name == "GetAvailableMissions" && x.ReturnType == typeof(List<Mission>));
             if (method == null) { Plugin.Log?.LogWarning("Postal Expansion board compatibility unavailable: its mission list changed; its list keeps its own order."); return; }
             harmony.Patch(method, postfix: new HarmonyMethod(typeof(PostalBoardCompatibility), nameof(Ordered)));
@@ -1011,7 +1046,7 @@ namespace EconomyOverhaul
             if (!Missions.DeliveredItems.Add(__instance.GetComponent<SaveablePrefab>().instanceId)) return false;
             Missions.Delivering = __instance; return true;
         }
-        static Exception Finalizer(Exception __exception, Good __state) { Missions.Delivering = __state; return __exception; }
+        static void Finalizer(Good __state) { Missions.Delivering = __state; }
     }
     [HarmonyPatch(typeof(Mission), "GetDeliveryPrice")] internal static class MissionGoldPatch
     {
@@ -1087,7 +1122,7 @@ namespace EconomyOverhaul
             try
             {
                 if (!MarketEntry.CargoPlacement.Place(market, goods, out int found))
-                    Plugin.Log?.LogInfo($"Mission crates at port {__instance.portIndex}: room for {found} of {goods.Count}; left at the game's spots.");
+                    Plugin.Log?.LogWarning($"Mission crates at port {__instance.portIndex}: room for {found} of {goods.Count}; left at the game's spots.");
             }
             catch (Exception e) { Plugin.Log?.LogWarning($"Mission crates at port {__instance.portIndex}: placement failed, left at the game's spots. {e.Message}"); }
             return false;

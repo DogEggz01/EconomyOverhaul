@@ -276,7 +276,14 @@ namespace EconomyOverhaul
         private float sampledSeaHeight;
         private bool seaSampleValid;
         private readonly List<AppearanceBinding> appearance = new List<AppearanceBinding>();
-        private float timer, appearanceTimer, visualHealth = -1;
+        private float timer, appearanceTimer, visualHealth = -1, appearanceLag;
+        private int poseFrame, partsCount = -1;
+        private const float SeaLead = .25f;
+        private const int PoseEvery = 4;
+        private MeshRenderer[] sourceParts;
+        private readonly List<MeshRenderer> partsFound = new List<MeshRenderer>(), partsKept = new List<MeshRenderer>();
+        private readonly List<Material> partMaterials = new List<Material>();
+        private Dictionary<MeshRenderer, bool> ownCache;
         private double conditionHours;
         private readonly SampleHeightHelper seaHeight = new SampleHeightHelper();
         private Transform exposureBoat;
@@ -336,7 +343,7 @@ namespace EconomyOverhaul
         private void OnEnable()
         {
             uint spread = unchecked((uint)GetInstanceID() * 2654435761u);
-            phase = spread % 2000 / 1000f; stainTimer = spread % 3000 / 1000f;
+            phase = spread % 2000 / 1000f; stainTimer = spread % 3000 / 1000f; appearanceLag = spread % 350 / 1000f; poseFrame = (int)(spread % PoseEvery);
             Active.Add(this); ResetConditionClock(); appearanceTimer = .35f; visualHealth = -1;
         }
         private static Vector3 Real(Vector3 p) => FloatingOriginManager.instance ? FloatingOriginManager.instance.ShiftingPosToRealPos(p) : p;
@@ -368,7 +375,7 @@ namespace EconomyOverhaul
             state = restored;
 #pragma warning restore SW059
             state.health = Mathf.Clamp(state.health, 0, 100); visualHealth = -1; ClearExposure();
-            CaptureParent(); CheckOpened(); RefreshAppearance();
+            CaptureParent(); CheckOpened(); RefreshAppearance(); appearanceTimer = appearanceLag;
         }
         internal void CaptureParent()
         {
@@ -473,6 +480,7 @@ namespace EconomyOverhaul
         private void UpdateExposure()
         {
             if (moved && !leftRechecked && Time.time - leftAt > 2) { leftRechecked = true; CoverEvents.Recheck(left); }
+            if (settled && (Time.frameCount + poseFrame) % PoseEvery != 0) return;
             var boat = item.currentActualBoat;
             var position = boat ? boat.InverseTransformPoint(transform.position) : Real(transform.position);
             var rotation = boat ? Quaternion.Inverse(boat.rotation) * transform.rotation : transform.rotation;
@@ -627,13 +635,17 @@ namespace EconomyOverhaul
                 stainTimer %= CargoStainHistory.UpdateSeconds;
                 if (history != null && history.Flush()) visualHealth = -1;
             }
-            RefreshHint();
+            bool looked = item && item.IsLookedAt();
+            if (looked) RefreshHint();
             appearanceTimer += Time.unscaledDeltaTime;
             float targetHealth = Settings.WaterEnabled && !WaterOff ? state.health : 100;
             if (appearanceTimer >= .35f || visualHealth >= 0 && Math.Abs(visualHealth - targetHealth) >= .1f || visualWaterEnabled != Settings.WaterEnabled)
+            {
+                if (!looked) RefreshHint();
                 RefreshAppearance();
+            }
             if (!Settings.WaterEnabled || !Placed) Wetting = Drying = false;
-            if ((Wetting || Drying) && item.IsLookedAt()) WetOutline.Want(Wetting);
+            if ((Wetting || Drying) && looked) WetOutline.Want(Wetting);
             if (!Settings.WaterEnabled) { ResetConditionClock(); return; }
             if (!Placed || GameState.loadingBoatLocalItems || GameState.loadingScenes != 0) { ResetConditionClock(); return; }
             if (coverRecheckAt != 0 && Time.frameCount >= coverRecheckAt && state.exposure != 0) { coverRecheckAt = 0; ScanCover(full: true); }
@@ -642,10 +654,11 @@ namespace EconomyOverhaul
             if (WaterOff) { Wetting = Drying = false; ResetConditionClock(); return; }
             if (WaterHold.Active) { Wetting = Drying = false; ResetConditionClock(); return; }
             bool loose = !item.currentActualBoat;
-            Bounds b = loose ? Bounds() : default;
-            float depth = loose ? WaterDepth(b) : 0;
             conditionHours += (double)Time.deltaTime * Mathf.Max(0, Sun.sun.timescale);
             timer += Time.deltaTime;
+            bool sample = loose && timer >= UpdateSeconds - SeaLead;
+            Bounds b = sample ? Bounds() : default;
+            float depth = sample ? WaterDepth(b) : 0;
             if (timer < UpdateSeconds) return;
             double elapsedHours = conditionHours; conditionHours = 0; timer = 0;
             var boat = item.currentActualBoat;
@@ -710,6 +723,8 @@ namespace EconomyOverhaul
             if (state == null) return;
             appearanceTimer = 0;
             float health = Settings.WaterEnabled && !WaterOff ? state.health : 100;
+            if (health >= 100 && appearance.Count == 0 && sourceParts != null && partsCount == transform.hierarchyCount && !(state.impact > 0 && FragileNow()))
+            { visualHealth = 100; visualWaterEnabled = Settings.WaterEnabled; return; }
             var sources = SourceRenderers();
             int grain = state.impact > 0 && FragileNow() ? CargoStainMaterial.CrackGrain(sources) : -1;
             var cracks = grain >= 0 ? CargoStainMaterial.CrackTexture() : null;
@@ -769,8 +784,16 @@ namespace EconomyOverhaul
         }
         private MeshRenderer[] SourceRenderers()
         {
-            return GetComponentsInChildren<MeshRenderer>(true)
-                .Where(r => r && r.GetComponentInParent<ShipItem>() == item && Own(r) && Opaque(r)).ToArray();
+            GetComponentsInChildren(true, partsFound); partsKept.Clear();
+            for (int i = 0; i < partsFound.Count; i++) { var r = partsFound[i]; if (r && r.GetComponentInParent<ShipItem>() == item && Own(r) && Opaque(r)) partsKept.Add(r); }
+            partsCount = transform.hierarchyCount;
+            if (sourceParts != null && sourceParts.Length == partsKept.Count)
+            {
+                bool same = true;
+                for (int i = 0; i < partsKept.Count && same; i++) same = sourceParts[i] == partsKept[i];
+                if (same) return sourceParts;
+            }
+            return sourceParts = partsKept.ToArray();
         }
         private HashSet<string> ownParts;
         internal const int WetQueue = 1999;
@@ -783,7 +806,10 @@ namespace EconomyOverhaul
                 var prefab = save && directory != null && save.prefabIndex >= 0 && save.prefabIndex < directory.Length ? directory[save.prefabIndex] : null;
                 if (prefab) foreach (var part in prefab.GetComponentsInChildren<MeshRenderer>(true)) ownParts.Add(PartPath(prefab.transform, part.transform));
             }
-            return ownParts.Count == 0 || ownParts.Contains(PartPath(transform, r.transform));
+            if (ownParts.Count == 0) return true;
+            if (ownCache == null) ownCache = new Dictionary<MeshRenderer, bool>();
+            if (!ownCache.TryGetValue(r, out bool own)) ownCache[r] = own = ownParts.Contains(PartPath(transform, r.transform));
+            return own;
         }
         private static string PartPath(Transform root, Transform part)
         {
@@ -792,8 +818,16 @@ namespace EconomyOverhaul
         }
         private bool Opaque(MeshRenderer r)
         {
-            var bound = appearance.Find(b => b.renderer == r);
-            return (bound != null ? bound.originals : r.sharedMaterials).All(m => !m || m.renderQueue <= 2000);
+            for (int n = 0; n < appearance.Count; n++)
+            {
+                if (appearance[n].renderer != r) continue;
+                var originals = appearance[n].originals;
+                for (int i = 0; i < originals.Length; i++) if (originals[i] && originals[i].renderQueue > 2000) return false;
+                return true;
+            }
+            r.GetSharedMaterials(partMaterials);
+            for (int i = 0; i < partMaterials.Count; i++) if (partMaterials[i] && partMaterials[i].renderQueue > 2000) return false;
+            return true;
         }
         private bool BindingsMatch(MeshRenderer[] sources)
         {
@@ -804,9 +838,9 @@ namespace EconomyOverhaul
                 if (!binding.renderer || binding.renderer != r) return false;
                 var filter = r.GetComponent<MeshFilter>(); Mesh mesh = filter ? filter.sharedMesh : null;
                 if (binding.mesh != mesh) return false;
-                var current = r.sharedMaterials;
-                if (current.Length != binding.owned.Length) return false;
-                for (int i = 0; i < current.Length; i++) if (current[i] != binding.owned[i]) return false;
+                r.GetSharedMaterials(partMaterials);
+                if (partMaterials.Count != binding.owned.Length) return false;
+                for (int i = 0; i < partMaterials.Count; i++) if (partMaterials[i] != binding.owned[i]) return false;
             }
             return true;
         }
@@ -1004,7 +1038,7 @@ namespace EconomyOverhaul
     {
         static void Postfix(SaveablePrefab __instance)
         {
-            while (World.Cargo.ContainsKey(__instance.instanceId) || World.Removed.Contains(__instance.instanceId) || CargoCondition.Delivered(__instance.instanceId))
+            while (World.Cargo.ContainsKey(__instance.instanceId) || World.Removed.Contains(__instance.instanceId) || CargoCondition.Delivered(__instance.instanceId) || WoodEntry.WoodCuts.Recorded(__instance.instanceId))
             {
                 int id = UnityEngine.Random.Range(1, int.MaxValue);
                 if (SaveablePrefab.existingInstanceIds == null || !SaveablePrefab.existingInstanceIds.Contains(id)) __instance.instanceId = id;
@@ -1689,7 +1723,6 @@ namespace EconomyOverhaul
 
         internal struct Stock { internal string port; internal int scene; internal string area; internal Vector3 areaInRoot, local; internal Quaternion turn; }
         internal static readonly Stock[] Stocks = {
-            new Stock { port = "Gold Rock City", scene = 1, area = "shop (9)", areaInRoot = new Vector3(1542.870f, 8.400f, -381.341f), local = new Vector3(-0.32497197f, -0.21141014f, 0.27143425f), turn = new Quaternion(-0.09504408f, -0.6795426f, -0.0894634947f, 0.7219314f) },
             new Stock { port = "Gold Rock City", scene = 1, area = "shop (13)", areaInRoot = new Vector3(1539.370f, 8.400f, -383.810f), local = new Vector3(-0.32444f, -0.2114058f, -0.0764008f), turn = new Quaternion(-0.09504408f, -0.6795426f, -0.0894634947f, 0.7219314f) },
             new Stock { port = "Al'Nilem", scene = 2, area = "shop area (3)", areaInRoot = new Vector3(269.461f, 15.300f, 54.128f), local = new Vector3(-0.1670038f, -0.2798886f, -0.367811561f), turn = new Quaternion(0.08897021f, 0.725439847f, 0.09550597f, -0.675795853f) },
             new Stock { port = "Neverdin", scene = 3, area = "shop area (2)", areaInRoot = new Vector3(1.060f, 15.350f, 7.100f), local = new Vector3(-0.0324442275f, -0.3643311f, -0.199857071f), turn = new Quaternion(0.479126215f, -0.520036638f, -0.520036638f, -0.479126215f) },
@@ -2312,13 +2345,14 @@ namespace EconomyOverhaul
             var frame = onShip ? root.parent : null; var walk = frame ? Tarps.Link(frame)?.walkCollider : null;
             if (onShip && !walk) return lines;
             WoodEntry.WoodPoles.Live.RemoveWhere(x => !x);
-            foreach (var pole in WoodEntry.WoodPoles.Live) { if (pole == leaving) continue; var line = PoleLine(pole, root, frame, walk, corners); if (line != null) lines.Add(line.Value); }
+            foreach (var pole in WoodEntry.WoodPoles.Live) { if (pole == leaving) continue; PoleLine(pole, root, frame, walk, corners, lines); }
             return lines;
         }
-        private static (Vector3 a, Vector3 b)? PoleLine(ShipItem pole, Transform root, Transform frame, Transform walk, Vector3[] corners)
+        private static readonly List<Vector3> bentLine = new List<Vector3>();
+        private static int PoleLine(ShipItem pole, Transform root, Transform frame, Transform walk, Vector3[] corners, List<(Vector3 a, Vector3 b)> into)
         {
             bool onShip = frame;
-            if (!pole || !pole.sold || !pole.nailed || WoodEntry.PoleCarry.Riding(pole) || !pole.itemRigidbodyC || (onShip ? pole.currentActualBoat != frame : pole.currentActualBoat)) return null;
+            if (!pole || !pole.sold || !pole.nailed || WoodEntry.PoleCarry.Riding(pole) || !pole.itemRigidbodyC || (onShip ? pole.currentActualBoat != frame : pole.currentActualBoat)) return 0;
             var body = pole.itemRigidbodyC.transform;
             if (corners != null)
             {
@@ -2326,11 +2360,14 @@ namespace EconomyOverhaul
                 foreach (var k in corners)
                 {
                     var p = root.TransformPoint(k); if (onShip) p = walk.TransformPoint(frame.InverseTransformPoint(p));
-                    if (colliders.Any(x => (Tarps.Closest(x, p) - p).sqrMagnitude <= Tarps.OnItem * Tarps.OnItem)) return null;
+                    if (colliders.Any(x => (Tarps.Closest(x, p) - p).sqrMagnitude <= Tarps.OnItem * Tarps.OnItem)) return 0;
                 }
             }
             Vector3 Mapped(Vector3 p) => root.InverseTransformPoint(onShip ? frame.TransformPoint(walk.InverseTransformPoint(p)) : p);
-            return (Mapped(body.position), Mapped(body.position - body.forward * WoodEntry.WoodPoles.Length(pole)));
+            float length = WoodEntry.WoodPoles.Length(pole);
+            if (!WoodEntry.WoodCuts.PoleCurve(pole, length, bentLine)) { into.Add((Mapped(body.position), Mapped(body.position - body.forward * length))); return 1; }
+            for (int i = 0; i + 1 < bentLine.Count; i++) into.Add((Mapped(body.TransformPoint(bentLine[i])), Mapped(body.TransformPoint(bentLine[i + 1]))));
+            return bentLine.Count - 1;
         }
         internal static Tarp Reshape(Tarp old, ShipItem leaving = null)
         {
@@ -2340,6 +2377,7 @@ namespace EconomyOverhaul
             UnityEngine.Object.Destroy(old.gameObject);
             return fresh;
         }
+        private static readonly List<(Vector3 a, Vector3 b)> mineLines = new List<(Vector3 a, Vector3 b)>();
         internal static int PoleMoved(ShipItem pole, bool leaving)
         {
             if (!Tarps.Registered || !WoodEntry.WoodPoles.Registered || !pole || Tarps.Unloading(pole)) return 0;
@@ -2350,8 +2388,8 @@ namespace EconomyOverhaul
                 var frame = tarp.onShip ? tarp.transform.parent : null; var walk = frame ? Tarps.Link(frame)?.walkCollider : null;
                 if (tarp.onShip ? !walk || pole.currentActualBoat != frame : pole.currentActualBoat) continue;
                 var plan = TarpShapes.Plan(tarp.corners, tarp.transform.parent.InverseTransformDirection(Vector3.down), PoleLines(tarp.transform, tarp.onShip, tarp.corners, leaving ? pole : null));
-                var mine = leaving ? null : PoleLine(pole, tarp.transform, frame, walk, null)?.b;
-                if (mine != null && plan.tallTops.Any(t => (t - mine.Value).sqrMagnitude < 1e-4f)) tall = true;
+                mineLines.Clear(); if (!leaving) PoleLine(pole, tarp.transform, frame, walk, null, mineLines);
+                if (mineLines.Any(m => plan.tallTops.Any(t => (t - m.b).sqrMagnitude < 1e-4f))) tall = true;
                 if (plan.heldTops.Count == tarp.layout.heldTops.Count && plan.heldTops.All(t => tarp.layout.heldTops.Any(o => (o - t).sqrMagnitude < 1e-4f))) continue;
                 Reshape(tarp, leaving ? pole : null); reshaped++;
             }

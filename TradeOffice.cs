@@ -30,13 +30,55 @@ namespace EconomyOverhaul
             "Aim at where clerk stand. Left click" + (place != null ? " or " + place : "") + " to place. " +
             (turnLeft != null && turnRight != null ? turnLeft + "/" + turnRight + " to rotate. " : turnLeft != null ? turnLeft + " to rotate. " : turnRight != null ? turnRight + " to rotate. " : "") +
             "Right click" + (cancel != null ? " or " + cancel : "") + " to cancel.";
-        public const int TreasuryPrice = 100, ClerkPrice = 50, CartPrice = 100, CooperationPrice = 500, CrewPrice = 100, FleetPrice = 200, ItemsPrice = 500;
-        public const int WharfPrice = 1500;
+        public static readonly string[][] ClerkGreetings = {
+            new[] {
+                "Boss, thank the winds you are here. The fleet is close to open revolt over its contracts. Will you hear the news?",
+                "Boss. I will be plain: your traders are furious, and I fear for the ships. Shall I report?",
+                "At last, Boss. The traders curse this office in every tavern, and I cannot calm them. Shall I report?",
+                "Boss, the office is in trouble. The fleet's anger grows by the day, and letters will not mend it. Shall I go on?",
+                "Welcome back, Boss, though the quay will not say the same. The traders want new terms, and soon. Shall I report?",
+                "Boss. I have kept the books, but I cannot keep the peace. The traders have had enough. Shall I report?" },
+            new[] {
+                "Good day, Boss. The books are in order, but I hear grumbling on the quay about the contracts. Shall I report?",
+                "Welcome back, Boss. I must tell you the traders are not happy with their terms. Shall I report the rest?",
+                "Boss. Complaints about pay have reached my desk more than once this week. Would you hear the news?",
+                "At your service, Boss. The fleet sails, though with long faces and light purses. Shall I report?",
+                "Boss, a word of caution: the traders mutter that this office takes too much. Shall I go on?",
+                "Good to see you, Boss. The traders' patience is wearing thin. I would look at their contracts soon. Shall I report?" },
+            new[] {
+                "Good day, Boss. The books are in order. The traders do their work and say little. Shall I report?",
+                "Welcome back, Boss. Nothing to complain of, nothing to celebrate. The fleet sails. Shall I report?",
+                "Boss. The traders are content enough, though none would call their terms generous. Would you hear the news?",
+                "At your service, Boss. The fleet keeps to its routes and its contracts. Shall I report?",
+                "Good to see you, Boss. The office runs, and the traders have no strong word either way. Shall I go on?",
+                "Boss. All is in order. A better trader contract would improve the fleet's spirits. Shall I report?" },
+            new[] {
+                "Good day, Boss. The books are in order and the office is at your service. Shall I report?",
+                "Welcome back, Boss. The ledgers are balanced and I have kept watch on the harbour. Shall I report?",
+                "Ah, Boss! I have letters from the morning tide and news from the quay. Would you hear it?",
+                "At your service, Boss. Nothing has left this harbour without me noting it. Shall I report?",
+                "Good to see you, Boss. The office runs smoothly, and I have news of ships and markets. Shall I go on?",
+                "Boss, a pleasure. The clerks of the other offices keep me well informed. Shall I report?" } };
+        public static string[] ClerkGreetingsOf(int stage) => ClerkGreetings[stage < 0 || stage >= StageHappy ? StageHappy : stage];
+        public static int ClerkStage(int sum, int count) => count > 0 ? StageOf(sum / count, false) : -1;
+        public const string ClerkWarnReply = "I'll see to it.";
+        public static string ClerkWarnOne(string trader, string ship, string port, bool woman) =>
+            "Urgent news first, Boss: " + trader + " of the " + ship + " has stopped trading and lies at " + port + ". " + (woman ? "She" : "He") + " demands new terms, and " + (woman ? "her" : "his") +
+            " temper grows worse by the day. See to " + TraderHim(woman) + " at the office's papers before " + TraderHe(woman) + " sails off with the ship.";
+        public static string ClerkWarnMany(int count, string list) =>
+            "Urgent news first, Boss: " + count + " of your traders have stopped trading and demand new terms: " + list + ". Their tempers grow worse by the day. See to them before a ship is lost.";
+        public const int TreasuryPrice = 100, ClerkPrice = 50, CartPrice = 100, CooperationPrice = 500, CrewPrice = 100, FleetPrice = 500, ItemsPrice = 500;
+        public const int WharfPrice = 1500, DevelopmentPrice = 1000;
         public static bool WharfHouse(int house) => Content.House(house)?.Wharf != null;
         public static int FleetLeavePay(int hullPrice, bool kept) => kept ? 0 : (int)Math.Floor(hullPrice * .8);
         public static readonly double ClerkSalaryValue = 1 / MarketEntry.FxRules.Gold;
         public static int ClerkSalary(double dailyRate) => Math.Max(1, (int)Math.Round(ClerkSalaryValue * dailyRate));
         public const int ClerkOwedDays = 30;
+        public const int ClerkAnew = -1;
+        public static bool ClerkAsDude(int saved) => saved >= 0;
+        public static int ClerkSaved(int pick) => -2 - pick;
+        public static int ClerkPicked(int saved) => saved <= -2 ? -2 - saved : -1;
+        public static int ClerkKept(int saved) => saved > 0 ? saved - 1 : ClerkPicked(saved);
         public static bool OfficeAbsent(bool inStock, float production) => !inStock && !(production > 0f);
         public static string Tally(string tally, int index, int add)
         {
@@ -44,19 +86,23 @@ namespace EconomyOverhaul
             var ic = System.Globalization.CultureInfo.InvariantCulture;
             return string.Join(" ", d.Select(kv => kv.Key.ToString(ic) + ":" + kv.Value.ToString(ic)).ToArray());
         }
+        public const double WharfUpkeep = .5;
         public static bool WharfBerthFor(bool fleetShip, int destination, int origin, int port, IEnumerable<int> wharfPorts) =>
             fleetShip && destination < 0 && origin == port && port >= 0 && wharfPorts != null && wharfPorts.Contains(port);
         internal static readonly string[] WharfFreeLines = { "hull cleaning", "hull repair", "sail repair", "shipyard fee", "paint frame", "paint hull", "paint cabin", "paint roof", "paint masts" };
-        public static int FreeAtWharf(IList<string> lines, IList<string[]> changed = null)
+        internal static readonly string[] CouncilYardLines = { "hull cleaning", "hull repair", "sail repair" };
+        public static int FreeAtWharf(IList<string> lines, IList<string[]> changed = null) => CutLines(lines, WharfFreeLines, 1, changed, out _);
+        public static int CutLines(IList<string> lines, IList<string> names, double part, IList<string[]> changed, out int whole)
         {
-            int off = 0;
+            int off = 0; whole = 0;
             for (int i = 0; lines != null && i < lines.Count; i++)
             {
                 string line = lines[i]; int c = line != null ? line.IndexOf(": ", StringComparison.Ordinal) : -1;
-                if (c <= 0 || Array.IndexOf(WharfFreeLines, line.Substring(c + 2)) < 0) continue;
-                if (!int.TryParse(line.Substring(0, c), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n) || n == 0) continue;
-                string free = "0: " + line.Substring(c + 2);
-                off += n; lines[i] = free; changed?.Add(new[] { line, free });
+                if (c <= 0 || !int.TryParse(line.Substring(0, c), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n)) continue;
+                whole += n; if (n == 0 || names.IndexOf(line.Substring(c + 2)) < 0) continue;
+                int left = n - (int)Math.Round(n * Math.Max(0, Math.Min(1, part))); if (left == n) continue;
+                string free = left.ToString(System.Globalization.CultureInfo.InvariantCulture) + ": " + line.Substring(c + 2);
+                off += n - left; lines[i] = free; changed?.Add(new[] { line, free });
             }
             return off;
         }
@@ -77,6 +123,114 @@ namespace EconomyOverhaul
             count = 0; int best = -1;
             foreach (var kv in ReadTally(tally)) if (kv.Value > count) { count = kv.Value; best = kv.Key; }
             return best;
+        }
+        public const int SumDays = 30;
+        private static int SumSlot(int day, int window) => (day % window + window) % window;
+        private static int SumClamp(long v) => (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, v));
+        public static void SumRoll(int[] sums, int at, int last, int day, int window = SumDays)
+        {
+            for (int d = last + 1; d <= day && d <= last + window; d++) sums[at + SumSlot(d, window)] = 0;
+        }
+        public static void SumAdd(int[] sums, int at, int day, double value, int window = SumDays) => sums[at + SumSlot(day, window)] = SumClamp(sums[at + SumSlot(day, window)] + (long)Math.Round(value));
+        public static int SumRead(int[] sums, int at, int last, int today, int window = SumDays)
+        {
+            if (sums == null || at < 0 || at + window > sums.Length) return 0;
+            long sum = 0;
+            for (int d = Math.Max(today, last) - window + 1; d <= Math.Min(today, last); d++) sum += sums[at + SumSlot(d, window)];
+            return SumClamp(sum);
+        }
+        public static int SumDaysFrom(int from, int today) => Math.Max(1, Math.Min(SumDays, today - from + 1));
+        internal static int OfficeTripProfit(int coins, float share) => share > 0 ? (int)Math.Round(coins / (double)share) : coins;
+        public const int TripNumbers = 33, TripProfit = 0, TripWage = 1, TripCrew = 2, TripSupplies = 3, TripUpkeep = 4, TripDues = 5, TripHours = 6, TripEvent = 7, TripEventCoins = 8, TripEventCrates = 9,
+            TripFrom = 10, TripSoldIn = 11, TripCut = 12, TripKept = 13, TripWageDays = 14, TripPromised = 15, TripOpinion = 16, TripOpinionDeal = 17, TripOpinionLoad = 18, TripExperience = 19,
+            TripOpinionTrip = 20, TripOpinionDebt = 21, TripOpinionUnpaid = 22, TripOpinionWaited = 23, TripOpinionCompany = 24, TripOpinionTalk = 25, TripOpinionHeld = 26, TripOpinionFade = 27,
+            TripOpinionOmen = 28, TripOpinionRest = 29, TripLoad = 30, TripOpinionCosts = 31, TripTypical = 32, TripGoodFields = 4;
+        private static bool TripSigned(int k) => k == TripProfit || k >= TripOpinion && k <= TripOpinionLoad || k >= TripOpinionTrip && k <= TripOpinionRest || k == TripOpinionCosts;
+        private static uint TripCode(int k, int v) => TripSigned(k) ? (uint)((v << 1) ^ (v >> 31)) : k == TripHours ? (uint)(v + 1) : (uint)v;
+        private static int TripValue(int k, uint u) => TripSigned(k) ? (int)(u >> 1) ^ -(int)(u & 1) : k == TripHours ? (int)u - 1 : (int)u;
+        public static int TripDefault(int k) => k == TripHours ? -1 : 0;
+        private static int VarSize(uint u) { int n = 1; while (u >= 0x80) { u >>= 7; n++; } return n; }
+        private static int VarPut(byte[] b, int at, uint u) { while (u >= 0x80) { b[at++] = (byte)(u | 0x80); u >>= 7; } b[at++] = (byte)u; return at; }
+        private static uint VarGet(byte[] b, ref int at)
+        {
+            uint u = 0;
+            for (int shift = 0; at < b.Length && shift < 35; shift += 7) { byte x = b[at++]; u |= (uint)(x & 0x7F) << shift; if (x < 0x80) return u; }
+            at = b.Length + 1; return 0;
+        }
+        private static int TripSkip(byte[] log, int at)
+        {
+            uint n = VarGet(log, ref at);
+            for (uint k = 0; k < n && at <= log.Length; k++) VarGet(log, ref at);
+            uint g = at <= log.Length ? VarGet(log, ref at) : 0;
+            for (uint k = 0; k < g && at <= log.Length; k++) for (int f = 0; f < TripGoodFields; f++) VarGet(log, ref at);
+            return at <= log.Length ? at : -1;
+        }
+        public static byte[] TripRecord(int[] numbers, int[] good, int[] crates, int[] cost, int[] sales)
+        {
+            int n = numbers?.Length ?? 0, g = good?.Length ?? 0;
+            int[] order = g == 0 ? Array.Empty<int>() : Enumerable.Range(0, g).OrderByDescending(k => crates[k]).ThenByDescending(k => sales[k]).ThenBy(k => good[k]).ToArray();
+            int size = VarSize((uint)n) + VarSize((uint)g);
+            for (int k = 0; k < n; k++) size += VarSize(TripCode(k, numbers[k]));
+            foreach (int k in order) size += VarSize((uint)good[k]) + VarSize((uint)crates[k]) + VarSize((uint)(cost[k] + 1)) + VarSize((uint)sales[k]);
+            var r = new byte[size]; int at = VarPut(r, 0, (uint)n);
+            for (int k = 0; k < n; k++) at = VarPut(r, at, TripCode(k, numbers[k]));
+            at = VarPut(r, at, (uint)g);
+            foreach (int k in order) { at = VarPut(r, at, (uint)good[k]); at = VarPut(r, at, (uint)crates[k]); at = VarPut(r, at, (uint)(cost[k] + 1)); at = VarPut(r, at, (uint)sales[k]); }
+            return r;
+        }
+        public static byte[] TripLogged(byte[] log, byte[] record, int keep)
+        {
+            int end = 0;
+            for (int kept = 0; log != null && kept < keep - 1 && end < log.Length; kept++) { int next = TripSkip(log, end); if (next < 0) break; end = next; }
+            var r = new byte[record.Length + end];
+            Array.Copy(record, r, record.Length); if (end > 0) Array.Copy(log, 0, r, record.Length, end);
+            return r;
+        }
+        public static int TripAt(byte[] log, int r)
+        {
+            if (log == null || r < 0) return -1;
+            int at = 0;
+            for (int k = 0; k < r && at >= 0 && at < log.Length; k++) at = TripSkip(log, at);
+            return at >= 0 && at < log.Length && TripSkip(log, at) >= 0 ? at : -1;
+        }
+        public static int TripCount(byte[] log)
+        {
+            int n = 0, at = 0;
+            while (log != null && at >= 0 && at < log.Length) { at = TripSkip(log, at); if (at >= 0) n++; }
+            return n;
+        }
+        public static int TripNumberCount(byte[] log, int r)
+        {
+            int at = TripAt(log, r); if (at < 0) return 0;
+            uint n = VarGet(log, ref at); return at <= log.Length ? (int)Math.Min(n, int.MaxValue) : 0;
+        }
+        public static int TripNumber(byte[] log, int r, int k)
+        {
+            int at = TripAt(log, r); if (at < 0 || k < 0) return TripDefault(k);
+            uint n = VarGet(log, ref at); if (at > log.Length || (uint)k >= n) return TripDefault(k);
+            for (int j = 0; j < k; j++) VarGet(log, ref at);
+            uint u = VarGet(log, ref at);
+            return at <= log.Length ? TripValue(k, u) : TripDefault(k);
+        }
+        private static int TripGoodsAt(byte[] log, int r, out uint goods)
+        {
+            goods = 0; int at = TripAt(log, r); if (at < 0) return -1;
+            uint n = VarGet(log, ref at);
+            for (uint k = 0; k < n && at <= log.Length; k++) VarGet(log, ref at);
+            if (at <= log.Length) goods = VarGet(log, ref at);
+            if (at > log.Length) { goods = 0; return -1; }
+            return at;
+        }
+        public static int TripGoods(byte[] log, int r) { TripGoodsAt(log, r, out uint goods); return (int)Math.Min(goods, int.MaxValue); }
+        public static bool TripGood(byte[] log, int r, int g, out int good, out int crates, out int cost, out int sales)
+        {
+            good = -1; crates = 0; cost = -1; sales = 0;
+            int at = TripGoodsAt(log, r, out uint goods); if (at < 0 || g < 0 || (uint)g >= goods) return false;
+            for (int k = 0; k < g * TripGoodFields; k++) VarGet(log, ref at);
+            uint a = VarGet(log, ref at), b = VarGet(log, ref at), c = VarGet(log, ref at), d = VarGet(log, ref at);
+            if (at > log.Length) return false;
+            good = (int)a; crates = (int)b; cost = (int)c - 1; sales = (int)d;
+            return true;
         }
         public static FxExchange FlatExchange(double[] smooth, double[] live, int sold, int bought, int amount, bool requestBuy)
         {
@@ -242,6 +396,73 @@ namespace EconomyOverhaul
         internal static class Office
         {
             internal static void Bankruptcy(int region) => global::EconomyOverhaul.Office.Bankruptcy(region);
+            internal static OfficeState State => global::EconomyOverhaul.Office.State;
+            internal static int Region(int house) => global::EconomyOverhaul.Office.Region(house);
+            internal static int HouseAt(Port port) => global::EconomyOverhaul.Office.HouseAt(port);
+            internal static PurchasableBoat HouseBoat(int house) => global::EconomyOverhaul.Office.HouseBoat(house);
+            internal static bool Any => global::EconomyOverhaul.Office.Any;
+            internal static bool Enabled => global::EconomyOverhaul.Office.Enabled;
+            internal static bool Live(int house) => global::EconomyOverhaul.Office.Live(house);
+            internal static bool Has(int house, OfficeUpgrade u) => global::EconomyOverhaul.Office.Has(house, u);
+            internal static bool Working(int house, OfficeUpgrade u) => global::EconomyOverhaul.Office.Working(house, u);
+            internal static int Wages(int house) => global::EconomyOverhaul.Office.Wages(house);
+            internal static int[] Houses => global::EconomyOverhaul.Office.Houses;
+            internal static int Bits(int house) => global::EconomyOverhaul.Office.Bits(house);
+            internal static int Coin(int house) => global::EconomyOverhaul.Office.Coin(house);
+            internal static string Name(int house) => global::EconomyOverhaul.Office.Name(house);
+            internal static global::EconomyOverhaul.Office.UpgradeInfo[] ListedAt(int house) => global::EconomyOverhaul.Office.ListedAt(house);
+            internal static string UpgradeRefusal(int house, OfficeUpgrade u) => global::EconomyOverhaul.Office.UpgradeRefusal(house, u);
+            internal static bool Buy(int house, OfficeUpgrade u) => global::EconomyOverhaul.Office.Buy(house, u);
+            internal static int DevelopPrice(int house, int port) => global::EconomyOverhaul.Office.DevelopPrice(house, port);
+            internal static string DevelopRefusal(int house, int port) => global::EconomyOverhaul.Office.DevelopRefusal(house, port);
+            internal static bool Develop(int house, int port) => global::EconomyOverhaul.Office.Develop(house, port);
+            internal static int Salary(int house) => global::EconomyOverhaul.Office.Salary(house);
+            internal static int OwedDays(int house) => global::EconomyOverhaul.Office.OwedDays(house);
+            internal static string PayWages(int house) => global::EconomyOverhaul.Office.PayWages(house);
+            internal static int ClerkFunds(int house) => global::EconomyOverhaul.Office.ClerkFunds(house);
+            internal static int Treasury(int region, int coin) => global::EconomyOverhaul.Office.Treasury(region, coin);
+            internal static int TreasuryRegions => global::EconomyOverhaul.Office.TreasuryRegions;
+            internal static int TreasuryAt(int[] a, int region, int coin) => global::EconomyOverhaul.Office.TreasuryAt(a, region, coin);
+            internal static string Move(int house, int coin, int amount, bool deposit) => global::EconomyOverhaul.Office.Move(house, coin, amount, deposit);
+        }
+        internal static class OfficeCrew
+        {
+            internal static bool Available => global::EconomyOverhaul.OfficeCrew.Available;
+            internal static string[] RoleNames => global::EconomyOverhaul.OfficeCrew.RoleNames;
+            internal static string[] AbilityNames => global::EconomyOverhaul.OfficeCrew.AbilityNames;
+            internal static int Period => global::EconomyOverhaul.OfficeCrew.Period;
+            internal static List<global::EconomyOverhaul.OfficeCrew.Candidate> Candidates(int house) => global::EconomyOverhaul.OfficeCrew.Candidates(house);
+            internal static string Refusal(int house, global::EconomyOverhaul.OfficeCrew.Candidate c) => global::EconomyOverhaul.OfficeCrew.Refusal(house, c);
+            internal static bool Hire(int house, global::EconomyOverhaul.OfficeCrew.Candidate c) => global::EconomyOverhaul.OfficeCrew.Hire(house, c);
+            internal static int Beds() => global::EconomyOverhaul.OfficeCrew.Beds();
+            internal static string[] Aboard(out int salary, out int shares) => global::EconomyOverhaul.OfficeCrew.Aboard(out salary, out shares);
+        }
+        internal static class OfficeSites
+        {
+            internal static OfficeSite Site(int house) => global::EconomyOverhaul.OfficeSites.Site(house);
+        }
+        internal static class ClerkPlacer
+        {
+            internal static void Begin(OfficeSite s, GoPointerButton from = null) => global::EconomyOverhaul.ClerkPlacer.Begin(s, from);
+        }
+        internal static class ClerkLook
+        {
+            internal static bool Available => global::EconomyOverhaul.ClerkLook.Available;
+            internal static string Edit(OfficeSite s) => global::EconomyOverhaul.ClerkLook.Edit(s);
+            internal static string EditKeeper(int house) => global::EconomyOverhaul.ClerkLook.EditKeeper(house);
+        }
+        internal static class OfficeRecords
+        {
+            internal static string[] Names => global::EconomyOverhaul.OfficeRecords.Names;
+            internal static List<global::EconomyOverhaul.OfficeRecords.Record> Of(int region) => global::EconomyOverhaul.OfficeRecords.Of(region);
+            internal static bool Daily(int region, out double shares, out double wages, out double clerk) => global::EconomyOverhaul.OfficeRecords.Daily(region, out shares, out wages, out clerk);
+            internal static double DailyCouncil(int region) => global::EconomyOverhaul.OfficeRecords.DailyCouncil(region);
+            internal static void Add(int house, RecordKind kind, int coin, long amount) => global::EconomyOverhaul.OfficeRecords.Add(house, kind, coin, amount);
+        }
+        internal static class OfficeItemsPage
+        {
+            internal static void Open(int h, int k = 0) => global::EconomyOverhaul.OfficeItemsPage.Open(h, k);
+            internal static void Close() => global::EconomyOverhaul.OfficeItemsPage.Close();
         }
         internal static class OfficeBook
         {
@@ -263,13 +484,99 @@ namespace EconomyOverhaul
             internal static bool WharfBerth(BoatState b, int port) => global::EconomyOverhaul.OfficeFleet.WharfBerth(b, port);
             internal static bool Held(BoatState b) => global::EconomyOverhaul.OfficeFleet.Held(b);
             internal static void Trade(BoatState b, int currency, double coins, bool buying, int good = -1) => global::EconomyOverhaul.OfficeFleet.Trade(b, currency, coins, buying, good);
-            internal static void Arrived(BoatState b, int saleCurrency) => global::EconomyOverhaul.OfficeFleet.Arrived(b, saleCurrency);
+            internal static void Arrived(BoatState b, int saleCurrency, double hour) => global::EconomyOverhaul.OfficeFleet.Arrived(b, saleCurrency, hour);
+            internal static double Budget(BoatState b) => global::EconomyOverhaul.OfficeFleet.Budget(b);
+            internal static bool Pay(BoatState b, int currency, double coins) => global::EconomyOverhaul.OfficeFleet.Pay(b, currency, coins);
+            internal static void Refused(BoatState b, double hour) => global::EconomyOverhaul.OfficeFleet.Refused(b, hour);
+            internal static void Departed(BoatState b, double hour) => global::EconomyOverhaul.OfficeFleet.Departed(b, hour);
+            internal static void Leaves(BoatState b, double hour) => global::EconomyOverhaul.OfficeFleet.Leaves(b, hour);
+            internal static bool Demands(BoatState b, double hour) => global::EconomyOverhaul.OfficeFleet.Demands(b, hour);
+            internal static void LetGo(int i, TraderState was, int kind) => global::EconomyOverhaul.OfficeFleet.LetGo(i, was, kind);
+            internal static void Released(int house, TraderState was, int kind, int skip, string from, int due, int daysLeft) => global::EconomyOverhaul.OfficeFleet.Released(house, was, kind, skip, from, due, daysLeft);
+            internal static void Purse(TraderState t) => global::EconomyOverhaul.OfficeFleet.Purse(t);
+            internal static void Rivals(int i, TraderState t) => global::EconomyOverhaul.OfficeFleet.Rivals(i, t);
+            internal static void Angered(int i, TraderState t) => global::EconomyOverhaul.OfficeFleet.Angered(i, t);
+            internal static void EndStop(TraderState t, double hour) => global::EconomyOverhaul.OfficeFleet.EndStop(t, hour);
+            internal static string Give(int i, int coin, int coins) => global::EconomyOverhaul.OfficeFleet.Give(i, coin, coins);
+            internal static int GiftMost(int i, int coin) => global::EconomyOverhaul.OfficeFleet.GiftMost(i, coin);
+            internal static bool Keeps(int i) => global::EconomyOverhaul.OfficeFleet.Keeps(i);
+            internal static void Effect(int i, TraderState t) => global::EconomyOverhaul.OfficeFleet.Effect(i, t);
+            internal static void Effect(int i, TraderState t, double hour) => global::EconomyOverhaul.OfficeFleet.Effect(i, t, hour);
+            internal static DealOffer Offer(int i, TraderState t, bool hired, int kind, float share, double wage) => global::EconomyOverhaul.OfficeFleet.Offer(i, t, hired, kind, share, wage);
+            internal static void Suggested(FleetSeat x, TraderState t, bool hired, int kind, out float share, out double wage) => global::EconomyOverhaul.OfficeFleet.Suggested(x, t, hired, kind, out share, out wage);
+            internal static double RouteEstimate(int i, int kind) => global::EconomyOverhaul.OfficeFleet.RouteEstimate(i, kind);
+            internal static double CostsDay(int i, int kind) => global::EconomyOverhaul.OfficeFleet.CostsDay(i, kind);
+            internal static bool RouteShape(int i, int kind, out int units, out int weight, out double speed, out double hours) => global::EconomyOverhaul.OfficeFleet.RouteShape(i, kind, out units, out weight, out speed, out hours);
+            internal static float HomeGrowth(int kind, int weight, int hull, TraderState t) => global::EconomyOverhaul.OfficeFleet.HomeGrowth(kind, weight, hull, t);
+            internal static float HomeGrowth(int i, BoatState b, out int region) => global::EconomyOverhaul.OfficeFleet.HomeGrowth(i, b, out region);
+            internal static double RouteEstimate(FleetSeat x, int kind, TraderState t) => global::EconomyOverhaul.OfficeFleet.RouteEstimate(x, kind, t);
+            internal static double CostsDay(FleetSeat x, int kind, TraderState t) => global::EconomyOverhaul.OfficeFleet.CostsDay(x, kind, t);
+            internal static bool RouteShape(FleetSeat x, int kind, TraderState t, out int units, out int weight, out double speed, out double hours) => global::EconomyOverhaul.OfficeFleet.RouteShape(x, kind, t, out units, out weight, out speed, out hours);
+            internal static FleetSeat SeatOf(int i) => global::EconomyOverhaul.OfficeFleet.SeatOf(i);
+            internal static FleetSeat SeatFor(int i, int hull) => global::EconomyOverhaul.OfficeFleet.SeatFor(i, hull);
+            internal static DealOffer Offer(FleetSeat x, TraderState t, bool hired, int kind, float share, double wage) => global::EconomyOverhaul.OfficeFleet.Offer(x, t, hired, kind, share, wage);
+            internal static DealOffer OfferAt(FleetSeat x, TraderState t, bool hired, int kind, float share, double wage, double present) => global::EconomyOverhaul.OfficeFleet.OfferAt(x, t, hired, kind, share, wage, present);
+            internal static string MoveRefusal(int i) => global::EconomyOverhaul.OfficeFleet.MoveRefusal(i);
+            internal static List<StoredHull> Stored(int i) => global::EconomyOverhaul.OfficeFleet.Stored(i);
+            internal static string StoredCheck(StoredHull h) => global::EconomyOverhaul.OfficeFleet.StoredCheck(h);
+            internal static string MoveSign(int i, StoredHull h, int kind, float share, double wage) => global::EconomyOverhaul.OfficeFleet.MoveSign(i, h, kind, share, wage);
+            internal static int LeavePay(int i) => global::EconomyOverhaul.OfficeFleet.LeavePay(i);
+            internal static void Terms(int i) => global::EconomyOverhaul.OfficeFleet.Terms(i);
+            internal static void Migrate(int i) => global::EconomyOverhaul.OfficeFleet.Migrate(i);
+            internal static List<BoatState> Ships => global::EconomyOverhaul.OfficeFleet.Ships;
+            internal const int TripLog = global::EconomyOverhaul.OfficeFleet.TripLog;
+            internal static bool Assigned(int i) => global::EconomyOverhaul.OfficeFleet.Assigned(i);
+            internal static int[] Allowed(int hull) => global::EconomyOverhaul.OfficeFleet.Allowed(hull);
+            internal static int[] Allowed(int hull, TraderState t) => global::EconomyOverhaul.OfficeFleet.Allowed(hull, t);
+            internal static string RouteName(int kind, int region) => global::EconomyOverhaul.OfficeFleet.RouteName(kind, region);
+            internal static string KindName(int i) => global::EconomyOverhaul.OfficeFleet.KindName(i);
+            internal static string KindShort(int i) => global::EconomyOverhaul.OfficeFleet.KindShort(i);
+            internal static string KindRefusal(int i, int kind) => global::EconomyOverhaul.OfficeFleet.KindRefusal(i, kind);
+            internal static string KindRefusal(FleetSeat x, int kind, TraderState t) => global::EconomyOverhaul.OfficeFleet.KindRefusal(x, kind, t);
+            internal static void Dismiss(int i) => global::EconomyOverhaul.OfficeFleet.Dismiss(i);
+            internal static void ChangeCheck() => global::EconomyOverhaul.OfficeFleet.ChangeCheck();
+            internal static string ChangeRefusal(int i) => global::EconomyOverhaul.OfficeFleet.ChangeRefusal(i);
+            internal static string ChangeRefusal(int i, int j) => global::EconomyOverhaul.OfficeFleet.ChangeRefusal(i, j);
+            internal static ChangeOffer Change(int i, int j) => global::EconomyOverhaul.OfficeFleet.Change(i, j);
+            internal static string ChangeSign(int i, int j) => global::EconomyOverhaul.OfficeFleet.ChangeSign(i, j);
+            internal static int ChangePartner(int i) => global::EconomyOverhaul.OfficeFleet.ChangePartner(i);
+            internal static double DaysToSale(int i) => global::EconomyOverhaul.OfficeFleet.DaysToSale(i);
+            internal static string Where(int i, out bool waits) => global::EconomyOverhaul.OfficeFleet.Where(i, out waits);
+            internal static string Place(int i) => global::EconomyOverhaul.OfficeFleet.Place(i);
+            internal static string PortName(int p) => global::EconomyOverhaul.OfficeFleet.PortName(p);
+            internal static string GoodName(int g) => global::EconomyOverhaul.OfficeFleet.GoodName(g);
+            internal static string[] LifeRows(int i) => global::EconomyOverhaul.OfficeFleet.LifeRows(i);
+            internal const int CostParts = global::EconomyOverhaul.OfficeFleet.CostParts;
+            internal static bool Expense(int i, double[] parts) => global::EconomyOverhaul.OfficeFleet.Expense(i, parts);
+            internal static bool TraderDaily(TraderState t, out double profit, out double part, out double wage, out double cost) => global::EconomyOverhaul.OfficeFleet.TraderDaily(t, out profit, out part, out wage, out cost);
+            internal static double Borrowed(TraderState t) => global::EconomyOverhaul.OfficeFleet.Borrowed(t);
+            internal static double Lent(int region) => global::EconomyOverhaul.OfficeFleet.Lent(region);
+            internal static string MostPort(string tally) => global::EconomyOverhaul.OfficeFleet.MostPort(tally);
+            internal static string MostGoods(string tally) => global::EconomyOverhaul.OfficeFleet.MostGoods(tally);
+            internal static string MostRoute(string tally, int region) => global::EconomyOverhaul.OfficeFleet.MostRoute(tally, region);
+            internal static int DaysIn(int i) => global::EconomyOverhaul.OfficeFleet.DaysIn(i);
+            internal static double Gold(int value) => global::EconomyOverhaul.OfficeFleet.Gold(value);
+            internal static bool News(BoatState b) => global::EconomyOverhaul.OfficeFleet.News(b);
+            internal static void LostCrate(BoatState b, int good) => global::EconomyOverhaul.OfficeFleet.LostCrate(b, good);
+            internal static void Soaked(double coins) => global::EconomyOverhaul.OfficeFleet.Soaked(coins);
+            internal static double DailyProfit(int i) => global::EconomyOverhaul.OfficeFleet.DailyProfit(i);
+            internal static bool Best(int i, out int port, out int coin, out int profit) => global::EconomyOverhaul.OfficeFleet.Best(i, out port, out coin, out profit);
+            internal static bool Trip(int i, int r, out int day, out int port, out int good, out int crates, out int coin, out int coins, out int profit) => global::EconomyOverhaul.OfficeFleet.Trip(i, r, out day, out port, out good, out crates, out coin, out coins, out profit);
         }
         internal static class WharfGoods
         {
             internal static bool Delivers(int house) => global::EconomyOverhaul.WharfGoods.Delivers(house);
             internal static bool Place(int house, IslandMarket market, List<Good> goods, out int found) => global::EconomyOverhaul.WharfGoods.Place(house, market, goods, out found);
             internal static IEnumerable<Good> AtPort(IslandMarket market) => global::EconomyOverhaul.WharfGoods.AtPort(market);
+        }
+        internal static class OfficeCarts
+        {
+            internal static CargoCarrier Carrier(int index) => global::EconomyOverhaul.OfficeCarts.Carrier(index);
+            internal static UnityEngine.SceneManagement.Scene IslandScene(int index) => global::EconomyOverhaul.OfficeCarts.IslandScene(index);
+        }
+        internal static class OfficeSpots
+        {
+            internal static void Place(Transform t, Transform island, Vector3 position, Quaternion turn, Vector3 scale) => global::EconomyOverhaul.OfficeSpots.Place(t, island, position, turn, scale);
         }
         internal static class OfficeBox
         {
@@ -280,7 +587,7 @@ namespace EconomyOverhaul
 
     [Serializable] public sealed class OfficeState
     {
-        public int version = 1;
+        public int version = Rules.OfficeDealsVersion;
         public int[] upgrades = new int[6];
         public int[] treasury = new int[12];
         public int[] earned = new int[12];
@@ -305,13 +612,23 @@ namespace EconomyOverhaul
         public int[] fleetLastCoin, fleetLastCoins;
         public string[] fleetName, fleetRig;
         [System.Runtime.Serialization.OptionalField] public int[] fleetKept;
+        [System.Runtime.Serialization.OptionalField] public float[] fleetShare, fleetTripShare;
+        [System.Runtime.Serialization.OptionalField] public byte[][] fleetTrips;
+        [System.Runtime.Serialization.OptionalField] public string[] fleetRoutes, fleetAboard;
+        [System.Runtime.Serialization.OptionalField] public int[] fleetCosts, fleetFrom, fleetMiles;
+        [System.Runtime.Serialization.OptionalField] public int[] fleetOwn, fleetOwnDays;
+        [System.Runtime.Serialization.OptionalField] public int[] regionShares, regionWages, regionClerk, regionFrom, regionCouncil;
+        [System.Runtime.Serialization.OptionalField] public int regionDay;
         public int fleetNextId;
         public int[] recDay, recHouse, recKind, recCoin, recAmount;
         [System.Runtime.Serialization.OptionalField] public int[] houses;
         [System.Runtime.Serialization.OptionalField] public int treasuryRegions;
+        [System.Runtime.Serialization.OptionalField] public TraderState[] fleetTrader, fleetSwap;
+        [System.Runtime.Serialization.OptionalField] public TraderPoolState[] traderPool;
+        [System.Runtime.Serialization.OptionalField] public CouncilState[] council;
     }
 
-    [Flags] internal enum OfficeUpgrade { None = 0, Office = 1, Treasury = 2, Clerk = 4, Cart = 8, Cooperation = 16, Crew = 32, Fleet = 64, Items = 128, Wharf = 256 }
+    [Flags] internal enum OfficeUpgrade { None = 0, Office = 1, Treasury = 2, Clerk = 4, Cart = 8, Cooperation = 16, Crew = 32, Fleet = 64, Items = 128, Wharf = 256, Council = 512, Development = 1024 }
 
     internal static class Office
     {
@@ -391,15 +708,22 @@ namespace EconomyOverhaul
         private static PurchasableBoat[] housesFrom; private static readonly Dictionary<int, PurchasableBoat> houseBoats = new Dictionary<int, PurchasableBoat>();
         internal static PurchasableBoat HouseBoat(int house)
         {
+            if (houseBoats.TryGetValue(house, out var b) && b) return b;
             var all = LoanEntry.Pledges.All();
             if (!ReferenceEquals(all, housesFrom)) { housesFrom = all; houseBoats.Clear(); }
-            if (!houseBoats.TryGetValue(house, out var b))
+            if (!houseBoats.TryGetValue(house, out b))
             {
                 var row = Content.House(house); b = row != null && Content.Live(row) ? LoanEntry.Pledges.Find(house) : null;
                 houseBoats[house] = b = b && b.isHouse && b.name == row.Object ? b : null;
             }
             return b ? b : null;
         }
+        internal static int HouseAt(Port port)
+        {
+            if (port) foreach (int house in Houses) if (Content.House(house).Port == port.portIndex && HouseBoat(house)) return house;
+            return 0;
+        }
+        internal static bool Any { get { foreach (int house in Houses) if (IsOffice(house)) return true; return false; } }
         private static bool housesChecked;
         internal static void CheckHouses()
         {
@@ -410,14 +734,14 @@ namespace EconomyOverhaul
                 var objects = SaveLoadManager.instance ? SaveLoadManager.instance.GetCurrentObjects() : null; if (objects == null) return;
                 foreach (var row in Content.Houses())
                 {
-                    if (!Content.Live(row)) { Plugin.Log.LogInfo("Trade office: the " + row.Name + "'s mod " + row.Mod + " is not loaded; its office's records stay in the save."); continue; }
+                    if (!Content.Live(row)) { Plugin.Log.LogWarning("Trade office: the " + row.Name + "'s mod " + row.Mod + " is not loaded; its office's records stay in the save."); continue; }
                     var o = row.House < objects.Length ? objects[row.House] : null; var b = o ? o.GetComponent<PurchasableBoat>() : null;
                     if (!o) Plugin.Log.LogWarning("Trade office: the " + row.Name + " (save number " + row.House + ") is not in the game; no office there.");
                     else if (!b || !b.isHouse || o.name != row.Object) Plugin.Log.LogWarning("Trade office: save number " + row.House + " holds '" + o.name + "', not the " + row.Name + " ('" + row.Object + "'); no office there.");
                 }
                 foreach (var b in LoanEntry.Pledges.All())
                     if (b && b.isHouse && Content.House(LoanEntry.Pledges.Index(b)) == null)
-                        Plugin.Log.LogInfo("EconomyOverhaul has no table row for the house " + LoanEntry.Pledges.Index(b) + " ('" + b.name + "'); it stays as the game or its mod made it.");
+                        Plugin.Log.LogWarning("EconomyOverhaul has no table row for the house " + LoanEntry.Pledges.Index(b) + " ('" + b.name + "'); it stays as the game or its mod made it.");
             }
             catch (Exception e) { Plugin.Log.LogWarning("Trade office: the houses' check stopped: " + e.Message); }
         }
@@ -432,7 +756,9 @@ namespace EconomyOverhaul
             new UpgradeInfo { Bit = OfficeUpgrade.Cart, Needs = OfficeUpgrade.Clerk, Name = "Cart contract", Price = Rules.CartPrice, Built = true,
                 Text = "Cart transport at this port becomes free. A cart service will be added beside the office entrance." },
             new UpgradeInfo { Bit = OfficeUpgrade.Fleet, Needs = OfficeUpgrade.Clerk, Name = "Trade fleet", Price = Rules.FleetPrice, Built = true,
-                Text = "Start the trade fleet to earn gold for you. Add ships to the fleet in Shipwright's storage. The trader ship will look the same as how you rigged it. All the maintenance fees, trade losses and profits go into the treasury. If the treasury is empty, the traders will stop operating. Unlocks the trader summary tab in the Treasury UI. Each office supports 3 traders." },
+                Text = "Start the trade fleet to earn gold for you. Add ships to the fleet in Shipwright's storage. The trader ship will look the same as how you rigged it.\n\nYou choose traders of different origins and personalities, agree on a contract, assign the route and put them on a ship. Traders buy cargo with their own money and pay the ship's upkeep themselves. Each trader has their own opinion, affected by how profitable they are.\n\nUnlocks the Fleet page in the office book and the Traders tab in the log book. Each office supports 3 traders." },
+            new UpgradeInfo { Bit = OfficeUpgrade.Council, Needs = OfficeUpgrade.Fleet, Name = "Council Chamber", Price = Rules.CouncilPrice, Built = true,
+                Text = "Five positions in council. You can assign your trader to work in the chamber. It will provide bonus while you're in this region: Better price, reputation bonus, reduce ship wear speed, port capacity grows faster.\n\nEach councilor takes 20 gold a day and 1% of the trade profit of the region's fleet." },
             new UpgradeInfo { Bit = OfficeUpgrade.Cooperation, Needs = OfficeUpgrade.Clerk, Name = "Local office cooperation", Price = Rules.CooperationPrice, Built = true,
                 Text = "The office's own trade book, connected to the local market. You can buy goods here with 10% off. It also provides all the unsealable trade goods, even if the local port doesn't produce them. They will be at a higher price, with a limit of 10 crates per day." },
             new UpgradeInfo { Bit = OfficeUpgrade.Items, Needs = OfficeUpgrade.Cooperation, Name = "Unique item purchase", Price = Rules.ItemsPrice, Built = true,
@@ -441,11 +767,15 @@ namespace EconomyOverhaul
                 Text = "A pier by the office with a shipyard. Cargo bought at the office's trade book is delivered there." },
             new UpgradeInfo { Bit = OfficeUpgrade.Crew, Needs = OfficeUpgrade.Clerk, Name = "Crew recruitment", Price = Rules.CrewPrice, Built = true,
                 Text = "Requires the Virtual Crew mod. A separate pool to recruit crew from." },
+            new UpgradeInfo { Bit = OfficeUpgrade.Development, Needs = OfficeUpgrade.Clerk, Name = "Port development", Price = Rules.DevelopmentPrice, Built = true,
+                Text = "Invest in the ports of the region to increase their port capacity. A bigger port means more goods in the market, thus prices will be less sensitive.\n\nThis only raises the limit. You still need to use missions or your own traders to help increase the capacity.\nThe services unlocked will not be affected by the capacity limit increase." },
         };
         internal static UpgradeInfo Info(OfficeUpgrade u) => Upgrades.First(x => x.Bit == u);
         internal static UpgradeInfo[] ListedAt(int house) => ListedAt(house, CrewInstalled);
         internal static UpgradeInfo[] ListedAt(int house, bool crew) =>
-            Upgrades.Where(u => (u.Bit != OfficeUpgrade.Crew || crew) && (u.Bit != OfficeUpgrade.Wharf || Rules.WharfHouse(house))).ToArray();
+            Upgrades.Where(u => (u.Bit != OfficeUpgrade.Crew || crew) && (u.Bit != OfficeUpgrade.Wharf || Rules.WharfHouse(house)) && (u.Bit != OfficeUpgrade.Council && u.Bit != OfficeUpgrade.Development || Rules.CouncilHouse(house))).ToArray();
+        internal static bool OthersBought(int house, bool crew, bool fleet) =>
+            ListedAt(house, crew).All(u => u.Bit == OfficeUpgrade.Development || Has(house, u.Bit) || !fleet && (u.Bit == OfficeUpgrade.Fleet || u.Bit == OfficeUpgrade.Council));
         internal static bool Working(int house, OfficeUpgrade u) => Live(house) && Has(house, u) && (u == OfficeUpgrade.Office || u == OfficeUpgrade.Treasury || u == OfficeUpgrade.Clerk || Has(house, OfficeUpgrade.Clerk));
         internal static string ConvertRefusal(int house)
         {
@@ -459,14 +789,18 @@ namespace EconomyOverhaul
             if (PlayerGold.currency[MarketEntry.FxRules.GoldCurrency] < Rules.OfficePrice(b.price)) return "Not enough gold";
             return null;
         }
+        private static void PayGold(int price)
+        {
+            PlayerGold.currency[MarketEntry.FxRules.GoldCurrency] -= price;
+            if (DayLogs.instance) DayLogs.instance.dayLogs[MarketEntry.FxRules.GoldCurrency].LogTransaction(-price, TransactionCategory.other);
+            if (UISoundPlayer.instance) UISoundPlayer.instance.PlayGoldSound();
+        }
         internal static bool Convert(int house)
         {
             var refusal = ConvertRefusal(house); if (refusal != null) { Notice.Show(refusal); return false; }
             var b = HouseBoat(house); int price = Rules.OfficePrice(b.price);
-            PlayerGold.currency[MarketEntry.FxRules.GoldCurrency] -= price;
-            if (DayLogs.instance) DayLogs.instance.dayLogs[MarketEntry.FxRules.GoldCurrency].LogTransaction(-price, TransactionCategory.other);
+            PayGold(price);
             State.upgrades[Slot(house)] |= (int)OfficeUpgrade.Office;
-            if (UISoundPlayer.instance) UISoundPlayer.instance.PlayGoldSound();
             Notice.Show("The " + LoanEntry.Pledges.Name(house) + " is now a trade office");
             Plugin.Log.LogInfo("Trade office: " + LoanEntry.Pledges.Name(house) + " converted for " + price + " gold.");
             OfficeSites.Refresh(house);
@@ -478,8 +812,9 @@ namespace EconomyOverhaul
             if (!Live(house)) return "Not available";
             if (Has(house, u)) return "Bought";
             if (!info.Built) return "Not ready in this build";
-            if (u == OfficeUpgrade.Wharf && !Rules.WharfHouse(house)) return "Not at this office";
+            if (u == OfficeUpgrade.Wharf && !Rules.WharfHouse(house) || (u == OfficeUpgrade.Council || u == OfficeUpgrade.Development) && !Rules.CouncilHouse(house)) return "Not at this office";
             if (u == OfficeUpgrade.Fleet && !Enabled) return "Needs Shipwright and Transport";
+            if (u == OfficeUpgrade.Development && !OthersBought(house, CrewInstalled, Enabled)) return "Buy all other upgrades first";
             if (!Has(house, info.Needs)) return "Needs " + Info(info.Needs == OfficeUpgrade.Office ? OfficeUpgrade.Treasury : info.Needs).Name.ToLowerInvariant().Insert(0, "the ");
             if (u == OfficeUpgrade.Crew && !CrewInstalled) return "Needs the Virtual Crew mod";
             if (Wages(house) > 0) return "Pay the clerk's wages first";
@@ -490,15 +825,36 @@ namespace EconomyOverhaul
         {
             var refusal = UpgradeRefusal(house, u); if (refusal != null) { Notice.Show(refusal); return false; }
             var info = Info(u);
-            PlayerGold.currency[MarketEntry.FxRules.GoldCurrency] -= info.Price;
-            if (DayLogs.instance) DayLogs.instance.dayLogs[MarketEntry.FxRules.GoldCurrency].LogTransaction(-info.Price, TransactionCategory.other);
+            PayGold(info.Price);
             State.upgrades[Slot(house)] |= (int)u;
             if (u == OfficeUpgrade.Clerk) State.salaryDay[Slot(house)] = GameState.day;
-            if (UISoundPlayer.instance) UISoundPlayer.instance.PlayGoldSound();
             Notice.Show(info.Name + " bought");
             Plugin.Log.LogInfo("Trade office: " + info.Name + " bought at the " + LoanEntry.Pledges.Name(house) + " for " + info.Price + " gold.");
             OfficeSites.Refresh(house);
             return true;
+        }
+        internal static int DevelopPrice(int house, int port) =>
+            Rules.DevelopPrice(MarketEntry.Economy.BaseCap(port), World.MarketData(port).developed + 1, FleetTraderEntry.Council.Bonus(Region(house), Rules.PostWarden));
+        internal static string DevelopRefusal(int house, int port)
+        {
+            if (!Live(house) || !Has(house, OfficeUpgrade.Development) || !MarketEntry.Economy.Develops(port, Region(house))) return "Not available";
+            if (World.MarketData(port).developed >= Rules.DevelopLevels) return "Highest level";
+            if (!Has(house, OfficeUpgrade.Clerk)) return "Needs the clerk";
+            if (Wages(house) > 0) return "Pay the clerk's wages first";
+            if (PlayerGold.currency[MarketEntry.FxRules.GoldCurrency] < DevelopPrice(house, port)) return "Not enough gold";
+            return null;
+        }
+        internal static bool Develop(int house, int port)
+        {
+            var refusal = DevelopRefusal(house, port); if (refusal != null) { Notice.Show(refusal); return false; }
+            Raise(port, DevelopPrice(house, port)); return true;
+        }
+        internal static void Raise(int port, int price)
+        {
+            PayGold(price); MarketEntry.Economy.Develop(port); int level = World.MarketData(port).developed;
+            string name = OfficeFleet.PortName(port), limit = Math.Round(MarketEntry.Economy.LimitAt(port, level)).ToString("0");
+            Notice.Show(name + ": capacity limit " + limit);
+            Plugin.Log?.LogInfo("Trade office: " + name + " developed to level " + level + " for " + price + " gold, its capacity limit " + limit + ".");
         }
 
         internal static int Treasury(int region, int coin) { var s = World.State?.office; if (s != null) Normalize(s); return s?.treasury != null && InTreasury(region, coin) ? s.treasury[TreasuryAt(s.treasury, region, coin)] : 0; }
@@ -516,6 +872,7 @@ namespace EconomyOverhaul
                 PlayerGold.currency[coin] -= amount; s.treasury[i] += amount;
                 if (DayLogs.instance) DayLogs.instance.dayLogs[coin].LogTransaction(-amount, TransactionCategory.other);
                 OfficeRecords.Add(house, RecordKind.Put, coin, amount);
+                PayOwed(region);
             }
             else
             {
@@ -529,22 +886,21 @@ namespace EconomyOverhaul
             return null;
         }
 
-        internal static int Salary(int house) => Rules.ClerkSalary(MarketEntry.Fx.State.smooth[Coin(house)]);
+        internal static int Salary(int house) => Rules.ClerkSalary(MarketEntry.Fx.State.smooth[Coin(house)] * (1 - Math.Min(100, FleetTraderEntry.Council.Boon(Region(house), Rules.SeatSteward)) / 100));
         internal static int Wages(int house) { var s = World.State?.office; int i = Slot(house); return s?.wages != null && i >= 0 ? s.wages[i] : 0; }
         internal static void Midnight(int day)
         {
             var s = World.State?.office; if (s == null) return;
-            OfficeFleet.Midnight(day);
+            OfficeFleet.Midnight(day); OfficeRecords.Roll(s, day);
             foreach (int house in Houses)
             {
                 int i = Slot(house); if (!Has(house, OfficeUpgrade.Clerk)) continue;
                 if (!Live(house)) { if (s.owedSince != null && i < s.owedSince.Length && s.owedSince[i] > 0) s.owedSince[i] += Math.Max(0, day - s.salaryDay[i]); s.salaryDay[i] = day; continue; }
                 int days = Mathf.Clamp(day - s.salaryDay[i], 0, Rules.ClerkOwedDays); s.salaryDay[i] = day;
                 if (days == 0) continue;
-                long due = (long)Salary(house) * days + s.wages[i]; int region = Region(house), coin = Coin(house), t = TreasuryAt(s.treasury, region, coin);
-                long paid = Math.Min(due, s.treasury[t]);
-                s.treasury[t] -= (int)paid; s.wages[i] = (int)Math.Min(int.MaxValue, due - paid);
-                OfficeRecords.Add(house, RecordKind.Wages, coin, -paid);
+                long due = (long)Salary(house) * days + s.wages[i]; int coin = Coin(house), owe = (int)Math.Min(int.MaxValue, due);
+                int paid = ClerkTry(s, house, owe); ClerkPaid(s, house, RecordKind.Wages);
+                s.wages[i] = owe - paid;
                 Fit(ref s.owedSince, SlotCount(s));
                 if (s.wages[i] <= 0) { s.owedSince[i] = 0; continue; }
                 if (s.owedSince[i] == 0) s.owedSince[i] = day + 1;
@@ -552,13 +908,55 @@ namespace EconomyOverhaul
                 if (OwedDays(house, day) >= Rules.ClerkOwedDays) Quit(house);
             }
         }
+        private static int[] clerkTreasury, clerkPaid;
+        private static int ClerkTry(OfficeState s, int house, int due)
+        {
+            int n = Content.RegionCount, region = Region(house); var fx = MarketEntry.Fx.State;
+            if (clerkTreasury == null || clerkTreasury.Length != n) { clerkTreasury = new int[n]; clerkPaid = new int[n]; }
+            for (int c = 0; c < n; c++) { clerkTreasury[c] = s.treasury[TreasuryAt(s.treasury, region, c)]; clerkPaid[c] = 0; }
+            return Rules.ClerkPay(clerkTreasury, fx.smooth, fx.rates, Coin(house), due, clerkPaid);
+        }
+        private static void ClerkPaid(OfficeState s, int house, RecordKind kind)
+        {
+            int region = Region(house);
+            for (int c = 0; c < clerkPaid.Length; c++) { s.treasury[TreasuryAt(s.treasury, region, c)] = clerkTreasury[c]; OfficeRecords.Add(house, kind, c, -(long)clerkPaid[c]); }
+        }
+        internal static void PayOwed(int region)
+        {
+            var s = World.State?.office; if (s?.wages == null) return;
+            foreach (int house in Houses)
+            {
+                int i = Slot(house); if (i < 0 || i >= s.wages.Length || s.wages[i] <= 0) continue;
+                if (Region(house) == region && Has(house, OfficeUpgrade.Clerk) && Live(house)) PayOwedAt(s, house);
+            }
+            FleetTraderEntry.Council.PayOwed(region);
+        }
+        internal static int PayOwedAt(OfficeState s, int house)
+        {
+            int i = Slot(house); if (i < 0 || i >= s.wages.Length || s.wages[i] <= 0) return 0;
+            int paid = ClerkTry(s, house, s.wages[i]); if (paid <= 0) return 0;
+            ClerkPaid(s, house, RecordKind.WagesPaid); s.wages[i] -= paid;
+            if (s.wages[i] <= 0 && s.owedSince != null && i < s.owedSince.Length) s.owedSince[i] = 0;
+            Plugin.Log?.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(house) + "'s clerk was paid " + paid + " " + PlayerGold.GetCurrencyName(Coin(house)) + " of his owed wages as money came into the treasury" +
+                (s.wages[i] > 0 ? "; " + s.wages[i] + " still owed." : "."));
+            return paid;
+        }
+        internal static int ClerkFunds(int house)
+        {
+            var s = World.State?.office; if (s?.treasury == null) return 0;
+            Normalize(s);
+            int region = Region(house), coin = Coin(house); var smooth = MarketEntry.Fx.State.smooth; double sum = 0;
+            if (!InTreasury(region, coin) || !(smooth[coin] > 0)) return 0;
+            for (int c = 0; c < Content.RegionCount; c++) if (smooth[c] > 0) sum += Math.Max(0, s.treasury[TreasuryAt(s.treasury, region, c)]) / smooth[c];
+            return (int)Math.Min(int.MaxValue, Math.Floor(sum * smooth[coin] + 1e-9));
+        }
         internal static int OwedDays(int house) => OwedDays(house, GameState.day);
         internal static int OwedDays(int house, int day) { var s = World.State?.office; int i = Slot(house); return s?.owedSince != null && i >= 0 && i < s.owedSince.Length && s.owedSince[i] > 0 ? Math.Max(0, day - (s.owedSince[i] - 1)) : 0; }
         internal static void Quit(int house)
         {
             var s = State; int i = Slot(house);
             s.upgrades[i] &= ~(int)OfficeUpgrade.Clerk; s.wages[i] = 0; s.salaryDay[i] = 0; if (s.owedSince != null) s.owedSince[i] = 0;
-            s.clerkOutfit[i] = 0; if (s.clerkLook != null && i < s.clerkLook.Length) s.clerkLook[i] = null;
+            s.clerkOutfit[i] = Rules.ClerkAnew; if (s.clerkLook != null && i < s.clerkLook.Length) s.clerkLook[i] = null;
             Notice.Show("The " + LoanEntry.Pledges.Name(house) + "'s clerk quit: his wages went unpaid for " + Rules.ClerkOwedDays + " days");
             Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(house) + "'s clerk quit after " + Rules.ClerkOwedDays + " days unpaid; the upgrades after him pause until a clerk is bought.");
             OfficeSites.Refresh(house);
@@ -566,11 +964,10 @@ namespace EconomyOverhaul
         internal static string PayWages(int house)
         {
             var s = State; int i = Slot(house), owed = s.wages[i]; if (owed <= 0) return null;
-            int coin = Coin(house), t = TreasuryAt(s.treasury, Region(house), coin);
-            int fromTreasury = Math.Min(owed, s.treasury[t]), fromWallet = owed - fromTreasury;
+            int coin = Coin(house);
+            int fromTreasury = ClerkTry(s, house, owed), fromWallet = owed - fromTreasury;
             if (PlayerGold.currency[coin] < fromWallet) return "Not enough " + PlayerGold.GetCurrencyName(coin) + " (" + owed.ToString("N0") + " owed, " + fromTreasury.ToString("N0") + " in the treasury)";
-            s.treasury[t] -= fromTreasury; PlayerGold.currency[coin] -= fromWallet; s.wages[i] = 0; if (s.owedSince != null) s.owedSince[i] = 0;
-            OfficeRecords.Add(house, RecordKind.WagesPaid, coin, -fromTreasury);
+            ClerkPaid(s, house, RecordKind.WagesPaid); PlayerGold.currency[coin] -= fromWallet; s.wages[i] = 0; if (s.owedSince != null) s.owedSince[i] = 0;
             if (fromWallet > 0 && DayLogs.instance) DayLogs.instance.dayLogs[coin].LogTransaction(-fromWallet, TransactionCategory.other);
             if (UISoundPlayer.instance) UISoundPlayer.instance.PlayGoldSound();
             return null;
@@ -579,6 +976,7 @@ namespace EconomyOverhaul
         internal static void Bankruptcy(int region)
         {
             var s = World.State?.office; if (s == null) return;
+            FleetTraderEntry.Council.Bankruptcy(region);
             OfficeFleet.Bankruptcy(region);
             for (int r = 0; r < TreasuryRegions; r++)
                 if (region < 0 || r == region) for (int c = 0; c < TreasuryCoins(s.treasury); c++) { s.treasury[TreasuryAt(s.treasury, r, c)] = 0; s.earned[TreasuryAt(s.earned, r, c)] = 0; }
@@ -616,7 +1014,7 @@ namespace EconomyOverhaul
                     }
             OfficeWharves.RemoveAll();
             OfficeSites.Clear();
-            OfficeCarts.Restore(); OfficeCarts.EmptyAdded();
+            OfficeCarts.Restore();
             World.State.office = null; World.State.playerFleet = null;
             return paid;
         }
@@ -627,34 +1025,8 @@ namespace EconomyOverhaul
         private static readonly Dictionary<int, Vector2> original = new Dictionary<int, Vector2>();
         private static readonly Dictionary<int, int> islands = new Dictionary<int, int>();
         internal static CargoCarrier Carrier(int index) => CargoCarrier.carriers != null && index >= 0 && index < CargoCarrier.carriers.Length ? CargoCarrier.carriers[index] : null;
-        private static readonly Dictionary<int, CargoCarrier> added = new Dictionary<int, CargoCarrier>();
         private static int[] adding;
         internal static int[] Adding => adding ?? (adding = Content.Houses().Where(h => h.Cart == "add").Select(h => h.House).ToArray());
-        internal static void DropAdded(int house)
-        {
-            int island = IslandOf(house);
-            if (!added.TryGetValue(island, out var c) || c && c.cargo != null && c.cargo.Count > 0) return;
-            added.Remove(island);
-            if (!c) return;
-            Sun.OnNewDay -= c.RegisterDayPassed;
-            if (Carrier(island) == c) CargoCarrier.carriers[island] = null;
-            UnityEngine.Object.Destroy(c.gameObject);
-            Plugin.Log.LogInfo("Trade office: " + Office.Name(house) + "'s added cart carrier removed (no cart contract there, nothing stored).");
-        }
-        internal static void EnsureAdded(int house)
-        {
-            int island = IslandOf(house);
-            if (island < 0 || Carrier(island) || !Content.Live(Content.House(house))) return;
-            var go = new GameObject("EconomyOverhaul cart carrier " + island); go.SetActive(false); UnityEngine.Object.DontDestroyOnLoad(go);
-            var c = go.AddComponent<CargoCarrier>(); c.portIndex = island; c.currency = (Currency)Office.Coin(house); c.transportPriceMult = 2f; c.storagePriceMult = 1f;
-            go.AddComponent<CarrierAtCamera>();
-            go.SetActive(true); added[island] = c;
-            Plugin.Log.LogInfo("Trade office: a cart carrier added for " + Office.Name(house) + " (island " + island + "), which has none.");
-        }
-        internal static void EnsureAt(int island)
-        {
-            foreach (int house in Adding) if (IslandOf(house) == island) EnsureAdded(house);
-        }
         internal static int IslandOf(int house)
         {
             if (islands.TryGetValue(house, out var i)) return i;
@@ -694,7 +1066,7 @@ namespace EconomyOverhaul
         }
         internal static void Apply()
         {
-            foreach (int house in Adding) if (Office.Has(house, OfficeUpgrade.Cart)) EnsureAdded(house); else DropAdded(house);
+            foreach (int house in Adding) ServiceEntry.AddedCarriers.Keep(Content.House(house).Port, Office.Has(house, OfficeUpgrade.Cart));
             foreach (int house in Office.Houses)
             {
                 int island = IslandOf(house); var c = Carrier(island); if (!c) continue;
@@ -711,36 +1083,6 @@ namespace EconomyOverhaul
             foreach (var kv in original) { var c = Carrier(kv.Key); if (c) { c.transportPriceMult = kv.Value.x; c.storagePriceMult = kv.Value.y; } }
             original.Clear();
         }
-        internal static int EmptyAdded()
-        {
-            var eye = Refs.observerMirror ? Refs.observerMirror.transform : Camera.main ? Camera.main.transform : null;
-            var flat = eye ? Vector3.ProjectOnPlane(eye.forward, Vector3.up).normalized : Vector3.forward;
-            var at = eye ? eye.position + flat + Vector3.up * .3f : Vector3.zero;
-            int all = 0;
-            foreach (int house in Adding)
-            {
-                var c = Carrier(IslandOf(house)); if (!c || c.cargo == null || c.cargo.Count == 0) continue;
-                int n = 0;
-                foreach (var item in c.cargo.ToList())
-                {
-                    if (!item) continue;
-                    item.WithdrawFromCarrier(); item.GetItemRigidbody().ExitInventorySlot(); item.transform.localScale = Vector3.one;
-                    item.transform.position = at; item.GetItemRigidbody().transform.position = at; at += Vector3.up * .6f; n++;
-                }
-                c.cargo.Clear();
-                if (n > 0) Plugin.Log.LogInfo("Prepared to uninstall: " + n + " items taken out of " + Office.Name(house) + "'s added cart, 1 m in front of the player.");
-                all += n;
-            }
-            return all;
-        }
-    }
-    internal static class OfficeCartLoadPatch
-    {
-        internal static void Prefix(SavePrefabData data)
-        {
-            if (data != null && data.inventorySlot >= 100)
-                try { OfficeCarts.EnsureAt(data.inventorySlot - 100); } catch (Exception e) { Plugin.Log.LogWarning("Trade office: an added cart carrier not made for a stored item: " + e.Message); }
-        }
     }
 
     internal static class OfficeCrew
@@ -751,7 +1093,8 @@ namespace EconomyOverhaul
         private static readonly int[] HubOdds = { 100, 20, 20, 10, 10, 10, 10, 10, 10 };
         private static readonly string[] SpareNames = { "Abel", "Bram", "Cato", "Dirk", "Elias", "Fenn", "Gideon", "Hale", "Ivo", "Jory", "Kesh", "Lorne" };
         private static bool tried; private static Type manager, crewman, role; private static ConstructorInfo make; private static string[] names;
-        internal sealed class Candidate { internal int Slot, Role; internal string Name, Stats; internal object Crewman; internal bool Hired; }
+        internal sealed class Candidate { internal int Slot, Role; internal string Name, Stats; internal object Crewman; internal bool Hired; internal int[] Abilities; }
+        internal static readonly string[] AbilityNames = { "Strength", "Dexterity", "Constitution", "Intelligence", "Wisdom", "Charisma" };
         internal static bool Available { get { Find(); return make != null; } }
         private static void Find()
         {
@@ -776,20 +1119,57 @@ namespace EconomyOverhaul
                 string name = names[rng.Next(names.Length)]; int roll = rng.Next(200), r = 0;
                 for (int sum = HubOdds[0]; roll >= sum && r < HubOdds.Length - 1; ) { r++; sum += HubOdds[r]; }
                 var c = make.Invoke(new object[] { name, Enum.Parse(role, RoleKeys[r]), new System.Random(rng.Next()) });
-                list.Add(new Candidate { Slot = i, Role = r, Name = name, Crewman = c, Hired = (hired & (1 << i)) != 0, Stats = Stats(c) });
+                var abilities = Abilities(c);
+                list.Add(new Candidate { Slot = i, Role = r, Name = name, Crewman = c, Hired = (hired & (1 << i)) != 0, Abilities = abilities, Stats = Stats(abilities) });
             }
             return list;
         }
-        private static string Stats(object c)
+        private static int[] Abilities(object c)
+        {
+            var values = new int[AbilityNames.Length];
+            for (int k = 0; k < AbilityNames.Length; k++)
+            {
+                var m = (MemberInfo)AccessTools.Property(crewman, "Adv" + AbilityNames[k]) ?? AccessTools.Field(crewman, "Adv" + AbilityNames[k]);
+                object v = m is PropertyInfo p ? p.GetValue(c, null) : m is FieldInfo f ? f.GetValue(c) : null;
+                values[k] = v is int n ? n : -1;
+            }
+            return values;
+        }
+        private static string Stats(int[] abilities)
         {
             var parts = new List<string>();
-            foreach (var s in new[] { "Strength", "Dexterity", "Constitution", "Intelligence", "Wisdom", "Charisma" })
-            {
-                var m = (MemberInfo)AccessTools.Property(crewman, "Adv" + s) ?? AccessTools.Field(crewman, "Adv" + s);
-                object v = m is PropertyInfo p ? p.GetValue(c, null) : m is FieldInfo f ? f.GetValue(c) : null;
-                if (v != null) parts.Add(s.Substring(0, 3) + " " + v);
-            }
+            for (int k = 0; k < AbilityNames.Length; k++) if (abilities[k] >= 0) parts.Add(AbilityNames[k].Substring(0, 3) + " " + abilities[k]);
             return string.Join(" · ", parts.ToArray());
+        }
+        internal static int Beds()
+        {
+            Find(); if (make == null) return -1;
+            try
+            {
+                var locator = VisibleTraderEntry.FleetCompat.TypeOf("SailwindVirtualCrew.LocatorUtils"); var count = locator != null ? AccessTools.Method(locator, "CountBeds", Type.EmptyTypes) : null;
+                return count != null ? (int)count.Invoke(null, null) : -1;
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("Trade office: Virtual Crew's beds not counted: " + (e.InnerException ?? e).Message); return -1; }
+        }
+        internal static string[] Aboard(out int salary, out int shares)
+        {
+            salary = shares = -1; Find(); if (make == null) return new string[0];
+            try
+            {
+                var m = Manager; var crew = AccessTools.Property(manager, "Crew").GetValue(m, null) as System.Collections.IList;
+                var pay = AccessTools.Property(manager, "DailySalaryPay"); var cut = AccessTools.Property(manager, "CrewProfitSharePercent");
+                if (pay != null) salary = (int)pay.GetValue(m, null);
+                if (cut != null) shares = (int)cut.GetValue(m, null);
+                var names = new List<string>(); if (crew == null) return names.ToArray();
+                var name = AccessTools.Property(crewman, "Name"); var job = AccessTools.Property(crewman, "Role");
+                foreach (var c in crew)
+                {
+                    string key = job != null ? job.GetValue(c, null)?.ToString() : null; int r = key != null ? Array.IndexOf(RoleKeys, key) : -1;
+                    names.Add((name != null ? name.GetValue(c, null) as string : null) + (r >= 0 ? ", " + RoleNames[r] : key != null ? ", " + key : ""));
+                }
+                return names.ToArray();
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("Trade office: Virtual Crew's crew not read: " + (e.InnerException ?? e).Message); return new string[0]; }
         }
         internal static string Refusal(int house, Candidate c)
         {
@@ -874,7 +1254,7 @@ namespace EconomyOverhaul
     [HarmonyPatch(typeof(GPButtonPortMissions), "OnActivate")] internal static class OfficeBookClickPatch
     {
         static void Prefix(GPButtonPortMissions __instance) { var b = __instance ? __instance.GetComponent<OfficeBookMark>() : null; OfficeBook.Opening = b ? b.house : 0; }
-        static Exception Finalizer(Exception __exception) { OfficeBook.Opening = 0; return __exception; }
+        static void Finalizer() { OfficeBook.Opening = 0; }
     }
     internal static class OfficeBookOpenPatch { internal static void Prefix() => OfficeBook.Current = OfficeBook.Opening; }
     internal static class OfficeBookClosePatch { internal static void Postfix() => OfficeBook.Current = 0; }
@@ -897,16 +1277,102 @@ namespace EconomyOverhaul
         }
     }
 
+    internal struct FleetSeat { internal int Ship, House, Hull, Kind, Units; internal bool Own; }
+    internal sealed class StoredHull { internal int SaveIndex, Hull, Fee, Coin; internal bool Original; internal string Name, Yard, Rig; }
+    internal static class ShipwrightYards
+    {
+        internal const string Api = "ShipwrightAndTransport.FleetMoveApi", Missing = "Shipwright and Transport can't move the ship now";
+        internal static Func<int, string[]> ReadyCall; internal static Func<int, int, string> CheckCall; internal static Func<int, int, int, string> HoldCall, JoinCall; internal static bool Sought;
+        private static bool Found()
+        {
+            if (Sought) return JoinCall != null;
+            Sought = true;
+            var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(Api, false)).FirstOrDefault(x => x != null); if (type == null) return false;
+            T Bind<T>(string name, params Type[] args) where T : class
+            {
+                var m = type.GetMethod(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, null, args, null);
+                return m == null ? null : Delegate.CreateDelegate(typeof(T), m, false) as T;
+            }
+            ReadyCall = Bind<Func<int, string[]>>("Ready", typeof(int)); CheckCall = Bind<Func<int, int, string>>("Check", typeof(int), typeof(int));
+            HoldCall = Bind<Func<int, int, int, string>>("Hold", typeof(int), typeof(int), typeof(int)); JoinCall = Bind<Func<int, int, int, string>>("Join", typeof(int), typeof(int), typeof(int));
+            if (ReadyCall != null && CheckCall != null && HoldCall != null && JoinCall != null) return true;
+            JoinCall = null; Plugin.Log?.LogWarning("Trade office: no trader can move to a stored ship: Shipwright and Transport's " + Api + " changed.");
+            return false;
+        }
+        internal static StoredHull Read(string line)
+        {
+            var f = (line ?? "").Split('\t'); if (f.Length < 8) return null;
+            int N(int k) => int.TryParse(f[k], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int v) ? v : -1;
+            var h = new StoredHull { SaveIndex = N(0), Name = f[1], Hull = N(2), Yard = f[3], Fee = N(4), Coin = N(5), Original = N(6) == 1, Rig = f[7] };
+            return h.SaveIndex > 0 && h.Hull >= 0 && h.Fee >= 0 && Rules.RegionIndex(h.Coin) ? h : null;
+        }
+        internal static List<StoredHull> Ready(int region)
+        {
+            var list = new List<StoredHull>(); if (!Found()) return list;
+            try { foreach (string line in ReadyCall(region) ?? new string[0]) { var h = Read(line); if (h != null) list.Add(h); } }
+            catch (Exception e) { Plugin.Log?.LogWarning("Trade office: the stored ships not read: " + e.Message); list.Clear(); }
+            return list;
+        }
+        private static string Asked(Func<string> call)
+        {
+            if (!Found()) return Missing;
+            try { return call(); } catch (Exception e) { Plugin.Log?.LogWarning("Trade office: Shipwright and Transport's answer on a stored ship: " + e.Message); return Missing; }
+        }
+        internal static string Check(int saveIndex, int fee) => Asked(() => CheckCall(saveIndex, fee));
+        internal static string Hold(int saveIndex, int fee, int trader) => Asked(() => HoldCall(saveIndex, fee, trader));
+        internal static string Join(int saveIndex, int fee, int trader) => Asked(() => JoinCall(saveIndex, fee, trader));
+    }
     internal static class OfficeFleet
     {
-        internal const int PerOffice = 3, Window = 30, FirstId = 100000, TripLog = 35;
+        internal const int PerOffice = 3, Window = Rules.SumDays, FirstId = 100000, TripLog = 35, CostParts = 4;
         internal static readonly OfficeKindRow[] Table = Content.OfficeKinds();
         internal static readonly string[] Kinds = Table.Select(r => r.Name).ToArray();
-        internal static readonly float[] Fees = Table.Select(r => r.Fee).ToArray();
+        internal static readonly RouteProfitRow[] RouteRows = Content.RouteProfits();
+        private static readonly OfficeHullRow[] HullRows = Content.OfficeHulls();
+        internal static OfficeHullRow HullOn(int kind, int hull) { foreach (var r in HullRows) if (r.Kind == kind && r.Hull == hull) return r; return null; }
+        internal static float Middle(int kind, int hull) => HullOn(kind, hull)?.Middle ?? Clamped(kind).Middle;
+        private static double Alone(FleetSeat x, int kind, RouteProfitRow r)
+        {
+            var own = HullOn(kind, x.Hull); int region = Office.Region(x.House);
+            return own != null && region >= 0 && region < own.Alone.Length ? own.Alone[region] : r.Alone;
+        }
+        internal static float HomeGrowth(int kind, int weight, int hull, TraderState t)
+        {
+            if (kind < 0 || kind >= Table.Length || Table[kind].HomeWeight <= 0) return 0;
+            double own = AnyRoute(hull, t) ? FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverSmallHome) : 0;
+            return own > 0 ? (float)own : Rules.TraderHomeCapacity(Table[kind].HomeWeight, weight);
+        }
+        internal static float HomeGrowth(int i, BoatState b, out int region)
+        {
+            region = -1; if (!Assigned(i)) return 0;
+            region = Office.Region(Office.State.fleetHouse[i]); return HomeGrowth(Office.State.fleetKind[i], b.weight, Office.State.fleetHull[i], FleetTraderEntry.FleetTraders.Of(i));
+        }
         internal const int BigUnits = 130;
         private static OfficeKindRow Clamped(int kind) => Table[Mathf.Clamp(kind, 0, Table.Length - 1)];
-        internal static float Share(int kind, int units) { if (kind < 0) return 0f; var r = Clamped(kind); return units >= BigUnits ? r.ShareBig : r.Share; }
+        internal static float OldShare(int kind, int units) { if (kind < 0) return 0f; var r = Clamped(kind); return units >= BigUnits ? r.OldShareBig : r.OldShare; }
+        internal static float StartSum(int kind, int units) { var r = Clamped(kind); return units >= BigUnits ? r.StartBig : r.Start; }
         internal static int[] Allowed(int hull) => Enumerable.Range(0, Table.Length).Where(k => Array.IndexOf(Table[k].Hulls, hull) >= 0).ToArray();
+        internal static int[] Allowed(int hull, TraderState t) => AnyRoute(hull, t) && Allowed(hull).Length > 0 ? Enumerable.Range(0, Table.Length).ToArray() : Allowed(hull);
+        private static bool AnyRoute(int hull, TraderState t) => t != null && FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverAnyRoute) > 0 && SmallHull(hull);
+        private static float StartSum(int i, int kind, TraderState t) => StartSum(SeatOf(i), kind, t);
+        private static float StartSum(FleetSeat x, int kind, TraderState t)
+        {
+            if (AnyRoute(x.Hull, t)) for (int k = 0; k < Table.Length; k++) if (Table[k].Market == RouteMarket.Small) return StartSum(k, 0);
+            return StartSum(kind, PlainUnits(x));
+        }
+        internal static FleetSeat SeatOf(int i)
+        {
+            var x = new FleetSeat { Ship = -1, Kind = NotAssigned }; var s = World.State?.office;
+            if (s?.fleetHouse == null || s.fleetHull == null || i < 0 || i >= Ships.Count || i >= s.fleetHouse.Length || i >= s.fleetHull.Length) return x;
+            x.Ship = i; x.Own = true; x.House = s.fleetHouse[i]; x.Hull = s.fleetHull[i]; x.Units = Ships[i].units; if (s.fleetKind != null && i < s.fleetKind.Length) x.Kind = s.fleetKind[i];
+            return x;
+        }
+        internal static FleetSeat SeatFor(int i, int hull)
+        {
+            var x = SeatOf(i); x.Own = false; x.Hull = hull; x.Kind = NotAssigned; x.Units = 0; var allowed = Allowed(hull);
+            if (allowed.Length > 0 && RouteShape(x, allowed[0], null, out int units, out _, out _, out _)) x.Units = units;
+            return x;
+        }
         internal static int Capital(int region) => Content.Capital(region);
         internal static List<BoatState> Ships => World.State.playerFleet ?? (World.State.playerFleet = new List<BoatState>());
         internal static int IndexOf(BoatState b) { var l = World.State?.playerFleet; return l == null || b == null ? -1 : l.IndexOf(b); }
@@ -917,20 +1383,11 @@ namespace EconomyOverhaul
         internal static string RouteName(int kind, int region) => kind >= 0 && kind < Table.Length ? Table[kind].Route.Replace("{region}", BookUI.RegionName(region)) : "Not assigned";
         internal static string KindName(int i) => Assigned(i) ? RouteName(Mathf.Clamp(Office.State.fleetKind[i], 0, Table.Length - 1), Office.Region(Office.State.fleetHouse[i])) : "Not assigned";
         internal static string KindShort(int i) => Assigned(i) ? Kinds[Mathf.Clamp(Office.State.fleetKind[i], 0, Table.Length - 1)] : "Not assigned";
-        internal const string NoRouteYet = "none until its route is set";
-        internal static readonly string[] SummaryLabels = { "Hull", "Trader type", "Maintenance fee", "Estimated profit", "Last trip", "Lifetime profit", "Office", "Joined", "Location" };
-        internal static string[] SummaryValues(int i)
-        {
-            var s = Office.State; bool set = Assigned(i);
-            return new[] { LoanEntry.Pledges.Name(s.fleetHull[i]), KindName(i), set ? FeeText(i) : NoRouteYet,
-                set ? Estimate(i).ToString("0.0") + " gold/day" : NoRouteYet, LastTripText(i), Gold(s.fleetLife[i]).ToString("0.0") + " gold",
-                Office.Name(s.fleetHouse[i]), s.fleetJoined != null && i < s.fleetJoined.Length ? "day " + s.fleetJoined[i] : "", Position(i) };
-        }
         internal static IEnumerable<int> Of(int house) { var s = World.State?.office; var l = World.State?.playerFleet; if (s?.fleetHouse == null || l == null) yield break; for (int i = 0; i < l.Count && i < s.fleetHouse.Length; i++) if (s.fleetHouse[i] == house) yield return i; }
         private static void Fit()
         {
             var s = Office.State; int n = Ships.Count;
-            int[] I(int[] a, int per = 1) { var r = new int[n * per]; if (a != null) Array.Copy(a, r, Math.Min(a.Length, r.Length)); return r; }
+            A[] I<A>(A[] a, int per = 1) { var r = new A[n * per]; if (a != null) Array.Copy(a, r, Math.Min(a.Length, r.Length)); return r; }
             string[] S(string[] a) { var r = new string[n]; if (a != null) Array.Copy(a, r, Math.Min(a.Length, r.Length)); return r; }
             s.fleetHouse = I(s.fleetHouse); s.fleetHull = I(s.fleetHull); s.fleetKind = I(s.fleetKind); s.fleetCost = I(s.fleetCost); s.fleetLast = I(s.fleetLast); s.fleetLife = I(s.fleetLife);
             s.fleetSums = I(s.fleetSums, Window); s.fleetSumDay = I(s.fleetSumDay); s.fleetJoined = I(s.fleetJoined); s.fleetHeld = I(s.fleetHeld); s.fleetName = S(s.fleetName); s.fleetRig = S(s.fleetRig);
@@ -938,20 +1395,26 @@ namespace EconomyOverhaul
             s.fleetTripDay = I(s.fleetTripDay, TripLog); s.fleetTripPort = I(s.fleetTripPort, TripLog); s.fleetTripCoin = I(s.fleetTripCoin, TripLog); s.fleetTripCoins = I(s.fleetTripCoins, TripLog);
             s.fleetTripGood = I(s.fleetTripGood, TripLog); s.fleetTripCrates = I(s.fleetTripCrates, TripLog); s.fleetPorts = S(s.fleetPorts); s.fleetGoods = S(s.fleetGoods);
             s.fleetBestPort = I(s.fleetBestPort); s.fleetBestCoin = I(s.fleetBestCoin); s.fleetBestCoins = I(s.fleetBestCoins); s.fleetBestValue = I(s.fleetBestValue);
-            s.fleetKept = I(s.fleetKept);
+            s.fleetKept = I(s.fleetKept); s.fleetShare = I(s.fleetShare); s.fleetTripShare = I(s.fleetTripShare, TripLog);
+            s.fleetTrader = I(s.fleetTrader); s.fleetSwap = I(s.fleetSwap); s.fleetTrips = I(s.fleetTrips);
+            s.fleetCosts = I(s.fleetCosts, CostParts * Window); s.fleetFrom = I(s.fleetFrom); s.fleetMiles = I(s.fleetMiles); s.fleetRoutes = S(s.fleetRoutes); s.fleetAboard = S(s.fleetAboard);
+            s.fleetOwn = I(s.fleetOwn, Rules.OwnDays); s.fleetOwnDays = I(s.fleetOwnDays, Rules.OwnDays);
         }
         private static bool Fitted()
         {
             var s = Office.State; int n = Ships.Count;
-            bool I(int[] a, int per = 1) => a != null && a.Length >= n * per; bool S(string[] a) => a != null && a.Length >= n;
+            bool I(Array a, int per = 1) => a != null && a.Length >= n * per; bool S(string[] a) => a != null && a.Length >= n;
             return I(s.fleetLastCoin) && I(s.fleetLastCoins) && I(s.fleetStart) && I(s.fleetTripDay, TripLog) && I(s.fleetTripPort, TripLog) && I(s.fleetTripCoin, TripLog) &&
                 I(s.fleetTripCoins, TripLog) && I(s.fleetTripGood, TripLog) && I(s.fleetTripCrates, TripLog) && S(s.fleetPorts) && S(s.fleetGoods) && I(s.fleetBestPort) &&
-                I(s.fleetBestCoin) && I(s.fleetBestCoins) && I(s.fleetBestValue) && I(s.fleetKept);
+                I(s.fleetBestCoin) && I(s.fleetBestCoins) && I(s.fleetBestValue) && I(s.fleetKept) && I(s.fleetShare) && I(s.fleetTripShare, TripLog) && I(s.fleetTrader) && I(s.fleetSwap) &&
+                I(s.fleetTrips) && I(s.fleetCosts, CostParts * Window) && I(s.fleetFrom) && I(s.fleetMiles) && S(s.fleetRoutes) && S(s.fleetAboard) && I(s.fleetOwn, Rules.OwnDays) && I(s.fleetOwnDays, Rules.OwnDays);
         }
         private static void RemoveAt(int i)
         {
             var s = Office.State; var l = Ships; if (i < 0 || i >= l.Count) return;
-            int[] I(int[] a, int per = 1) { if (a == null) return null; var r = a.ToList(); r.RemoveRange(i * per, Math.Min(per, Math.Max(0, r.Count - i * per))); return r.ToArray(); }
+            var gone = FleetTraderEntry.FleetTraders.Of(i); if (gone != null && gone.moveTo != 0) MoveOff(gone, s.fleetName[i] + " left the fleet");
+            FleetTraderEntry.Council.ShipGone(i);
+            A[] I<A>(A[] a, int per = 1) { if (a == null) return null; var r = a.ToList(); r.RemoveRange(i * per, Math.Min(per, Math.Max(0, r.Count - i * per))); return r.ToArray(); }
             string[] S(string[] a) { if (a == null) return null; var r = a.ToList(); if (i < r.Count) r.RemoveAt(i); return r.ToArray(); }
             s.fleetHouse = I(s.fleetHouse); s.fleetHull = I(s.fleetHull); s.fleetKind = I(s.fleetKind); s.fleetCost = I(s.fleetCost); s.fleetLast = I(s.fleetLast); s.fleetLife = I(s.fleetLife);
             s.fleetSums = I(s.fleetSums, Window); s.fleetSumDay = I(s.fleetSumDay); s.fleetJoined = I(s.fleetJoined); s.fleetHeld = I(s.fleetHeld); s.fleetName = S(s.fleetName); s.fleetRig = S(s.fleetRig);
@@ -959,8 +1422,12 @@ namespace EconomyOverhaul
             s.fleetTripDay = I(s.fleetTripDay, TripLog); s.fleetTripPort = I(s.fleetTripPort, TripLog); s.fleetTripCoin = I(s.fleetTripCoin, TripLog); s.fleetTripCoins = I(s.fleetTripCoins, TripLog);
             s.fleetTripGood = I(s.fleetTripGood, TripLog); s.fleetTripCrates = I(s.fleetTripCrates, TripLog); s.fleetPorts = S(s.fleetPorts); s.fleetGoods = S(s.fleetGoods);
             s.fleetBestPort = I(s.fleetBestPort); s.fleetBestCoin = I(s.fleetBestCoin); s.fleetBestCoins = I(s.fleetBestCoins); s.fleetBestValue = I(s.fleetBestValue);
-            s.fleetKept = I(s.fleetKept);
+            s.fleetKept = I(s.fleetKept); s.fleetShare = I(s.fleetShare); s.fleetTripShare = I(s.fleetTripShare, TripLog);
+            s.fleetTrader = I(s.fleetTrader); s.fleetSwap = I(s.fleetSwap); s.fleetTrips = I(s.fleetTrips);
+            s.fleetCosts = I(s.fleetCosts, CostParts * Window); s.fleetFrom = I(s.fleetFrom); s.fleetMiles = I(s.fleetMiles); s.fleetRoutes = S(s.fleetRoutes); s.fleetAboard = S(s.fleetAboard);
+            s.fleetOwn = I(s.fleetOwn, Rules.OwnDays); s.fleetOwnDays = I(s.fleetOwnDays, Rules.OwnDays);
             l.RemoveAt(i);
+            ChangeCheck();
         }
         internal static bool Keeps(int i) { var s = World.State?.office; return s?.fleetKept != null && i >= 0 && i < s.fleetKept.Length && s.fleetKept[i] != 0; }
         internal static int Kept(int saveIndex)
@@ -988,12 +1455,70 @@ namespace EconomyOverhaul
         private static bool Shape(BoatState b, int house, int hull, int kind)
         {
             if (kind < 0 || kind >= Table.Length) return false;
-            var def = Definition(Table[kind], Office.Region(house), TraderEntry.FleetDefinitions.Current);
+            int region = Office.Region(house); var def = Definition(Table[kind], region, TraderEntry.FleetDefinitions.Current);
             if (def == null) return false;
-            def.Apply(b); b.group = def.Group; b.home = def.Home; b.network = def.Network();
-            var hullRow = Content.Hull(hull); if (hullRow != null && hullRow.Units >= 0) { b.units = hullRow.Units; b.weight = hullRow.Weight; }
+            b.group = def.Group; b.home = def.Home; b.network = def.Network();
+            Sized(b, def, kind, region, hull, FleetTraderEntry.FleetTraders.Of(IndexOf(b)));
             return true;
         }
+        private static void Sized(BoatState b, FleetDefinition def, int kind, int region, int hull, TraderState t)
+        {
+            Levered(def, kind, region, hull, t, false, out b.units, out b.weight, out float speed, out float wait);
+            b.speed = speed; b.wait = wait;
+        }
+        private static void Reshape(BoatState b, int i)
+        {
+            var s = Office.State; if (i < 0 || s.fleetKind == null || i >= s.fleetKind.Length || s.fleetKind[i] < 0) return;
+            int region = Office.Region(s.fleetHouse[i]); var def = Definition(Clamped(s.fleetKind[i]), region, TraderEntry.FleetDefinitions.Current);
+            if (def != null) Sized(b, def, s.fleetKind[i], region, s.fleetHull[i], FleetTraderEntry.FleetTraders.Of(i));
+        }
+        private static double Lever(TraderState t, int lever, bool sure) => sure ? FleetTraderEntry.FleetTraders.Sure(t, lever) : FleetTraderEntry.FleetTraders.Lever(t, lever);
+        private static bool SmallHull(int hull) { var h = Content.Hull(hull); return h != null && h.Class == 0; }
+        private static int SmallKind()
+        {
+            for (int k = 0; k < Table.Length; k++) if (Table[k].Market == RouteMarket.Small) return k;
+            return -1;
+        }
+        private static void Levered(FleetDefinition def, int kind, int region, int hull, TraderState t, bool sure, out int units, out int weight, out float speed, out float wait)
+        {
+            var use = def; bool small = t != null && Lever(t, Rules.LeverAnyRoute, sure) > 0 && SmallHull(hull);
+            if (small)
+            {
+                int own = SmallKind(); var its = own < 0 ? null : Definition(Table[own], region, TraderEntry.FleetDefinitions.Current);
+                if (its != null) { use = its; kind = own; }
+            }
+            var row = HullOn(kind, hull); units = use.Units; weight = use.Weight; speed = use.Speed; wait = use.Wait;
+            if (row != null) { units = row.Units; weight = row.Weight; speed = row.Speed; } else Hold(hull, ref units, ref weight);
+            if (t == null) return;
+            double more = small ? Lever(t, Rules.LeverSmallHold, sure) : 1, quick = small ? Lever(t, Rules.LeverSmallSpeed, sure) : 1; if (!(more > 0)) more = 1; if (!(quick > 0)) quick = 1;
+            units = Rules.TraderHold(units, more * Lever(t, Rules.LeverSlots, sure)); weight = Rules.TraderHold(weight, more * Lever(t, Rules.LeverWeight, sure));
+            speed = (float)(speed * quick * Lever(t, Rules.LeverSpeed, sure)); wait = (float)(wait * Lever(t, Rules.LeverPortTime, sure));
+        }
+        private static void Hold(int hull, ref int units, ref int weight) { var r = Content.Hull(hull); if (r != null && r.Units >= 0) { units = r.Units; weight = r.Weight; } }
+        internal static bool RouteShape(int i, int kind, out int units, out int weight, out double speed, out double hours) => RouteShape(i, kind, FleetTraderEntry.FleetTraders.Of(i), out units, out weight, out speed, out hours);
+        internal static bool RouteShape(int i, int kind, TraderState t, out int units, out int weight, out double speed, out double hours) => RouteShape(SeatOf(i), kind, t, out units, out weight, out speed, out hours);
+        internal static bool RouteShape(FleetSeat x, int kind, TraderState t, out int units, out int weight, out double speed, out double hours)
+        {
+            units = weight = 0; speed = hours = 0;
+            if (x.Ship < 0 || kind < 0 || kind >= Table.Length) return false;
+            int region = Office.Region(x.House); var def = Definition(Table[kind], region, TraderEntry.FleetDefinitions.Current); if (def == null) return false;
+            Levered(def, kind, region, x.Hull, t, false, out units, out weight, out float fast, out float wait); speed = fast; hours = wait * .008;
+            return true;
+        }
+        private static bool Gains(FleetSeat x, int kind, TraderState t, bool sure, out double trips, out double slots)
+        {
+            trips = slots = 1;
+            if (t == null || kind < 0 || kind >= Table.Length || x.Ship < 0) return false;
+            int region = Office.Region(x.House); var def = Definition(Table[kind], region, TraderEntry.FleetDefinitions.Current); if (def == null) return false;
+            Levered(def, kind, region, x.Hull, null, false, out int units, out _, out float speed, out float wait);
+            Levered(def, kind, region, x.Hull, t, sure, out int hisUnits, out _, out float hisSpeed, out float hisWait);
+            Rules.RouteDays(HullOn(kind, x.Hull)?.Arrivals ?? Table[kind].Arrivals, wait * .008, out double port, out double sea);
+            trips = Rules.TraderTrips(port, sea, wait > 0 ? hisWait / (double)wait : 1, speed > 0 ? hisSpeed / (double)speed : 1);
+            slots = units > 0 ? hisUnits / (double)units : 1;
+            return true;
+        }
+        internal static int PlainUnits(int i) => PlainUnits(SeatOf(i));
+        internal static int PlainUnits(FleetSeat x) => x.Ship < 0 ? 0 : x.Kind >= 0 && RouteShape(x, x.Kind, null, out int units, out _, out _, out _) ? units : x.Units;
         private static int NextId()
         {
             var s = Office.State; int id = Math.Max(FirstId, Math.Max(s.fleetNextId, Ships.Count == 0 ? FirstId : Ships.Max(x => x.id) + 1));
@@ -1032,21 +1557,27 @@ namespace EconomyOverhaul
         {
             if (kept < 0 || kept != 0 && Kept(kept) != 0) { Plugin.Log?.LogInfo("Trade office: a ship not added to the fleet: its original (" + kept + ") is already kept for it, or the world isn't loaded."); return -1; }
             var why = Refusal(region, hull); if (why != null) { Notice.Show(why); return -1; }
-            string refused = RefusedSail(rig); if (refused != null) { Plugin.Log.LogInfo("Trade office: a ship not added to the fleet: its rig has " + refused + "."); return -1; }
-            int house = Room(region, out _); int shape = Allowed(hull)[0];
-            var port = Office.PortOf(house); if (!port) return -1;
-            var b = new BoatState { id = NextId(), origin = port.portIndex, remaining = 1.25 };
-            if (!Shape(b, house, hull, shape)) return -1;
+            rig = WithHull(rig, hull); string refused = RefusedSail(rig); if (refused != null) { Plugin.Log.LogInfo("Trade office: a ship not added to the fleet: its rig has " + refused + "."); return -1; }
+            int house = Room(region, out _); var port = Office.PortOf(house); if (!port) return -1;
+            int i = Enrol(house, port.portIndex, hull, name, rig, kept); if (i < 0) return -1;
+            var s = Office.State; int id = Ships[i].id;
+            Notice.Show(s.fleetName[i] + " joined the " + LoanEntry.Pledges.Name(house) + "'s trade fleet: hire its trader at the office");
+            Plugin.Log.LogInfo("Trade office: " + s.fleetName[i] + " (hull " + hull + ") joined the " + LoanEntry.Pledges.Name(house) + "'s fleet, trader " + id + ", waiting for its trader and route" +
+                (kept != 0 ? "; its original (" + kept + ") kept in Shipwright and Transport's storage." : "."));
+            return id;
+        }
+        private static int Enrol(int house, int port, int hull, string name, string rig, int kept)
+        {
+            var allowed = Allowed(hull); if (allowed.Length == 0 || port < 0) return -1;
+            var b = new BoatState { id = NextId(), origin = port, remaining = 1.25 };
+            if (!Shape(b, house, hull, allowed[0])) return -1;
             b.remaining = Math.Max(1.25, b.wait);
             foreach (int p in b.network) { var m = World.Market(p); if (!m) continue; var r = TraderEntry.Fleet.Report(World.MarketData(p).reports, p); if (r != null) TraderEntry.Fleet.PutReport(b.reports, r); }
             Ships.Add(b); Fit();
             var s = Office.State; int i = Ships.Count - 1;
-            s.fleetHouse[i] = house; s.fleetHull[i] = hull; s.fleetKind[i] = NotAssigned; s.fleetName[i] = string.IsNullOrEmpty(name) ? LoanEntry.Pledges.Name(hull) : name; s.fleetRig[i] = WithHull(rig, hull); s.fleetJoined[i] = GameState.day; s.fleetSumDay[i] = GameState.day;
+            s.fleetHouse[i] = house; s.fleetHull[i] = hull; s.fleetKind[i] = NotAssigned; s.fleetName[i] = string.IsNullOrEmpty(name) ? LoanEntry.Pledges.Name(hull) : name; s.fleetRig[i] = rig; s.fleetJoined[i] = GameState.day; s.fleetSumDay[i] = GameState.day;
             s.fleetKept[i] = kept;
-            Notice.Show(s.fleetName[i] + " joined the " + LoanEntry.Pledges.Name(house) + "'s trade fleet: set its route at the office");
-            Plugin.Log.LogInfo("Trade office: " + s.fleetName[i] + " (hull " + hull + ") joined the " + LoanEntry.Pledges.Name(house) + "'s fleet, trader " + b.id + ", waiting for its route" +
-                (kept != 0 ? "; its original (" + kept + ") kept in Shipwright and Transport's storage." : "."));
-            return b.id;
+            return i;
         }
         internal static bool WharfBerth(BoatState b, int port) =>
             b != null && Rules.WharfBerthFor(Is(b), b.destination, b.origin, port, OfficeWharves.StandingPorts());
@@ -1057,41 +1588,68 @@ namespace EconomyOverhaul
             if (f.Length >= 3 && f[0] == "plan") { f[2] = hull.ToString(System.Globalization.CultureInfo.InvariantCulture); lines[0] = string.Join(" ", f); }
             return string.Join("\n", lines);
         }
-        internal static string KindRefusal(int i, int kind)
+        internal static string KindRefusal(int i, int kind) => KindRefusal(i, kind, FleetTraderEntry.FleetTraders.Of(i));
+        internal static string KindRefusal(int i, int kind, TraderState t) => KindRefusal(SeatOf(i), kind, t);
+        internal static string KindRefusal(FleetSeat x, int kind, TraderState t)
         {
-            var s = World.State?.office; if (s == null || i < 0 || i >= Ships.Count) return "No ship";
-            if (!Allowed(s.fleetHull[i]).Contains(kind)) return "This hull can't take that route";
-            string noRow = RowRefusal(kind, Office.Region(s.fleetHouse[i])); if (noRow != null) return noRow;
+            if (x.Ship < 0) return "No ship";
+            if (!Allowed(x.Hull, t).Contains(kind)) return "This hull can't take that route";
+            string noRow = RowRefusal(kind, Office.Region(x.House)); if (noRow != null) return noRow;
             int needed = Table[kind].ChronosRep;
-            if (needed > 0 && MarketEntry.Reputations.Level(MarketEntry.Reputations.Chronos) < needed) return "Needs Chronos reputation " + needed;
+            if (needed > 0 && kind != x.Kind && MarketEntry.Reputations.Level(MarketEntry.Reputations.Chronos) < needed) return "Needs Chronos reputation " + needed;
             return null;
         }
         internal static void SetKind(int i, int kind)
         {
             var why = KindRefusal(i, kind); if (why != null) { Notice.Show(why); return; }
-            var s = Office.State; var b = Ships[i]; bool first = s.fleetKind[i] < 0; s.fleetKind[i] = kind;
+            if (!Fitted()) Fit();
+            if (Route(i, kind)) Notice.Show(Office.State.fleetName[i] + "'s route: " + RouteName(kind, Office.Region(Office.State.fleetHouse[i])) + ". It sails after its time in port");
+            Terms(i);
+        }
+        private static bool Route(int i, int kind)
+        {
+            var s = Office.State; var b = Ships[i]; int was = s.fleetKind[i];
+            Roll(i, GameState.day);
+            if (was >= 0 && was != kind) ClearOwn(i);
+            s.fleetKind[i] = kind;
             if (b.destination < 0 && b.goods.Length == 0) Shape(b, s.fleetHouse[i], s.fleetHull[i], kind);
-            if (!first) return;
+            if (was >= 0) return false;
             b.remaining = Math.Max(1.25, b.wait);
             if (s.fleetStart == null || s.fleetStart.Length < Ships.Count) Fit();
             s.fleetStart[i] = GameState.day;
-            Notice.Show(s.fleetName[i] + "'s route: " + RouteName(kind, Office.Region(s.fleetHouse[i])) + ". It sails after its time in port");
-            Plugin.Log.LogInfo("Trade office: " + s.fleetName[i] + " (trader " + b.id + ") given its route, " + Kinds[kind] + ", on day " + GameState.day + ".");
+            Plugin.Log?.LogInfo("Trade office: " + s.fleetName[i] + " (trader " + b.id + ") given its route, " + Kinds[kind] + ", on day " + GameState.day + ".");
+            return true;
+        }
+        private static void ClearOwn(int i)
+        {
+            var s = Office.State; int n = Rules.OwnDays;
+            if (s.fleetOwn != null && (i + 1) * n <= s.fleetOwn.Length) Array.Clear(s.fleetOwn, i * n, n);
+            if (s.fleetOwnDays != null && (i + 1) * n <= s.fleetOwnDays.Length) Array.Clear(s.fleetOwnDays, i * n, n);
         }
         internal static void Dismiss(int i)
         {
-            string name = i >= 0 && i < Ships.Count ? Office.State.fleetName[i] : null; bool kept = Keeps(i); int paid = Leave(i, RecordKind.Dismissed);
-            if (paid >= 0) Notice.Show(name + " dismissed: " + (kept ? "back in Shipwright's storage" : paid + " gold into the treasury"));
+            if (i < 0 || i >= Ships.Count) return;
+            var t = FleetTraderEntry.FleetTraders.Of(i);
+            if (t != null && t.angry) { Notice.Show(Rules.SellRefused(FleetTraderEntry.FleetTraders.Woman(t))); return; }
+            string busy = FleetTraderEntry.FleetTraders.Busy(t); if (busy != null) { Notice.Show(busy); return; }
+            string name = Office.State.fleetName[i]; bool kept = Keeps(i);
+            if (t != null) LetGo(i, t, Rules.MoodLetGo);
+            int paid = Leave(i, RecordKind.Dismissed);
+            if (paid >= 0) Notice.Show(kept ? name + " returned to Shipwright's storage" : name + " sold: " + paid + " gold into the treasury");
+        }
+        internal static int LeavePay(int i)
+        {
+            bool kept = Keeps(i); var hull = kept ? null : LoanEntry.Pledges.Find(Office.State.fleetHull[i]);
+            return Rules.FleetLeavePay(hull ? hull.price : 0, kept);
         }
         private static int Leave(int i, RecordKind kind)
         {
             var s = Office.State; if (i < 0 || i >= Ships.Count) return -1;
-            bool kept = Keeps(i);
-            int house = s.fleetHouse[i], region = Office.Region(house); var hull = kept ? null : LoanEntry.Pledges.Find(s.fleetHull[i]);
-            int paid = Rules.FleetLeavePay(hull ? hull.price : 0, kept);
+            int house = s.fleetHouse[i], region = Office.Region(house), paid = LeavePay(i);
             int gold = Office.TreasuryAt(s.treasury, region, MarketEntry.FxRules.GoldCurrency);
             s.treasury[gold] = (int)Math.Min(int.MaxValue, (long)s.treasury[gold] + paid);
-            OfficeRecords.Add(house, kind, 3, paid);
+            OfficeRecords.Add(house, kind, MarketEntry.FxRules.GoldCurrency, paid);
+            if (paid > 0) Office.PayOwed(region);
             RemoveAt(i);
             return paid;
         }
@@ -1099,82 +1657,967 @@ namespace EconomyOverhaul
         {
             Restride();
             var s = World.State?.office; if (s?.fleetRig == null || World.State.playerFleet == null) return;
+            bool older = s.fleetTrips == null;
+            if (s.fleetShare == null) ReadShares();
+            if (older) StartSums();
+            if (s.fleetHeld != null) Array.Clear(s.fleetHeld, 0, s.fleetHeld.Length);
+            for (int i = 0; i < Ships.Count && i < s.fleetRig.Length; i++) if (Keeps(i)) s.fleetRig[i] = VisibleTraderEntry.FleetCompat.WithEmblems(s.fleetRig[i], s.fleetKept[i], null);
             for (int i = Math.Min(Ships.Count, s.fleetRig.Length) - 1; i >= 0; i--)
             {
                 var missing = VisibleTraderEntry.TraderRigs.Missing(s.fleetRig[i]); if (missing.Count == 0) continue;
                 string name = s.fleetName[i], mods = string.Join(", ", missing.Select(g => g == VisibleTraderEntry.TraderRigs.ShipyardExpansionGuid ? "Shipyard Expansion" : g).ToArray());
                 bool kept = Keeps(i); int paid = Leave(i, RecordKind.Removed);
                 Notice.Show(name + " left the trade fleet: its rig needs " + mods + ". " + (kept ? "Back in Shipwright's storage" : paid + " gold into the treasury"));
-                Plugin.Log.LogInfo("Trade office: " + name + " left the fleet at the load: its rig needs " + mods + ", not loaded; " +
+                Plugin.Log.LogWarning("Trade office: " + name + " left the fleet at the load: its rig needs " + mods + ", not loaded; " +
                     (kept ? "its original back in Shipwright and Transport's storage, nothing paid." : paid + " gold (80% of its hull) into the treasury."));
             }
         }
+        private static void ReadShares()
+        {
+            Fit(); var s = Office.State;
+            for (int i = 0; i < Ships.Count; i++)
+            {
+                if (s.fleetKind[i] < 0) continue;
+                float share = OldShare(s.fleetKind[i], Ships[i].units);
+                s.fleetShare[i] = share; s.fleetLife[i] = Whole(s.fleetLife[i] / (double)share);
+                for (int at = i * TripLog; at < (i + 1) * TripLog; at++) if (s.fleetTripPort[at] > 0) s.fleetTripShare[at] = share;
+            }
+        }
+        private static void StartSums()
+        {
+            Fit(); var s = Office.State; int today = GameState.day;
+            Array.Clear(s.fleetSums, 0, s.fleetSums.Length);
+            var old = new int[1];
+            for (int i = 0; i < Ships.Count; i++)
+            {
+                s.fleetFrom[i] = today;
+                int count = 0; while (count < TripLog && s.fleetTripPort[i * TripLog + count] > 0) count++;
+                byte[] log = null;
+                for (int r = count - 1; r >= 0; r--)
+                {
+                    int at = i * TripLog + r; old[Rules.TripProfit] = Rules.OfficeTripProfit(s.fleetTripCoins[at], s.fleetTripShare[at]);
+                    log = Rules.TripLogged(log, Rules.TripRecord(old, null, null, null, null), TripLog);
+                }
+                s.fleetTrips[i] = log;
+                float share = s.fleetShare[i];
+                if (s.fleetBestPort[i] > 0 && share > 0) { s.fleetBestCoins[i] = Rules.OfficeTripProfit(s.fleetBestCoins[i], share); s.fleetBestValue[i] = Rules.OfficeTripProfit(s.fleetBestValue[i], share); }
+            }
+        }
+        private static int Whole(double value) => (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, Math.Round(value)));
         private static void Restride()
         {
             var s = World.State?.office; int n = World.State?.playerFleet?.Count ?? 0; if (s == null || n == 0) return;
-            int[] R(int[] a)
+            A[] R<A>(A[] a)
             {
                 if (a == null || a.Length == n * TripLog || a.Length % n != 0) return a;
-                int per = a.Length / n; var r = new int[n * TripLog];
+                int per = a.Length / n; var r = new A[n * TripLog];
                 for (int i = 0; i < n; i++) Array.Copy(a, i * per, r, i * TripLog, Math.Min(per, TripLog));
                 return r;
             }
             s.fleetTripDay = R(s.fleetTripDay); s.fleetTripPort = R(s.fleetTripPort); s.fleetTripCoin = R(s.fleetTripCoin); s.fleetTripCoins = R(s.fleetTripCoins);
-            s.fleetTripGood = R(s.fleetTripGood); s.fleetTripCrates = R(s.fleetTripCrates);
+            s.fleetTripGood = R(s.fleetTripGood); s.fleetTripCrates = R(s.fleetTripCrates); s.fleetTripShare = R(s.fleetTripShare);
         }
         internal static bool Held(BoatState b)
         {
             int i = IndexOf(b); var s = World.State?.office; if (i < 0 || s?.fleetHouse == null || i >= s.fleetHouse.Length) return false;
-            return b.destination < 0 && (Unassigned(i) || !Office.Working(s.fleetHouse[i], OfficeUpgrade.Fleet) || s.fleetHeld != null && i < s.fleetHeld.Length && s.fleetHeld[i] != 0);
+            return b.destination < 0 && (Unassigned(i) || !FleetTraderEntry.FleetTraders.Has(i) || Changing(i) || !Office.Working(s.fleetHouse[i], OfficeUpgrade.Fleet));
+        }
+        internal static bool Changing(int i) { var t = FleetTraderEntry.FleetTraders.Of(i); return t != null && t.changeWith != 0; }
+        private const string NoMoney = "no money for cargo", Demanding = Rules.Demanding;
+        internal static bool Stopped(int i) { var t = FleetTraderEntry.FleetTraders.Of(i); return t != null && t.stopped && i < Ships.Count && Ships[i].destination < 0; }
+        internal static bool Angry(int i) { var t = FleetTraderEntry.FleetTraders.Of(i); return t != null && t.angry && i < Ships.Count && Ships[i].destination < 0; }
+        internal static int ClerkStage(int region)
+        {
+            var s = Office.State; int sum = 0, n = 0;
+            for (int i = 0; s.fleetHouse != null && i < Ships.Count && i < s.fleetHouse.Length; i++)
+            {
+                var t = FleetTraderEntry.FleetTraders.Of(i);
+                if (t != null && Office.Region(s.fleetHouse[i]) == region) { sum += t.opinion; n++; }
+            }
+            return Rules.ClerkStage(sum, n);
+        }
+        internal static string ClerkWarning(int region)
+        {
+            var s = Office.State; var told = new List<string>(); int first = -1;
+            for (int i = 0; s.fleetHouse != null && i < Ships.Count && i < s.fleetHouse.Length; i++)
+            {
+                if (!Angry(i) || Office.Region(s.fleetHouse[i]) != region) continue;
+                if (first < 0) first = i;
+                told.Add(FleetTraderEntry.FleetTraders.NameOf(FleetTraderEntry.FleetTraders.Of(i)) + " at " + PortName(Ships[i].origin));
+            }
+            if (first < 0) return null;
+            if (told.Count > 1) return Rules.ClerkWarnMany(told.Count, string.Join(", ", told.ToArray()));
+            var a = FleetTraderEntry.FleetTraders.Of(first);
+            return Rules.ClerkWarnOne(FleetTraderEntry.FleetTraders.NameOf(a), s.fleetName[first], PortName(Ships[first].origin), FleetTraderEntry.FleetTraders.Woman(a));
+        }
+        private static int[] payPurse, payTreasury, payLent, payRepaid, payShared, payWages; private static double[] payRates;
+        private static void Scratch(int n)
+        {
+            if (payPurse != null && payPurse.Length == n) return;
+            payPurse = new int[n]; payTreasury = new int[n]; payLent = new int[n]; payRepaid = new int[n]; payShared = new int[n]; payWages = new int[n]; payRates = new double[n];
+        }
+        internal static void Purse(TraderState t)
+        {
+            int n = Content.RegionCount;
+            if (t.purse == null) t.purse = new int[n]; else if (t.purse.Length < n) Array.Resize(ref t.purse, n);
+        }
+        private static void ReadTreasury(OfficeState s, int region, int[] into) { for (int c = 0; c < into.Length; c++) into[c] = s.treasury[Office.TreasuryAt(s.treasury, region, c)]; }
+        private static void WriteTreasury(OfficeState s, int region, int[] from) { for (int c = 0; c < from.Length; c++) s.treasury[Office.TreasuryAt(s.treasury, region, c)] = from[c]; }
+        private static void Record(int house, RecordKind kind, int[] coins, int sign) { for (int c = 0; c < coins.Length; c++) if (coins[c] != 0) OfficeRecords.Add(house, kind, c, sign * (long)coins[c]); }
+        internal static double Budget(BoatState b)
+        {
+            int i = IndexOf(b); var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null) return 0;
+            var s = Office.State; if (s.fleetHouse == null || i >= s.fleetHouse.Length) return 0;
+            var smooth = MarketEntry.Fx.State.smooth; int region = Office.Region(s.fleetHouse[i]); double sum = 0;
+            for (int c = 0; c < Content.RegionCount; c++)
+            {
+                if (!(smooth[c] > 0)) continue;
+                if (t.purse != null && c < t.purse.Length) sum += Math.Max(0, t.purse[c]) / smooth[c];
+                sum += Math.Max(0, s.treasury[Office.TreasuryAt(s.treasury, region, c)]) / smooth[c];
+            }
+            return sum;
+        }
+        internal static bool Pay(BoatState b, int currency, double coins)
+        {
+            int i = IndexOf(b); var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || !Rules.RegionIndex(currency)) return false;
+            var s = Office.State; if (s.fleetHouse == null || i >= s.fleetHouse.Length) return false;
+            int n = Content.RegionCount, house = s.fleetHouse[i], region = Office.Region(house); var fx = MarketEntry.Fx.State;
+            Purse(t); Scratch(n);
+            Array.Copy(t.purse, payPurse, n); ReadTreasury(s, region, payTreasury); Array.Copy(fx.rates, payRates, n); Array.Clear(payLent, 0, n);
+            double loan = 0;
+            if (!Rules.TraderPay(payPurse, payTreasury, fx.smooth, payRates, currency, Rules.TraderCoins(coins), payLent, ref loan)) return false;
+            Array.Copy(payPurse, t.purse, n); WriteTreasury(s, region, payTreasury); Array.Copy(payRates, fx.rates, n);
+            t.loan += loan; Record(house, RecordKind.Lent, payLent, -1);
+            return true;
+        }
+        internal static void Refused(BoatState b, double hour)
+        {
+            int i = IndexOf(b); var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || t.stopped) return;
+            t.stopped = true; t.stoppedAt = hour; t.stopAngry = false;
+            string name = Office.State.fleetName[i];
+            Notice.Show(name + " waits in port at " + PortName(b.origin) + ": " + NoMoney);
+            Plugin.Log?.LogInfo("Trade office: " + name + " (trader " + b.id + ") stopped at " + PortName(b.origin) + ": the trader and the treasury hold no money for cargo.");
+        }
+        internal static void Departed(BoatState b, double hour)
+        {
+            int i = IndexOf(b); var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null) return;
+            if (t.stopped) EndStop(t, hour);
+            t.left = hour; t.tripEvent = 0; t.eventHour = 0; t.eventDay = (int)Math.Floor(hour / 24);
+            if (Assigned(i)) t.divisor = Divisor(i, RowOf(i, Office.State.fleetKind[i]));
+        }
+        internal static void Leaves(BoatState b, double hour)
+        {
+            int i = IndexOf(b); var t = FleetTraderEntry.FleetTraders.Of(i);
+            if (t != null && t.next) Effect(i, t, hour);
+        }
+        internal static bool Demands(BoatState b, double hour)
+        {
+            int i = IndexOf(b); var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || !t.angry) return false;
+            if (t.stopped) return true;
+            t.stopped = true; t.stoppedAt = hour; t.stopAngry = true;
+            Plugin.Log?.LogInfo("Trade office: " + Office.State.fleetName[i] + " (trader " + b.id + ") stopped at " + PortName(b.origin) + ": " + FleetTraderEntry.FleetTraders.NameOf(t) + " is Angry and demands a new deal.");
+            return true;
+        }
+        private static void Running(int hull, out int hands, out double wear, out int dues)
+        {
+            var h = Content.Hull(hull); int size = h != null ? h.Class : 1;
+            hands = Rules.TraderHands(h != null ? h.Hands : 0, size, h != null ? h.Length : 0, h != null ? h.Beam : 0);
+            wear = Rules.TraderWear(h != null ? h.Wear : 0, size); dues = Rules.TraderDues(h != null ? h.Dues : 0, size);
+        }
+        private static RouteProfitRow RowOf(int i, int kind) => RowOf(SeatOf(i), kind);
+        private static RouteProfitRow RowOf(FleetSeat x, int kind) => Rules.RouteRow(RouteRows, kind, Office.Region(x.House), PlainUnits(x) >= BigUnits);
+        private static double Divisor(int i, RouteProfitRow r) => Divisor(SeatOf(i), r);
+        private static double Divisor(FleetSeat x, RouteProfitRow r)
+        {
+            var s = Office.State; int region = Office.Region(x.House), small = 0, medium = 0, chronos = 0, abroad = 0; double slots = 0;
+            for (int j = 0; j < Ships.Count && j < s.fleetKind.Length; j++)
+            {
+                if (j == x.Ship || s.fleetKind[j] < 0) continue;
+                bool here = Office.Region(s.fleetHouse[j]) == region;
+                switch (Clamped(s.fleetKind[j]).Market)
+                {
+                    case RouteMarket.Small: if (here) small++; break;
+                    case RouteMarket.Medium: if (here) medium++; break;
+                    case RouteMarket.Slots: slots += Ships[j].units; break;
+                    case RouteMarket.Chronos: if (here) chronos++; else abroad++; break;
+                }
+            }
+            return Rules.RouteDivisor(r, small, medium, slots, chronos, abroad);
+        }
+        internal static double RouteEstimate(int i) => RouteEstimate(i, Office.State.fleetKind[i]);
+        internal static double RouteEstimate(int i, int kind) => RouteEstimate(i, kind, FleetTraderEntry.FleetTraders.Of(i));
+        internal static double RouteEstimate(int i, int kind, TraderState t) => RouteEstimate(SeatOf(i), kind, t);
+        internal static double RouteEstimate(FleetSeat x, int kind, TraderState t)
+        {
+            var s = Office.State; var r = RowOf(x, kind); if (r == null) return 0;
+            double table = Rules.TraderEstimate(Alone(x, kind, r), Sure(x, kind, t)), alone = table; int n = Rules.OwnDays, i = x.Ship;
+            if (x.Own && kind == x.Kind && s.fleetSumDay != null && i < s.fleetSumDay.Length)
+            {
+                int today = GameState.day, last = s.fleetSumDay[i];
+                alone = Rules.RouteOwnAlone(table, Gold(Rules.SumRead(s.fleetOwn, i * n, last, today, n)), Rules.SumRead(s.fleetOwnDays, i * n, last, today, n) / 24.0);
+            }
+            return alone / Divisor(x, r);
+        }
+        private static double Sure(FleetSeat x, int kind, TraderState t)
+        {
+            if (t == null || !Gains(x, kind, t, true, out double trips, out double slots)) return 1;
+            var row = Clamped(kind); bool big = PlainUnits(x) >= BigUnits;
+            double prices = Rules.TraderPrices(big ? row.SalesBig : row.Sales, Lever(t, Rules.LeverSell, true), Lever(t, Rules.LeverBuy, true));
+            return trips * slots * prices * (Lever(t, Rules.LeverFixedPrice, true) > 0 ? big ? row.FixedBig : row.Fixed : 1);
+        }
+        internal static Func<int, bool> WharfServes = h => Office.Has(h, OfficeUpgrade.Wharf) && Office.Working(h, OfficeUpgrade.Wharf);
+        private static double UpkeepOf(int house, TraderState t) => (t == null ? 1 : Lever(t, Rules.LeverUpkeep, false)) * (WharfServes(house) ? Rules.WharfUpkeep : 1);
+        internal static double CostsDay(int i, int kind) => CostsDay(i, kind, FleetTraderEntry.FleetTraders.Of(i));
+        internal static double CostsDay(int i, int kind, TraderState t) => CostsDay(SeatOf(i), kind, t);
+        internal static double CostsDay(FleetSeat x, int kind, TraderState t)
+        {
+            Running(x.Hull, out int hands, out double wear, out int dues); var row = Clamped(kind); var own = HullOn(kind, x.Hull); double sea = own?.SeaDays ?? row.SeaDays, arrivals = own?.Arrivals ?? row.Arrivals;
+            if (t == null) return Rules.TraderRunningDay(hands, wear, dues, sea, arrivals, 1, 1, UpkeepOf(x.House, null), 1);
+            Gains(x, kind, t, false, out double trips, out _);
+            return Rules.TraderRunningDay(hands, wear, dues, sea, arrivals * trips, Lever(t, Rules.LeverCrew, false), Lever(t, Rules.LeverSupplies, false), UpkeepOf(x.House, t), Lever(t, Rules.LeverDues, false));
+        }
+        internal static void Terms(int i) => Terms(i, -1, true);
+        private static void Terms(int i, float oldShare, bool period)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || !Assigned(i)) return;
+            var s = Office.State; if (!Fitted()) Fit();
+            int kind = s.fleetKind[i]; double costs = CostsDay(i, kind, t), estimate = RouteEstimate(i, kind, t);
+            float share = (float)Rules.TraderOldShare(oldShare >= 0 ? oldShare : OldShare(kind, PlainUnits(i)), Clamped(kind).OldFee, costs, estimate);
+            Take(i, t, kind, share, costs / MarketEntry.FxRules.Gold, estimate, costs, Startup.CalendarHour, period);
+        }
+        private static void Take(int i, TraderState t, int kind, float share, double wage, double estimate, double costs, double hour, bool period)
+        {
+            var s = Office.State; if (!Fitted()) Fit();
+            if (kind != s.fleetKind[i]) Route(i, kind);
+            if (t.terms) Carry(t, hour);
+            t.share = share; t.wage = wage; s.fleetShare[i] = share;
+            t.dealEstimate = estimate; t.dealCosts = costs; t.next = false;
+            if (period) t.period = GameState.day;
+            if (!t.terms)
+            {
+                int home = Office.Coin(s.fleetHouse[i]);
+                t.terms = true; Purse(t); Rules.TraderSums(t, GameState.day);
+                t.purse[home] = (int)Math.Min(int.MaxValue, (long)t.purse[home] + Rules.TraderCoins(StartSum(i, kind, t) / MarketEntry.FxRules.Gold * MarketEntry.Fx.State.smooth[home]));
+                t.since = t.left = hour; t.stoppedHours = t.angryHours = 0; t.stopped = t.stopAngry = false; t.carry = t.carryDays = 0;
+            }
+            if (Ships[i].destination < 0 && FleetTraderEntry.FleetTraders.Of(i) == t) Reshape(Ships[i], i);
+        }
+        internal static void Effect(int i, TraderState t) => Effect(i, t, Startup.CalendarHour);
+        internal static void Effect(int i, TraderState t, double hour)
+        {
+            if (t == null || !t.next || i < 0 || i >= Ships.Count) return;
+            Take(i, t, t.nextKind, t.nextShare, t.nextWage, t.nextEstimate, t.nextCosts, hour, true);
+            Plugin.Log?.LogInfo("Trade office: " + Office.State.fleetName[i] + "'s contract with " + FleetTraderEntry.FleetTraders.NameOf(t) + " took effect on day " + GameState.day + ": " + Kinds[Mathf.Clamp(t.nextKind, 0, Kinds.Length - 1)] +
+                ", the office's share " + Rules.PercentText(t.share * 100) + "%, a wage of " + Rules.TraderNumber(t.wage * MarketEntry.FxRules.Gold, 1) + " gold a day" + (t.carryDays > 0 ? ", " + Rules.TraderNumber(t.carryDays, 2) + " days on the old wage" : "") + ".");
+        }
+        private static double Worth(TraderState t)
+        {
+            var smooth = MarketEntry.Fx.State.smooth; double sum = 0; if (t?.purse == null) return sum;
+            for (int c = 0; c < t.purse.Length && c < smooth.Length; c++) if (smooth[c] > 0) sum += Math.Max(0, t.purse[c]) / smooth[c];
+            return sum;
+        }
+        internal static DealOffer Offer(int i, TraderState t, bool hired, int kind, float share, double wage) => Offer(SeatOf(i), t, hired, kind, share, wage);
+        internal static DealOffer Offer(FleetSeat x, TraderState t, bool hired, int kind, float share, double wage) => OfferAt(x, t, hired, kind, share, wage, double.NaN);
+        internal static DealOffer OfferAt(FleetSeat x, TraderState t, bool hired, int kind, float share, double wage, double present)
+        {
+            var o = new DealOffer { Kind = kind, Share = Mathf.Clamp01(share), Hired = hired && t != null };
+            o.Refusal = KindRefusal(x, kind, t); if (o.Refusal != null) return o;
+            if (!Fitted()) Fit();
+            var s = Office.State; int today = GameState.day, i = x.Ship; double gold = MarketEntry.FxRules.Gold;
+            o.Estimate = RouteEstimate(x, kind, t); o.Costs = CostsDay(x, kind, t); o.Start = StartSum(x, kind, t); o.Keep = Lever(t, Rules.LeverKeep, true);
+            o.Wage = Math.Max(0, Math.Min(Rules.DealWageMost * o.Costs, wage));
+            o.Income = Rules.DealIncome(o.Estimate, o.Share, o.Wage); o.Cover = Rules.DealCover(o.Income, o.Costs);
+            bool seated = !double.IsNaN(present) && o.Hired;
+            o.First = !seated && (!o.Hired || !t.terms || !Assigned(i));
+            if (o.Hired) o.Purse = (Worth(t) - Math.Max(0, t.debt) - Math.Max(0, t.arrears)) * gold;
+            if (!o.First)
+            {
+                int had = t.next ? t.nextKind : s.fleetKind[i];
+                o.Present = seated ? present : Rules.DealCover(Rules.DealIncome(RouteEstimate(i, had, t), t.next ? t.nextShare : t.share, (t.next ? t.nextWage : t.wage) * gold), CostsDay(i, had, t));
+                o.Angry = t.angry || Rules.DealAngry(t.opinion); o.Better = o.Cover > o.Present + 1e-9;
+            }
+            if (o.Hired && t.period >= 0 && !seated) o.DaysLeft = Math.Max(0, Rules.DealPeriod - (today - t.period));
+            int early = o.First || seated ? 0 : Rules.DealEarly(today, t.period, o.Angry, o.Better);
+            o.Accept = Rules.DealFloorOf(Lever(t, Rules.LeverAccept, true)); o.Floor = !Rules.DealFloor(o.Cover, o.Accept); o.Zero = Zero(t, true);
+            o.Opinion = Rules.DealOpinion(o.First, o.Hired ? t.opinion : 0, o.Cover, o.First ? 0 : o.Present, o.Zero);
+            o.Rivals = o.First ? -RivalsOf(x, t) : 0;
+            o.Score = Rules.DealScoreOf(o.Opinion + o.Rivals, o.Purse, o.First ? 0 : o.Start, MarketEntry.Reputations.Level(Office.Region(x.House)), early);
+            o.Accepted = !o.Floor && Rules.DealAccepted(o.Score, o.Better, o.Angry);
+            return o;
+        }
+        internal static double Zero(TraderState t, bool sure) => Rules.DealZero(t?.level ?? 1, Lever(t, Rules.LeverWant, sure), Lever(t, Rules.LeverDealZero, sure));
+        private static double RivalsOf(FleetSeat x, TraderState t)
+        {
+            var s = Office.State; if (s?.fleetHouse == null) return 0;
+            int region = Office.Region(x.House); double fall = 0;
+            for (int j = 0; j < Ships.Count && j < s.fleetHouse.Length; j++)
+            {
+                var o = j == x.Ship ? null : FleetTraderEntry.FleetTraders.Of(j); if (o == null || o == t || Office.Region(s.fleetHouse[j]) != region) continue;
+                double theirs = Lever(o, Rules.LeverJoin, true); if (theirs > 0) fall += theirs;
+            }
+            return fall;
+        }
+        internal static double DaysToSale(int i) => i >= 0 && i < Ships.Count && Ships[i].destination >= 0 ? Math.Max(0, Ships[i].remaining) * .008 / 24 : 0;
+        internal static string ChangeRefusal(int i)
+        {
+            var s = World.State?.office; if (s?.fleetHouse == null || i < 0 || i >= Ships.Count || i >= s.fleetHouse.Length) return "No ship";
+            var t = FleetTraderEntry.FleetTraders.Of(i);
+            if (t == null) return Rules.ChangeNoTrader;
+            if (!t.terms || !Assigned(i)) return Rules.ChangeNoContract;
+            if (t.angry || Rules.DealAngry(t.opinion)) return Rules.ChangeAngry;
+            if (FleetTraderEntry.FleetTraders.SwapOf(i) != null) return Rules.ChangeSwapWaits;
+            if (t.changeWith != 0) return Rules.ChangeWaits;
+            if (t.moveTo != 0) return Rules.MoveWaits;
+            if (t.postTo > 0) return FleetTraderEntry.FleetTraders.Busy(t);
+            if (t.next) return Rules.ChangeDealWaits;
+            return null;
+        }
+        internal static string ChangeRefusal(int i, int j)
+        {
+            var s = World.State?.office;
+            if (s?.fleetHouse == null || i == j || j < 0 || j >= Ships.Count || j >= s.fleetHouse.Length || i < 0 || i >= s.fleetHouse.Length || Office.Region(s.fleetHouse[i]) != Office.Region(s.fleetHouse[j])) return "No ship";
+            string why = ChangeRefusal(j) ?? ChangeRefusal(i); if (why != null) return why;
+            TraderState a = FleetTraderEntry.FleetTraders.Of(i), b = FleetTraderEntry.FleetTraders.Of(j);
+            if (KindRefusal(j, s.fleetKind[j], a) != null) return Rules.ChangeRouteRefused(FleetTraderEntry.FleetTraders.NameOf(a), true);
+            if (KindRefusal(i, s.fleetKind[i], b) != null) return Rules.ChangeRouteRefused(FleetTraderEntry.FleetTraders.NameOf(b), false);
+            return null;
+        }
+        internal static ChangeOffer Change(int i, int j)
+        {
+            var o = new ChangeOffer { Refusal = ChangeRefusal(i, j) }; if (o.Refusal != null) return o;
+            if (!Fitted()) Fit();
+            double di = DaysToSale(i), dj = DaysToSale(j);
+            o.A = ChangeSideOf(i, j, Rules.ChangeWaitDays(di, dj)); o.B = ChangeSideOf(j, i, Rules.ChangeWaitDays(dj, di));
+            return o;
+        }
+        private static ChangeSide ChangeSideOf(int i, int j, double waitDays)
+        {
+            var s = Office.State; TraderState t = FleetTraderEntry.FleetTraders.Of(i), u = FleetTraderEntry.FleetTraders.Of(j);
+            int today = GameState.day, ki = s.fleetKind[i], kj = s.fleetKind[j]; double gold = MarketEntry.FxRules.Gold;
+            var c = new ChangeSide { Ship = i, WaitDays = waitDays };
+            c.EstimateNow = RouteEstimate(i, ki, t); c.CostsNow = CostsDay(i, ki, t); c.IncomeNow = Rules.DealIncome(c.EstimateNow, t.share, t.wage * gold); c.CoverNow = Rules.DealCover(c.IncomeNow, c.CostsNow);
+            c.EstimateAfter = RouteEstimate(j, kj, t); c.CostsAfter = CostsDay(j, kj, t); c.IncomeAfter = Rules.DealIncome(c.EstimateAfter, u.share, u.wage * gold); c.CoverAfter = Rules.DealCover(c.IncomeAfter, c.CostsAfter);
+            c.DaysNow = t.period < 0 ? Rules.NoPeriod : Rules.DealDaysLeft(today, t.period); c.DaysAfter = u.period < 0 ? Rules.NoPeriod : Rules.DealDaysLeft(today, u.period);
+            Running(s.fleetHull[i], out int hands, out double wear, out _);
+            c.Idle = t.wage * gold - Rules.TraderIdleDay(hands, wear, Lever(t, Rules.LeverCrew, false), UpkeepOf(s.fleetHouse[i], t));
+            c.WaitCost = Rules.ChangeWaitCost(c.IncomeNow - c.CostsNow, c.Idle, waitDays);
+            double wait = Rules.DealWait(c.IncomeNow - c.CostsNow, c.Idle, c.CostsNow, waitDays);
+            c.Start = StartSum(j, kj, t); c.Purse = (Worth(t) - Math.Max(0, t.debt) - Math.Max(0, t.arrears)) * gold;
+            c.OpinionNow = Rules.OpinionExact(t); c.Loss = Rules.ChangeLoss(c.CoverNow, c.CoverAfter); c.OpinionAfter = Rules.OpinionStopped(c.OpinionNow + c.Loss);
+            c.Score = Rules.ChangeScoreOf(c.OpinionNow + c.Loss, c.Purse, c.Start, MarketEntry.Reputations.Level(Office.Region(s.fleetHouse[i])), wait);
+            c.Better = Rules.ChangeBetter(c.CoverNow, c.CoverAfter, Math.Max(0, c.DaysAfter), wait);
+            c.Accept = Rules.DealFloorOf(Lever(t, Rules.LeverAccept, true)); c.Floor = !Rules.DealFloor(c.CoverAfter, c.Accept);
+            c.Accepted = Rules.ChangeAccepted(c.Score, c.Better, c.Floor);
+            return c;
+        }
+        private static void Carry(TraderState t, double hour)
+        {
+            double billed = Rules.TraderBilledDays(hour, t.since, t.stoppedHours + (t.stopped ? Math.Max(0, hour - t.stoppedAt) : 0));
+            t.carry = Rules.DealWage(t.carry, t.carryDays, t.wage, billed); t.carryDays = Math.Max(t.carryDays, billed);
+        }
+        internal static int ChangePartner(int i)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || t.changeWith == 0) return -1;
+            int key = Rules.ChangeKey(t);
+            for (int j = 0; j < Ships.Count; j++)
+            {
+                var o = j == i ? null : FleetTraderEntry.FleetTraders.Of(j);
+                if (o != null && o.changeWith == key && Rules.ChangeKey(o) == t.changeWith) return j;
+            }
+            return -1;
+        }
+        internal static string ChangeSign(int i, int j)
+        {
+            var o = Change(i, j); if (o.Refusal != null) return o.Refusal;
+            TraderState a = FleetTraderEntry.FleetTraders.Of(i), b = FleetTraderEntry.FleetTraders.Of(j);
+            if (!o.Accepted) return FleetTraderEntry.FleetTraders.NameOf(o.A.Accepted ? b : a) + " refuses to change ships";
+            var s = Office.State; int day = GameState.day;
+            Signed(i, a, b, o.A, day); Signed(j, b, a, o.B, day);
+            a.changeWith = Rules.ChangeKey(b); b.changeWith = Rules.ChangeKey(a);
+            string na = FleetTraderEntry.FleetTraders.NameOf(a), nb = FleetTraderEntry.FleetTraders.NameOf(b);
+            bool now = Ships[i].destination < 0 && Ships[j].destination < 0;
+            Plugin.Log?.LogInfo("Trade office: " + na + " of " + s.fleetName[i] + " and " + nb + " of " + s.fleetName[j] + " signed to change ships: covers " + Rules.TraderNumber(o.A.CoverNow, 3) + " to " + Rules.TraderNumber(o.A.CoverAfter, 3) +
+                " and " + Rules.TraderNumber(o.B.CoverNow, 3) + " to " + Rules.TraderNumber(o.B.CoverAfter, 3) + ", scores " + Rules.TraderNumber(o.A.Score.Sum, 2) + " and " + Rules.TraderNumber(o.B.Score.Sum, 2) + ", waits " +
+                Rules.TraderNumber(o.A.WaitDays, 2) + " and " + Rules.TraderNumber(o.B.WaitDays, 2) + " days, opinion " + Rules.TraderNumber(o.A.Loss, 1) + " and " + Rules.TraderNumber(o.B.Loss, 1) + (now ? "; both in port." : "; after both sales."));
+            if (now) ChangeNow(i, j, Startup.CalendarHour, -1);
+            else if (!a.angry && !b.angry) Notice.Show(na + " and " + nb + " change ships after both sales");
+            return null;
+        }
+        private static void Signed(int i, TraderState t, TraderState with, ChangeSide c, int day)
+        {
+            if (!(c.Loss < 0)) return;
+            double before = Rules.OpinionExact(t); Rules.OpinionAdd(t, c.Loss); Angered(i, t);
+            t.moods = Rules.MoodPush(t.moods, day, Rules.MoodChange, Rules.OpinionExact(t) - before, Rules.TraderId(with), false);
+        }
+        private static void ChangeAtSale(int i, double hour)
+        {
+            if (!Changing(i)) return;
+            int j = ChangePartner(i);
+            if (j < 0) { ChangeDrop(i); return; }
+            if (Ships[j].destination < 0) ChangeNow(i, j, hour, j);
+            else Plugin.Log?.LogInfo("Trade office: " + Office.State.fleetName[i] + " waits in port for " + Office.State.fleetName[j] + "'s sale to change ships.");
+        }
+        private static void ChangeNow(int i, int j, double hour, int waited)
+        {
+            var s = Office.State; TraderState a = FleetTraderEntry.FleetTraders.Of(i), b = FleetTraderEntry.FleetTraders.Of(j); if (a == null || b == null) return;
+            int day = GameState.day;
+            if (waited == i || waited == j) SettleWait(waited, waited == i ? a : b, hour);
+            RollTrader(i, a, day); RollTrader(j, b, day);
+            Carry(a, hour); Carry(b, hour);
+            float share = a.share; double wage = a.wage; int period = a.period;
+            a.share = b.share; a.wage = b.wage; a.period = b.period; b.share = share; b.wage = wage; b.period = period;
+            s.fleetTrader[i] = b; s.fleetTrader[j] = a; a.changeWith = b.changeWith = 0; VisibleTraderEntry.VisibleTraders.Redress(i); VisibleTraderEntry.VisibleTraders.Redress(j);
+            a.dealEstimate = RouteEstimate(j, s.fleetKind[j], a); a.dealCosts = CostsDay(j, s.fleetKind[j], a);
+            b.dealEstimate = RouteEstimate(i, s.fleetKind[i], b); b.dealCosts = CostsDay(i, s.fleetKind[i], b);
+            if (Ships[i].destination < 0) Reshape(Ships[i], i);
+            if (Ships[j].destination < 0) Reshape(Ships[j], j);
+            string na = FleetTraderEntry.FleetTraders.NameOf(a), nb = FleetTraderEntry.FleetTraders.NameOf(b);
+            if (waited >= 0 || !a.angry && !b.angry) Notice.Show(na + " and " + nb + " changed ships: " + na + " now sails " + s.fleetName[j] + ", " + nb + " " + s.fleetName[i]);
+            Plugin.Log?.LogInfo("Trade office: " + na + " and " + nb + " changed ships on day " + day + ": " + na + " sails " + s.fleetName[j] + " (share " + Rules.PercentText(a.share * 100) + "%, a wage of " +
+                Rules.TraderNumber(a.wage * MarketEntry.FxRules.Gold, 1) + " gold a day), " + nb + " " + s.fleetName[i] + " (share " + Rules.PercentText(b.share * 100) + "%, a wage of " + Rules.TraderNumber(b.wage * MarketEntry.FxRules.Gold, 1) +
+                " gold a day)" + (waited >= 0 ? ", " + s.fleetName[waited] + " having waited in port." : ", both in port."));
+        }
+        private static void SettleWait(int x, TraderState t, double hour)
+        {
+            var s = Office.State; int house = s.fleetHouse[x], region = Office.Region(house), home = Office.Coin(house), n = Content.RegionCount, day = GameState.day;
+            var fx = MarketEntry.Fx.State; double gold = MarketEntry.FxRules.Gold;
+            if (t.stopped) EndStop(t, hour);
+            double days = Rules.TraderBilledDays(hour, t.since, t.stoppedHours), run = Rules.TraderBilledDays(hour, t.since, t.angryHours);
+            Running(s.fleetHull[x], out int hands, out double wear, out _);
+            double crew = Rules.TraderCrew(hands, run) * Lever(t, Rules.LeverCrew, false), upkeep = Rules.TraderUpkeep(wear, run) * UpkeepOf(house, t), wage = Rules.DealWage(t.carry, t.carryDays, t.wage, days);
+            Purse(t); Scratch(n); ReadTreasury(s, region, payTreasury); Array.Copy(fx.rates, payRates, n);
+            Array.Clear(payRepaid, 0, n); Array.Clear(payShared, 0, n); Array.Clear(payWages, 0, n); Array.Clear(payLent, 0, n);
+            Rules.TraderSettle(t.purse, payTreasury, fx.smooth, payRates, home, home, 0, 0, t.share, wage, (crew + upkeep) / gold, ref t.debt, ref t.arrears, ref t.wageOwed, payRepaid, payShared, payWages, payLent);
+            WriteTreasury(s, region, payTreasury); Array.Copy(payRates, fx.rates, n);
+            Record(house, RecordKind.Repaid, payRepaid, 1); Record(house, RecordKind.TraderWages, payWages, -1); Record(house, RecordKind.Lent, payLent, -1);
+            double paid = 0; for (int c = 0; c < n; c++) if (payWages[c] != 0 && fx.smooth[c] > 0) paid += payWages[c] / fx.smooth[c];
+            t.since = hour; t.stoppedHours = t.angryHours = 0; t.carry = t.carryDays = 0;
+            Roll(x, day); Rules.SumAdd(s.fleetCosts, x * CostParts * Window, day, crew / gold); Rules.SumAdd(s.fleetCosts, (x * CostParts + 2) * Window, day, upkeep / gold);
+            RollTrader(x, t, day); Rules.SumAdd(t.wages, 0, day, paid); Rules.SumAdd(t.costs, 0, day, (crew + upkeep) / gold);
+            Office.PayOwed(region);
+            Plugin.Log?.LogInfo("Trade office: " + FleetTraderEntry.FleetTraders.NameOf(t) + "'s wait in port on " + s.fleetName[x] + " settled: " + Rules.TraderNumber(days, 2) + " days, " + Rules.TraderNumber(wage * gold, 1) + " gold of wage due, " +
+                Rules.TraderNumber(paid * gold, 1) + " paid, crew " + Rules.TraderNumber(crew, 1) + " and upkeep " + Rules.TraderNumber(upkeep, 1) + " gold.");
+        }
+        private static void ChangeDrop(int i)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || t.changeWith == 0) return;
+            t.changeWith = 0;
+            string name = FleetTraderEntry.FleetTraders.NameOf(t), ship = Office.State.fleetName[i];
+            Notice.Show(name + "'s change of ships is called off: the other ship left the fleet");
+            Plugin.Log?.LogInfo("Trade office: " + name + " of " + ship + ": the change of ships called off, the other ship gone from the fleet; " + ship + " sails on.");
+        }
+        internal static void ChangeCheck()
+        {
+            var s = World.State?.office; if (s?.fleetTrader == null) return;
+            for (int i = 0; i < Ships.Count && i < s.fleetTrader.Length; i++) if (Changing(i) && ChangePartner(i) < 0) ChangeDrop(i);
+        }
+        internal static int Moving(int saveIndex)
+        {
+            if (!World.Ready) return -1;
+            if (saveIndex == 0 || World.State?.office?.fleetTrader == null || World.State.playerFleet == null) return 0;
+            for (int i = 0; i < Ships.Count; i++) { var t = FleetTraderEntry.FleetTraders.Of(i); if (t != null && t.moveTo == saveIndex) return 1; }
+            return 0;
+        }
+        internal static string MoveRefusal(int i)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i);
+            if (t == null) return Rules.ChangeNoTrader;
+            if (!t.terms || !Assigned(i)) return Rules.ChangeNoContract;
+            if (t.angry) return Rules.SellRefused(FleetTraderEntry.FleetTraders.Woman(t));
+            if (FleetTraderEntry.FleetTraders.SwapOf(i) != null) return Rules.ChangeSwapWaits;
+            return FleetTraderEntry.FleetTraders.Busy(t);
+        }
+        private static string StoredRefusal(StoredHull h, int region)
+        {
+            if (h == null) return "No ship";
+            var allowed = Allowed(h.Hull); if (allowed.Length == 0) return "Only the game's own hulls can trade";
+            string why = RowRefusal(allowed[0], region); if (why != null) return why;
+            if (Kept(h.SaveIndex) != 0 || Moving(h.SaveIndex) != 0) return h.Name + " is already in the fleet";
+            return RefusedSail(WithHull(h.Rig, h.Hull)) != null ? Rules.FleetSailRefusal : null;
+        }
+        internal static List<StoredHull> Stored(int i)
+        {
+            if (MoveRefusal(i) != null) return new List<StoredHull>();
+            int region = Office.Region(Office.State.fleetHouse[i]); var list = ShipwrightYards.Ready(region);
+            list.RemoveAll(h => StoredRefusal(h, region) != null);
+            return list;
+        }
+        internal static string StoredCheck(StoredHull h) => ShipwrightYards.Check(h.SaveIndex, h.Fee);
+        internal static string MoveSign(int i, StoredHull h, int kind, float share, double wage)
+        {
+            string why = MoveRefusal(i); if (why != null) return why;
+            var s = Office.State; var t = FleetTraderEntry.FleetTraders.Of(i); string name = FleetTraderEntry.FleetTraders.NameOf(t), ship = s.fleetName[i];
+            why = StoredRefusal(h, Office.Region(s.fleetHouse[i])); if (why != null) return why;
+            var o = Offer(SeatFor(i, h.Hull), t, true, kind, share, wage);
+            if (o.Refusal != null) return o.Refusal;
+            if (!o.Accepted) return o.Floor ? Rules.DealFloorRefused(name, o.Accept) : name + " refuses the contract";
+            why = ShipwrightYards.Check(h.SaveIndex, h.Fee); if (why != null) return why;
+            string terms = RouteName(kind, Office.Region(s.fleetHouse[i])) + ", the office's share " + Rules.PercentText(o.Share * 100) + "%, a wage of " + Rules.TraderNumber(o.Wage, 1) + " gold a day (cover " + Rules.TraderNumber(o.Cover, 3) +
+                ", score " + Rules.TraderNumber(o.Score.Sum, 2) + ", opinion " + o.Opinion + ")";
+            if (Ships[i].destination < 0) return MoveNow(i, t, h, h.Fee, Startup.CalendarHour, o, terms);
+            why = ShipwrightYards.Hold(h.SaveIndex, h.Fee, Ships[i].id); if (why != null) return why;
+            FleetTraderEntry.FleetTraders.Contracted(i, t, o, kind);
+            t.moveTo = h.SaveIndex; t.moveHull = h.Hull; t.moveKept = h.Original; t.moveName = h.Name; t.moveRig = h.Rig;
+            if (!t.angry) Notice.Show(name + " signed: " + Rules.TraderHe(FleetTraderEntry.FleetTraders.Woman(t)) + " moves to " + h.Name + " after " + ship + "'s sale");
+            Plugin.Log?.LogInfo("Trade office: " + name + " signed to move from " + ship + " to " + h.Name + " (save index " + h.SaveIndex + ", hull " + h.Hull + ", held at " + h.Yard + ", fee " + h.Fee + "): " + terms + ", after the sale.");
+            return null;
+        }
+        private static string MoveNow(int i, TraderState t, StoredHull h, int fee, double hour, DealOffer o, string terms)
+        {
+            var s = Office.State; int house = s.fleetHouse[i]; string name = FleetTraderEntry.FleetTraders.NameOf(t), ship = s.fleetName[i];
+            int n = Enrol(house, Content.House(house)?.Port ?? -1, h.Hull, h.Name, WithHull(h.Rig, h.Hull), h.Original ? h.SaveIndex : 0); if (n < 0) return h.Name + " can't join the fleet";
+            string why = ShipwrightYards.Join(h.SaveIndex, fee, Ships[n].id), joined = s.fleetName[n];
+            if (why != null) { RemoveAt(n); return why; }
+            if (o != null) FleetTraderEntry.FleetTraders.Contracted(n, t, o, o.Kind);
+            RollTrader(i, t, GameState.day); t.moveTo = t.moveHull = 0; t.moveKept = false; t.moveName = t.moveRig = null;
+            s.fleetTrader[n] = t; s.fleetTrader[i] = null; Effect(n, t, hour); VisibleTraderEntry.VisibleTraders.Redress(n);
+            bool kept = Keeps(i); int id = Ships[n].id, paid = Leave(i, RecordKind.Dismissed);
+            if (o == null || !t.angry) Notice.Show(name + " now sails " + joined + ". " + ship + (kept ? " returned to Shipwright's storage" : " sold: " + paid.ToString("N0") + " gold into the treasury"));
+            Plugin.Log?.LogInfo("Trade office: " + name + " moved from " + ship + " to " + joined + " (trader " + id + ", hull " + h.Hull + ", save index " + h.SaveIndex + (h.Original ? ", a kept original" : "") + ") on day " + GameState.day + ", " +
+                (kept ? "the old ship back in storage" : "the old ship sold for " + paid + " gold") + (terms != null ? ": " + terms : "") + ".");
+            return null;
+        }
+        private static bool MoveAtSale(int i, double hour)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || t.moveTo == 0) return false;
+            string why = MoveNow(i, t, new StoredHull { SaveIndex = t.moveTo, Hull = t.moveHull, Original = t.moveKept, Name = t.moveName, Rig = t.moveRig }, 0, hour, null, null);
+            if (why == null) return true;
+            MoveOff(t, why); return false;
+        }
+        private static void MoveOff(TraderState t, string why)
+        {
+            string name = FleetTraderEntry.FleetTraders.NameOf(t), to = t.moveName;
+            t.moveTo = t.moveHull = 0; t.moveKept = t.next = false; t.moveName = t.moveRig = null;
+            Notice.Show(name + "'s move to " + to + " is called off: " + why);
+            Plugin.Log?.LogInfo("Trade office: " + name + "'s move to " + to + " called off: " + why + ".");
+        }
+        internal static void Rivals(int i, TraderState t)
+        {
+            var s = Office.State; if (t == null || s.fleetHouse == null || i < 0 || i >= s.fleetHouse.Length) return;
+            int region = Office.Region(s.fleetHouse[i]), day = GameState.day; double join = Lever(t, Rules.LeverJoin, true);
+            for (int j = 0; j < Ships.Count && j < s.fleetHouse.Length; j++)
+            {
+                var o = j == i ? null : FleetTraderEntry.FleetTraders.Of(j); if (o == null || Office.Region(s.fleetHouse[j]) != region) continue;
+                if (join > 0) Rival(j, o, join, t, day);
+                double theirs = Lever(o, Rules.LeverJoin, true); if (theirs > 0) Rival(i, t, theirs, o, day);
+            }
+        }
+        private static void Rival(int i, TraderState t, double fall, TraderState from, int day)
+        {
+            double before = Rules.OpinionExact(t); Rules.OpinionAdd(t, -fall); Angered(i, t);
+            t.moods = Rules.MoodPush(t.moods, day, Rules.MoodRival, Rules.OpinionExact(t) - before, Rules.TraderId(from), false);
+            Plugin.Log?.LogInfo("Trade office: " + FleetTraderEntry.FleetTraders.NameOf(t) + "'s opinion " + Rules.TraderNumber(Rules.OpinionExact(t) - before, 1) + " for " + FleetTraderEntry.FleetTraders.NameOf(from) + ", who is Obsessive.");
+        }
+        private static void Wanted(int i, TraderState t, int gained, int day)
+        {
+            double fall = Rules.DealLevelFall(Lever(t, Rules.LeverWant, false), gained); if (!(fall > 0)) return;
+            double before = Rules.OpinionExact(t); Rules.OpinionAdd(t, -fall); Angered(i, t);
+            t.moods = Rules.MoodPush(t.moods, day, Rules.MoodLevelWant, Rules.OpinionExact(t) - before, t.level, false);
+        }
+        private static void Talk(int i, TraderState t)
+        {
+            var s = Office.State; double talk = Lever(t, Rules.LeverChatty, true); if (!(talk > 0) || !t.terms) return;
+            double gold = MarketEntry.FxRules.Gold, cover = Rules.DealCoverKept(t.dealEstimate, t.share, t.wage * gold, t.dealCosts), most = Lever(t, Rules.LeverChattyMost, true); int region = Office.Region(s.fleetHouse[i]);
+            for (int j = 0; j < Ships.Count && j < s.fleetHouse.Length; j++)
+            {
+                var o = j == i ? null : FleetTraderEntry.FleetTraders.Of(j); if (o == null || !o.terms || Office.Region(s.fleetHouse[j]) != region) continue;
+                if (!(Rules.DealCoverKept(o.dealEstimate, o.share, o.wage * gold, o.dealCosts) < cover - 1e-9)) continue;
+                double add = Rules.TraderCapped(o.talkGiven, talk, most); o.talkGiven += add; o.talkOwed -= add;
+            }
+        }
+        private static void Company(int i, TraderState t, int days)
+        {
+            var s = Office.State; double add = 0, most = 0; int region = Office.Region(s.fleetHouse[i]);
+            for (int j = 0; j < Ships.Count && j < s.fleetHouse.Length; j++)
+            {
+                var o = j == i ? null : FleetTraderEntry.FleetTraders.Of(j); if (o == null || Office.Region(s.fleetHouse[j]) != region) continue;
+                double each = Lever(o, Rules.LeverOthers, true); if (!(each > 0)) continue;
+                add += each * days; most = Math.Max(most, Lever(o, Rules.LeverOthersMost, true));
+            }
+            if (!(add > 0)) return;
+            add = Rules.TraderCapped(t.companyGiven, add, most); t.companyGiven += add; t.companyOwed += add;
+        }
+        internal static void Suggested(int i, TraderState t, bool hired, int kind, out float share, out double wage) => Suggested(SeatOf(i), t, hired, kind, out share, out wage);
+        internal static void Suggested(FleetSeat x, TraderState t, bool hired, int kind, out float share, out double wage)
+        {
+            if (x.Own && hired && t != null && t.terms && Assigned(x.Ship)) { share = t.next ? t.nextShare : t.share; wage = (t.next ? t.nextWage : t.wage) * MarketEntry.FxRules.Gold; return; }
+            double costs = CostsDay(x, kind, t); wage = costs;
+            share = (float)Rules.DealShareFor(Zero(t, true), RouteEstimate(x, kind, t), costs, wage);
+        }
+        internal static void Migrate(int i)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); var s = Office.State; if (t == null || t.terms || !Assigned(i)) return;
+            if (!Fitted()) Fit();
+            Terms(i, s.fleetShare[i] > 0 ? s.fleetShare[i] : -1, false);
+            if (Ships[i].destination < 0 || s.fleetCost[i] <= 0) return;
+            int home = Office.Coin(s.fleetHouse[i]); double rate = MarketEntry.Fx.State.smooth[home], cost = s.fleetCost[i];
+            int paid = Math.Min(t.purse[home], Rules.TraderCoins(cost * rate)); t.purse[home] -= paid; t.loan = Math.Max(0, cost - paid / rate);
+        }
+        private struct Bill
+        {
+            internal double Crew, Supplies, Upkeep, Dues, Wage, WagePaid, Hours, Days, Run, EventBill, Reward; internal int Cut, Kept, Missing, Gift, Office, Coin, Paid;
+            internal double Costs => Crew + Supplies + Upkeep + Dues;
+        }
+        private static Bill Settle(int i, int house, int coin, double profit, double hour)
+        {
+            var bill = new Bill { Coin = coin }; var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null) return bill;
+            var s = Office.State; int n = Content.RegionCount, region = Office.Region(house), home = Office.Coin(house); var fx = MarketEntry.Fx.State;
+            Purse(t); Scratch(n); ReadTreasury(s, region, payTreasury); Array.Copy(fx.rates, payRates, n);
+            Array.Clear(payRepaid, 0, n); Array.Clear(payShared, 0, n); Array.Clear(payWages, 0, n); Array.Clear(payLent, 0, n);
+            double days = Rules.TraderBilledDays(hour, t.since, t.stoppedHours), run = Rules.TraderBilledDays(hour, t.since, t.angryHours), sea = Math.Max(0, (hour - t.left) / 24), gold = MarketEntry.FxRules.Gold;
+            Running(s.fleetHull[i], out int hands, out double wear, out int dues);
+            var e = FleetTraderEntry.FleetTraders.EventOf(t);
+            double rest = e != null ? Rules.EventDays(t.eventHour, hour, t.eventHour, hour) : 0, free = Rules.EventDays(t.since, hour, t.holidayFrom, t.holidayTo);
+            double crewTimes = e != null && e.Effects[Rules.EventCrew] > 0 ? e.Effects[Rules.EventCrew] : 1, supplyTimes = e != null && e.Effects[Rules.EventSupplies] > 0 ? e.Effects[Rules.EventSupplies] : 1;
+            double crewBill = e != null ? e.Effects[Rules.EventHealer] + e.Effects[Rules.EventDemand] : 0, repair = e != null ? e.Effects[Rules.EventRepair] : 0;
+            double crewLever = Lever(t, Rules.LeverCrew, false), upkeepLever = UpkeepOf(house, t);
+            double crew = Rules.TraderCrew(hands, Math.Max(0, run - free) + (crewTimes - 1) * rest + crewBill) * crewLever;
+            double supplies = Rules.TraderSuppliesPerHand * hands * Rules.EventSupplyDays(sea, e != null ? (t.eventHour - t.left) / 24 : sea, supplyTimes) * Lever(t, Rules.LeverSupplies, false);
+            double upkeep = Rules.TraderUpkeep(wear, run + repair) * upkeepLever;
+            double due = dues * Lever(t, Rules.LeverDues, false), costs = (crew + supplies + upkeep + due) / gold;
+            bill.Crew = crew / gold; bill.Supplies = supplies / gold; bill.Upkeep = upkeep / gold; bill.Dues = due / gold;
+            bill.EventBill = (Rules.TraderCrew(hands, crewBill) * crewLever + Rules.TraderUpkeep(wear, repair) * upkeepLever) / gold;
+            bill.Reward = e != null ? Rules.TraderUpkeep(wear, e.Effects[Rules.EventReward]) / gold : 0;
+            bill.Wage = Rules.DealWage(t.carry, t.carryDays, t.wage, days) + (e != null && e.Effects[Rules.EventWage] > 0 ? t.wage * (e.Effects[Rules.EventWage] - 1) * rest : 0);
+            bill.Days = days; bill.Run = run; bill.Hours = Math.Max(0, hour - t.left); bill.Cut = Rules.TraderCut(t.share, profit, fx.smooth[coin]);
+            double keep = Lever(t, Rules.LeverKeep, false), times = Lever(t, Rules.LeverShare, false); int to = Lever(t, Rules.LeverGoldShare, false) > 0 ? MarketEntry.FxRules.GoldCurrency : -1;
+            double missing = e != null ? e.Effects[Rules.EventBooks] : 0, gift = e != null ? e.Effects[Rules.EventGift] : 0;
+            bill.Kept = Rules.TraderKept(bill.Cut, keep); bill.Missing = Rules.TraderKept(bill.Cut - bill.Kept, missing); bill.Coin = to < 0 ? coin : to;
+            bill.Office = Rules.TraderShareIn(bill.Cut - bill.Kept - bill.Missing, times, fx.smooth[coin], fx.smooth[bill.Coin]);
+            if (bill.Reward > 0) t.purse[home] = (int)Math.Min(int.MaxValue, (long)t.purse[home] + Rules.TraderCoins(bill.Reward * fx.smooth[home]));
+            Rules.TraderSettle(t.purse, payTreasury, fx.smooth, payRates, coin, home, t.loan, profit, t.share, bill.Wage, costs, ref t.debt, ref t.arrears, ref t.wageOwed, payRepaid, payShared, payWages, payLent,
+                keep, times, to, missing, gift);
+            WriteTreasury(s, region, payTreasury); Array.Copy(payRates, fx.rates, n);
+            t.loan = 0; t.since = hour; t.stoppedHours = t.angryHours = 0; t.carry = t.carryDays = 0;
+            Record(house, RecordKind.Repaid, payRepaid, 1); Record(house, RecordKind.Trip, payShared, 1); Record(house, RecordKind.TraderWages, payWages, -1); Record(house, RecordKind.Lent, payLent, -1);
+            for (int c = 0; c < n; c++) if (payWages[c] != 0 && fx.smooth[c] > 0) bill.WagePaid += payWages[c] / fx.smooth[c];
+            bill.Paid = payShared[bill.Coin];
+            if (gift > 0 && bill.Paid > bill.Office)
+            {
+                int extra = bill.Paid - bill.Office; bill.Office = bill.Paid;
+                bill.Gift = bill.Coin == coin && times == 1 ? extra : Rules.TraderCoins(extra / fx.smooth[bill.Coin] / Math.Max(1e-9, times) * fx.smooth[coin]);
+            }
+            Office.PayOwed(region);
+            return bill;
         }
         private static readonly Dictionary<BoatState, double> sales = new Dictionary<BoatState, double>();
-        private sealed class Sold { internal readonly Dictionary<int, double> Value = new Dictionary<int, double>(); internal readonly Dictionary<int, int> Crates = new Dictionary<int, int>(); }
+        private sealed class Sold
+        {
+            internal readonly Dictionary<int, double> Coins = new Dictionary<int, double>(); internal readonly Dictionary<int, int> Crates = new Dictionary<int, int>(), Lost = new Dictionary<int, int>();
+        }
+        private static double judgedTotal, judgedDeal, judgedLoad, judgedTypical, judgedTrip, judgedCosts, judgedDebt, judgedUnpaid, judgedWaited, judgedCompany, judgedTalk, judgedHeld, judgedFade, judgedOmen, judgedRest,
+            judgedPercent, soakedLoss;
+        internal static void LostCrate(BoatState b, int good)
+        {
+            if (IndexOf(b) < 0 || good < 0) return;
+            if (!soldGoods.TryGetValue(b, out var sold)) soldGoods[b] = sold = new Sold();
+            sold.Lost[good] = (sold.Lost.TryGetValue(good, out var lost) ? lost : 0) + 1;
+        }
+        internal static void Soaked(double coins) { if (coins > 0) soakedLoss += coins; }
         private static readonly Dictionary<BoatState, Sold> soldGoods = new Dictionary<BoatState, Sold>();
         internal static void Trade(BoatState b, int currency, double coins, bool buying, int good = -1)
         {
             int i = IndexOf(b); if (i < 0 || !Rules.RegionIndex(currency)) return;
             double value = coins / Math.Max(1e-9, MarketEntry.Fx.State.smooth[currency]);
-            if (buying) { var s = Office.State; s.fleetCost[i] = (int)Math.Min(int.MaxValue, s.fleetCost[i] + Math.Round(value)); return; }
+            if (buying)
+            {
+                var s = Office.State; int cost = (int)Math.Round(value); s.fleetCost[i] = (int)Math.Min(int.MaxValue, s.fleetCost[i] + (long)cost);
+                if (good < 0) return;
+                if (s.fleetAboard == null || i >= s.fleetAboard.Length) Fit();
+                s.fleetAboard[i] = Rules.Tally(s.fleetAboard[i], good, cost); return;
+            }
+            var t = FleetTraderEntry.FleetTraders.Of(i); if (t != null) { Purse(t); t.purse[currency] = (int)Math.Min(int.MaxValue, (long)t.purse[currency] + Rules.TraderCoins(coins)); }
             sales[b] = (sales.TryGetValue(b, out var v) ? v : 0) + value;
             if (good < 0) return;
             if (!soldGoods.TryGetValue(b, out var sold)) soldGoods[b] = sold = new Sold();
-            sold.Value[good] = (sold.Value.TryGetValue(good, out var gv) ? gv : 0) + value; sold.Crates[good] = (sold.Crates.TryGetValue(good, out var gc) ? gc : 0) + 1;
+            sold.Coins[good] = (sold.Coins.TryGetValue(good, out var gv) ? gv : 0) + coins; sold.Crates[good] = (sold.Crates.TryGetValue(good, out var gc) ? gc : 0) + 1;
         }
-        internal static void Arrived(BoatState b, int saleCurrency)
+        private static readonly int[] tripNumbers = new int[Rules.TripNumbers];
+        private static byte[] Record(Sold sold, string aboard, double rate, int[] numbers)
+        {
+            if (sold == null || sold.Crates.Count + sold.Lost.Count == 0) return Rules.TripRecord(numbers, null, null, null, null);
+            var costs = aboard == null ? null : Rules.ReadTally(aboard);
+            var keys = new List<int>(sold.Crates.Keys); foreach (var key in sold.Lost.Keys) if (!sold.Crates.ContainsKey(key)) keys.Add(key);
+            int n = keys.Count; int[] good = new int[n], count = new int[n], cost = new int[n], coins = new int[n];
+            for (int k = 0; k < n; k++)
+            {
+                int g = keys[k]; good[k] = g;
+                count[k] = (sold.Crates.TryGetValue(g, out var crates) ? crates : 0) + (sold.Lost.TryGetValue(g, out var lost) ? lost : 0);
+                coins[k] = Rules.TraderCoins(sold.Coins.TryGetValue(g, out var c) ? c : 0);
+                cost[k] = costs != null && costs.TryGetValue(g, out var paid) ? Whole(paid * rate) : -1;
+            }
+            return Rules.TripRecord(numbers, good, count, cost, coins);
+        }
+        private static int Miles(int from, int to)
+        {
+            var ports = Port.ports;
+            if (from == to || ports == null || from < 0 || to < 0 || from >= ports.Length || to >= ports.Length || !ports[from] || !ports[to]) return 0;
+            return Whole(Mission.GetDistance(ports[from], ports[to]));
+        }
+        internal static void Arrived(BoatState b, int saleCurrency, double hour)
         {
             int i = IndexOf(b); if (i < 0) return;
-            var s = Office.State; int house = s.fleetHouse[i], region = Office.Region(house), coin = Rules.CoinClamp(saleCurrency);
-            double sold = sales.TryGetValue(b, out var v) ? v : 0; sales.Remove(b);
-            double profit = sold - s.fleetCost[i]; s.fleetCost[i] = 0;
-            double share = profit * Share(s.fleetKind[i], b.units);
-            int coins = (int)Math.Floor(Math.Abs(share) * MarketEntry.Fx.State.smooth[coin]), t = Office.TreasuryAt(s.treasury, region, coin);
-            if (share >= 0) { s.treasury[t] = (int)Math.Min(int.MaxValue, (long)s.treasury[t] + coins); s.earned[t] = (int)Math.Min(int.MaxValue, (long)s.earned[t] + coins); OfficeRecords.Add(house, RecordKind.Trip, coin, coins); }
-            else { int taken = Math.Min(coins, s.treasury[t]); s.treasury[t] -= taken; OfficeRecords.Add(house, RecordKind.Trip, coin, -taken); }
-            s.fleetLife[i] = (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, (long)s.fleetLife[i] + (long)Math.Round(share)));
+            var s = Office.State; int house = s.fleetHouse[i], region = Office.Region(house), coin = Rules.CoinClamp(saleCurrency), day = GameState.day;
             if (!Fitted()) Fit();
-            int signed = share >= 0 ? coins : -coins;
+            var trader = FleetTraderEntry.FleetTraders.Of(i); var met = FleetTraderEntry.FleetTraders.EventOf(trader);
+            double sold = sales.TryGetValue(b, out var v) ? v : 0; sales.Remove(b);
+            double rate = MarketEntry.Fx.State.smooth[coin], gold = MarketEntry.FxRules.Gold, find = met != null ? met.Effects[Rules.EventFind] * s.fleetCost[i] : 0, soaked = soakedLoss; soakedLoss = 0;
+            if (find > 0) { Purse(trader); sold += find; trader.purse[coin] = (int)Math.Min(int.MaxValue, (long)trader.purse[coin] + Rules.TraderCoins(find * rate)); }
+            double cost = s.fleetCost[i], profit = sold - cost; s.fleetCost[i] = 0;
+            bool judged = trader != null && trader.terms && FleetTraderEntry.FleetTraders.SwapOf(i) == null, inDebt = judged && trader.debt > 0;
+            var bill = Settle(i, house, coin, profit, hour);
+            FleetTraderEntry.Council.Share(region, house, bill.Coin, profit, bill.Paid);
+            double part = profit > 0 ? profit - bill.Cut / rate : profit;
+            int t = Office.TreasuryAt(s.earned, region, bill.Coin), whole = Whole(profit * rate);
+            s.earned[t] = (int)Math.Min(int.MaxValue, (long)s.earned[t] + bill.Paid);
+            s.fleetLife[i] = Whole(s.fleetLife[i] + profit);
             soldGoods.TryGetValue(b, out var byGood); soldGoods.Remove(b);
+            string aboard = s.fleetAboard[i]; s.fleetAboard[i] = null;
             if (b.destination >= 0) s.fleetPorts[i] = Rules.Tally(s.fleetPorts[i], b.destination, 1);
-            int top = -1; double most = double.MinValue;
-            if (byGood != null) foreach (var kv in byGood.Value) { s.fleetGoods[i] = Rules.Tally(s.fleetGoods[i], kv.Key, byGood.Crates[kv.Key]); if (kv.Value > most) { most = kv.Value; top = kv.Key; } }
-            if (b.goods != null && b.goods.Length > 0 && b.destination >= 0)
+            if (byGood != null) foreach (var kv in byGood.Crates) s.fleetGoods[i] = Rules.Tally(s.fleetGoods[i], kv.Key, kv.Value);
+            int miles = Miles(b.origin, b.destination); s.fleetMiles[i] = (int)Math.Min(int.MaxValue, (long)s.fleetMiles[i] + miles);
+            Roll(i, day);
+            Rules.SumAdd(s.fleetSums, i * Window, day, profit);
+            Rules.SumAdd(s.fleetCosts, i * CostParts * Window, day, bill.Crew); Rules.SumAdd(s.fleetCosts, (i * CostParts + 1) * Window, day, bill.Supplies);
+            Rules.SumAdd(s.fleetCosts, (i * CostParts + 2) * Window, day, bill.Upkeep); Rules.SumAdd(s.fleetCosts, (i * CostParts + 3) * Window, day, bill.Dues);
+            if (s.fleetKind[i] >= 0 && bill.Days > 0 && met == null)
             {
-                s.fleetLast[i] = (int)Math.Round(share); s.fleetLastCoin[i] = coin; s.fleetLastCoins[i] = signed;
-                LogTrip(i, b.destination, coin, signed, top, top >= 0 ? byGood.Crates[top] : 0);
-                int value = (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, Math.Round(share)));
-                if (s.fleetBestPort[i] == 0 || value > s.fleetBestValue[i]) { s.fleetBestPort[i] = b.destination + 1; s.fleetBestCoin[i] = coin; s.fleetBestCoins[i] = signed; s.fleetBestValue[i] = value; }
+                var sailed = FleetTraderEntry.FleetTraders.Of(i); double divisor = sailed != null && sailed.divisor > 0 ? sailed.divisor : Divisor(i, RowOf(i, s.fleetKind[i]));
+                Rules.SumAdd(s.fleetOwn, i * Rules.OwnDays, day, profit * divisor, Rules.OwnDays); Rules.SumAdd(s.fleetOwnDays, i * Rules.OwnDays, day, bill.Days * 24, Rules.OwnDays);
             }
-            Roll(i, GameState.day); s.fleetSums[i * Window + GameState.day % Window] += (int)Math.Round(share);
-            if (s.fleetKind[i] >= 0 && b.group != Clamped(s.fleetKind[i]).Group) Shape(b, house, s.fleetHull[i], s.fleetKind[i]);
+            bool trip = b.goods != null && b.goods.Length > 0 && b.destination >= 0;
+            TraderTrip(i, day, trip, b.destination, coin, profit, part, whole, profit > 0 ? whole - bill.Cut : whole, bill, byGood, miles);
+            double rescue = met != null ? met.Effects[Rules.EventRep] : 0;
+            if (trader != null && (trip || rescue > 0)) Fame(trader, b.destination, trip, profit > 0, rescue);
+            if (trader != null) Talk(i, trader);
+            judgedTotal = judgedDeal = judgedLoad = judgedTypical = judgedTrip = judgedCosts = judgedDebt = judgedUnpaid = judgedWaited = judgedCompany = judgedTalk = judgedHeld = judgedFade = judgedOmen = judgedRest = judgedPercent = 0;
+            if (judged)
+            {
+                int left = Rules.TripLeft(profit > 0 ? whole - bill.Cut : whole, bill.Kept, bill.Missing, bill.Gift, Whole(bill.Wage * rate), Whole(bill.Reward * rate),
+                    Whole(bill.Crew * rate) + Whole(bill.Supplies * rate) + Whole(bill.Upkeep * rate) + Whole(bill.Dues * rate));
+                Judge(i, trader, trip, bill, profit, inDebt, b.destination, day, Load(b), met != null ? trader.eventLift : 0, left >= 0);
+            }
+            double gained = 0;
+            if (judged && trip && s.fleetKind[i] >= 0)
+            {
+                gained = Rules.TraderExperience(profit, cost, bill.Days, Clamped(s.fleetKind[i]).Market == RouteMarket.Small, FleetTraderEntry.FleetTraders.Lever(trader, Rules.LeverExperience));
+                Wanted(i, trader, FleetTraderEntry.FleetTraders.Gain(i, trader, gained), day);
+            }
+            if (trip)
+            {
+                var numbers = tripNumbers; int crates = b.goods.Length;
+                numbers[Rules.TripProfit] = whole; numbers[Rules.TripWage] = Whole(bill.Wage * rate); numbers[Rules.TripCrew] = Whole(bill.Crew * rate); numbers[Rules.TripSupplies] = Whole(bill.Supplies * rate);
+                numbers[Rules.TripUpkeep] = Whole(bill.Upkeep * rate); numbers[Rules.TripDues] = Whole(bill.Dues * rate); numbers[Rules.TripHours] = aboard == null ? -1 : Whole(bill.Hours);
+                numbers[Rules.TripEvent] = met != null ? trader.tripEvent : 0;
+                numbers[Rules.TripEventCoins] = met == null ? 0 : Whole((bill.EventBill + bill.Reward + find) * rate + soaked) + bill.Missing + bill.Gift;
+                numbers[Rules.TripEventCrates] = met == null ? 0 : Math.Max(Rules.EventCrates(crates, met.Effects[Rules.EventLost]), Rules.EventCrates(crates, met.Effects[Rules.EventSoaked]));
+                numbers[Rules.TripFrom] = b.origin + 1; numbers[Rules.TripSoldIn] = coin + 1; numbers[Rules.TripCut] = bill.Cut; numbers[Rules.TripKept] = bill.Kept;
+                numbers[Rules.TripWageDays] = Whole(bill.Days * 10); numbers[Rules.TripPromised] = 0; numbers[Rules.TripTypical] = Whole(judgedTypical / gold * rate);
+                numbers[Rules.TripOpinion] = Whole((judgedTotal + judgedOmen) * 10); numbers[Rules.TripOpinionDeal] = Whole(judgedDeal * 10); numbers[Rules.TripOpinionLoad] = Whole(judgedLoad * 10);
+                numbers[Rules.TripExperience] = Whole(gained);
+                numbers[Rules.TripOpinionCosts] = Whole(judgedCosts * 10); numbers[Rules.TripOpinionTrip] = Whole(judgedTrip * 10) - numbers[Rules.TripOpinionCosts]; numbers[Rules.TripOpinionDebt] = Whole(judgedDebt * 10); numbers[Rules.TripOpinionUnpaid] = Whole(judgedUnpaid * 10);
+                numbers[Rules.TripOpinionWaited] = Whole(judgedWaited * 10); numbers[Rules.TripOpinionCompany] = Whole(judgedCompany * 10); numbers[Rules.TripOpinionTalk] = Whole(judgedTalk * 10);
+                numbers[Rules.TripOpinionHeld] = Whole(judgedHeld * 10); numbers[Rules.TripOpinionFade] = Whole(judgedFade * 10); numbers[Rules.TripOpinionOmen] = Whole(judgedOmen * 10);
+                numbers[Rules.TripOpinionRest] = Whole(judgedRest * 10); numbers[Rules.TripLoad] = Whole(judgedPercent);
+                var record = Record(byGood, aboard, rate, numbers);
+                Rules.TripGood(record, 0, 0, out int top, out int most, out _, out _);
+                s.fleetLast[i] = Whole(bill.Paid / MarketEntry.Fx.State.smooth[bill.Coin]); s.fleetLastCoin[i] = bill.Coin; s.fleetLastCoins[i] = bill.Office;
+                KeepTrip(i, b.destination, bill.Coin, bill.Office, top, most, record);
+                int value = Whole(profit);
+                if (s.fleetBestPort[i] <= 0 || value > s.fleetBestValue[i]) { s.fleetBestPort[i] = b.destination + 1; s.fleetBestCoin[i] = coin; s.fleetBestCoins[i] = whole; s.fleetBestValue[i] = value; }
+            }
+            if (met != null) Plugin.Log?.LogInfo("Trade office: " + s.fleetName[i] + "'s sale at " + PortName(b.destination) + " after \"" + met.Name + "\": " + Rules.TraderNumber(bill.EventBill * gold, 1) + " gold billed, " +
+                Rules.TraderNumber(bill.Reward * gold, 1) + " gold rewarded, " + Rules.TraderNumber(find * gold, 1) + " gold found, " + Rules.TraderNumber(soaked, 0) + " coins lost to the wet, " + bill.Missing + " of the share kept, " + bill.Gift + " given.");
+            FleetTraderEntry.FleetTraders.TakeOver(i, hour);
+            bool lost = judged && trader.angry && trader.opinion <= Rules.OpinionLeaveAt;
+            if (!lost) ChangeAtSale(i, hour);
+            if (!lost && MoveAtSale(i, hour)) return;
+            if (s.fleetKind[i] >= 0) { if (b.group != Clamped(s.fleetKind[i]).Group) Shape(b, house, s.fleetHull[i], s.fleetKind[i]); else Reshape(b, i); }
+            if (lost) Lost(i, trader);
         }
-        private static void LogTrip(int i, int port, int coin, int coins, int good, int crates)
+        private static double[] fameCarry = new double[0];
+        private static SaveState fameState;
+        private static void Fame(TraderState t, int port, bool cargo, bool won, double extra)
+        {
+            double percent = (cargo ? FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRep) + (won ? FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRepWin) : 0) : 0) + Math.Max(0, extra); if (!(percent > 0)) return;
+            var m = World.Market(port); int account = m ? MarketEntry.Reputations.Account(m) : Rules.Account(port, Content.Port(port)?.Region ?? -1); if (account < 0) return;
+            int level = MarketEntry.Reputations.Level(account);
+            double gain = Rules.TraderRepGain(percent, level, MarketEntry.Reputations.Required(account, level), MarketEntry.Reputations.Required(account, 1));
+            if (fameState != World.State || fameCarry.Length <= account) { if (fameState != World.State) fameCarry = new double[0]; Array.Resize(ref fameCarry, Math.Max(account + 1, Content.RegionCount + 1)); fameState = World.State; }
+            fameCarry[account] += gain * MarketEntry.Reputations.Fame(account); int whole = (int)Math.Floor(fameCarry[account] + 1e-8); if (whole <= 0) return;
+            fameCarry[account] -= whole; MarketEntry.Reputations.Change(whole, account);
+            Plugin.Log?.LogInfo("Trade office: " + FleetTraderEntry.FleetTraders.NameOf(t) + "'s arrival at " + PortName(port) + " gave " + whole + " reputation (" + Rules.TraderNumber(percent, 2) + "% of the level's " + MarketEntry.Reputations.Required(account, Math.Max(1, level)) + ").");
+        }
+        private static double Load(BoatState b)
+        {
+            int n = b.goods == null ? 0 : b.goods.Length; double mass = 0; var prefabs = PrefabsDirectory.instance;
+            if (prefabs != null && b.weight > 0)
+                for (int k = 0; k < n; k++) { var item = prefabs.GetGood(b.goods[k]); if (item) mass += item.mass; }
+            return Rules.HoldLoad(n, b.units, mass, b.weight);
+        }
+        private static void Judge(int i, TraderState t, bool trip, Bill bill, double profit, bool inDebt, int port, int day, double load, double struck, bool gained)
+        {
+            double gold = MarketEntry.FxRules.Gold, cover = Rules.DealCoverKept(t.dealEstimate, t.share, t.wage * gold, t.dealCosts);
+            double typical = Math.Max(0, t.dealEstimate) * Middle(Office.State.fleetKind[i], Office.State.fleetHull[i]) * Math.Max(0, bill.Days);
+            double steps = trip ? Rules.TripSteps(profit * gold, typical) : 0, lean = Rules.OpinionLean(cover * t.dealCosts, t.wage * gold);
+            double zero = Zero(t, false); bool under = load < Rules.LoadFull;
+            double penalty = Rules.LoadPenalty(load, cover, t.dealCosts > 0 ? t.wage * gold / t.dealCosts : 0, bill.Days, zero, Rules.LoadHeld(t.loads));
+            double company = t.companyOwed, talk = t.talkOwed;
+            var r = Rules.OpinionAtSale(Rules.OpinionExact(t), t.waiting, cover, bill.Days, steps, lean, t.dealCosts, inDebt, t.wageOwed > 0, under,
+                FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverTripDown), zero, company + talk, Rules.OpinionLift(t), bill.Costs * gold - t.dealCosts * Math.Max(0, bill.Run), gained, t.fleetBoost,
+                FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverTripUp));
+            t.companyOwed = t.talkOwed = 0;
+            double was = Rules.OpinionExact(t);
+            Rules.OpinionSet(t, r.After); t.waiting = 0;
+            double mid = Rules.OpinionExact(t);
+            if (penalty > 0) Rules.OpinionAdd(t, -penalty);
+            Angered(i, t);
+            double now = Rules.OpinionExact(t), sale = Math.Max(mid, now) - was, loadRow = now - was - sale;
+            if (penalty > 0 && !t.angry) t.loads = Rules.LoadHold(t.loads, -loadRow);
+            t.loadBack = !under;
+            Rules.OpinionRows(r, sale, company, talk, out double tripRow, out double debtRow, out double unpaidRow, out double companyRow, out double talkRow);
+            if (Math.Abs(companyRow) > 1e-9) t.moods = Rules.MoodPush(t.moods, day, Rules.MoodCompany, companyRow, 0, true);
+            if (Math.Abs(talkRow) > 1e-9) t.moods = Rules.MoodPush(t.moods, day, Rules.MoodTalk, talkRow, 0, true);
+            if (Math.Abs(debtRow) > 1e-9) t.moods = Rules.MoodPush(t.moods, day, Rules.MoodDebt, debtRow, (int)Math.Round(bill.Days), false);
+            if (Math.Abs(unpaidRow) > 1e-9) t.moods = Rules.MoodPush(t.moods, day, Rules.MoodUnpaid, unpaidRow, 0, false);
+            if (Math.Abs(loadRow) > 1e-9) t.moods = Rules.MoodPush(t.moods, day, Rules.MoodLoad, loadRow, (int)Math.Round(load), false);
+            if (trip || Math.Abs(tripRow) > 1e-9) t.moods = Rules.MoodPush(t.moods, day, Rules.MoodOfTrip(r.Trip, r.Costs, tripRow, steps), tripRow, port, false);
+            double fade = r.After - Math.Max(-100, Math.Min(100, was + r.Move));
+            judgedTotal = Rules.OpinionExact(t) - was; judgedLoad = loadRow; judgedTypical = typical; judgedTrip = r.Trip; judgedCosts = r.Costs; judgedDebt = r.Debt; judgedUnpaid = r.Unpaid;
+            judgedWaited = r.Waited; judgedCompany = company; judgedTalk = talk; judgedFade = fade; judgedOmen = struck; judgedPercent = Math.Max(0, Math.Min(100, load));
+            judgedRest = judgedTotal - (r.Move + fade + loadRow);
+            string name = FleetTraderEntry.FleetTraders.NameOf(t);
+            if (t.wageOwed > 0) Notice.Show("The treasury could not pay " + name + "'s whole wage at " + PortName(port));
+            Warned(i, t);
+            Plugin.Log?.LogInfo("Trade office: " + name + "'s opinion at the sale at " + PortName(port) + ": " + Rules.TraderNumber(was, 2) + " to " + Rules.TraderNumber(Rules.OpinionExact(t), 2) + " (trip " + Rules.TraderNumber(r.Trip, 2) + ", profit " + Rules.TraderNumber(profit * gold, 1) + " gold against a typical " + Rules.TraderNumber(typical, 1) + ", steps " + Rules.TraderNumber(steps, 2) + ", lean " + Rules.TraderNumber(lean, 2) + ", costs " + Rules.TraderNumber(r.Costs, 2) + ", debt " + Rules.TraderNumber(r.Debt, 2) + ", unpaid " + Rules.TraderNumber(r.Unpaid, 0) +
+                ", waited " + Rules.TraderNumber(r.Waited, 2) + ", hold " + Rules.TraderNumber(load, 0) + "% loaded, load penalty " + Rules.TraderNumber(loadRow, 2) + ", " +
+                Rules.TraderNumber(Rules.LoadHeld(t.loads), 2) + " held, time in fleet " + Rules.TraderNumber(t.fleetBoost, 2) + (t.angry ? ", Angry" : "") + ").");
+        }
+        internal static void EndStop(TraderState t, double hour)
+        {
+            double h = Math.Max(0, hour - t.stoppedAt); t.stoppedHours += h; if (t.stopAngry) t.angryHours += h;
+            t.stopped = t.stopAngry = false;
+        }
+        internal static void Angered(int i, TraderState t)
+        {
+            if (!Rules.OpinionAngered(t)) return;
+            if (t.stopped && !t.stopAngry) { double now = Startup.CalendarHour; t.stoppedHours += Math.Max(0, now - t.stoppedAt); t.stoppedAt = now; t.stopAngry = true; }
+            bool woman = FleetTraderEntry.FleetTraders.Woman(t); string name = FleetTraderEntry.FleetTraders.NameOf(t), ship = Office.State.fleetName[i];
+            Notice.Show(name + " is Angry and demands a new deal: " + ship + " stops trading in port until " + Rules.TraderHe(woman) + " signs one");
+            Plugin.Log?.LogInfo("Trade office: " + name + " of " + ship + " turned Angry at -70 on day " + GameState.day + ".");
+        }
+        private static void Warned(int i, TraderState t)
+        {
+            if (!t.angry || t.warned || Rules.OpinionExact(t) > Rules.OpinionWarnAt) return;
+            t.warned = true;
+            bool woman = FleetTraderEntry.FleetTraders.Woman(t); string name = FleetTraderEntry.FleetTraders.NameOf(t), ship = Office.State.fleetName[i];
+            Notice.Show(name + " is close to leaving with " + ship + ": sign a new deal with " + Rules.TraderHim(woman) + " first");
+            Plugin.Log?.LogInfo("Trade office: " + name + " of " + ship + " is close to leaving (" + t.opinion + ").");
+        }
+        private static void Lost(int i, TraderState t)
+        {
+            var s = Office.State; if (i < 0 || i >= Ships.Count) return;
+            string name = FleetTraderEntry.FleetTraders.NameOf(t), ship = s.fleetName[i]; int original = Keeps(i) ? s.fleetKept[i] : 0;
+            OfficeRecords.Add(s.fleetHouse[i], RecordKind.Lost, MarketEntry.FxRules.GoldCurrency, 0);
+            Notice.Show(Rules.FleetLost(name, ship, original > 0));
+            RemoveAt(i);
+            bool onSale = original > 0 && LoanEntry.Pledges.BackOnSale(original);
+            Plugin.Log?.LogInfo("Trade office: " + name + " left the fleet at -100" + (original == 0 ? " and took " + ship : onSale ? ": " + ship + ", a kept original (save index " + original + "), no longer owned, for sale again, sent to its sale berth once the player is away" :
+                ": " + ship + ", a kept original (save index " + original + "), not found owned in the world") + ", " + Rules.TraderNumber(Math.Max(0, t.debt) * MarketEntry.FxRules.Gold, 1) + " gold of debt lost.");
+        }
+        internal static void LetGo(int i, TraderState was, int kind)
+        {
+            var s = Office.State; if (was == null || s.fleetHouse == null || i < 0 || i >= s.fleetHouse.Length) return;
+            int left = Rules.DealDaysLeft(GameState.day, was.period);
+            Released(s.fleetHouse[i], was, kind, i, s.fleetName[i] + " with " + left + " days of the period left", Rules.TraderCoins(Rules.Severance(was.wage, left) * MarketEntry.Fx.State.smooth[Office.Coin(s.fleetHouse[i])]), left);
+        }
+        internal static void Released(int house, TraderState was, int kind, int skip, string from, int due, int daysLeft)
+        {
+            var s = Office.State; if (was == null || s.fleetHouse == null) return;
+            int region = Office.Region(house), home = Office.Coin(house), day = GameState.day, n = Content.RegionCount, got = 0;
+            var fx = MarketEntry.Fx.State;
+            if (due > 0)
+            {
+                Scratch(n); ReadTreasury(s, region, payTreasury); Array.Clear(payLent, 0, n);
+                got = Rules.ClerkPay(payTreasury, fx.smooth, fx.rates, home, due, payLent);
+                WriteTreasury(s, region, payTreasury); Record(house, RecordKind.Severance, payLent, -1);
+            }
+            double loss = Rules.ReplaceLoss(daysLeft, Rules.StageOf(was.opinion, was.angry)); int id = Rules.TraderId(was), hit = 0;
+            if (loss < 0)
+                for (int j = 0; j < Ships.Count && j < s.fleetHouse.Length; j++)
+                {
+                    var o = j == skip ? null : FleetTraderEntry.FleetTraders.Of(j); if (o == null || Office.Region(s.fleetHouse[j]) != region || Lever(o, Rules.LeverCalm, true) > 0) continue;
+                    double before = Rules.OpinionExact(o); Rules.OpinionAdd(o, loss); Angered(j, o);
+                    o.moods = Rules.MoodPush(o.moods, day, kind, Rules.OpinionExact(o) - before, id, false); hit++;
+                }
+            Plugin.Log?.LogInfo("Trade office: " + FleetTraderEntry.FleetTraders.NameOf(was) + " let go from " + from + ": " + got + " of " + due + " " + PlayerGold.GetCurrencyName(home) +
+                " severance paid, " + hit + " other traders of the region " + Rules.TraderNumber(loss, 0) + ".");
+        }
+        internal static string Give(int i, int coin, int coins)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); var s = World.State?.office;
+            if (t == null || s?.fleetHouse == null || i >= s.fleetHouse.Length) return "No trader";
+            if (!Rules.RegionIndex(coin)) return "No such coin";
+            if (coins <= 0) return "Type an amount";
+            int house = s.fleetHouse[i], at = Office.TreasuryAt(s.treasury, Office.Region(house), coin), day = GameState.day; double rate = MarketEntry.Fx.State.smooth[coin];
+            if (!(rate > 0)) return "No such coin";
+            if (s.treasury[at] < coins) return "Not enough in the treasury";
+            Rules.GiftSplit(coins, rate, t.debt, t.loan, out int toDebt, out int toLoan, out int toPurse);
+            s.treasury[at] -= coins - toDebt - toLoan;
+            t.debt = Math.Max(0, t.debt - toDebt / rate); if (t.debt < 1e-9) t.debt = 0;
+            t.loan = Math.Max(0, t.loan - toLoan / rate); if (t.loan < 1e-9) t.loan = 0;
+            Purse(t); t.purse[coin] = (int)Math.Min(int.MaxValue, (long)t.purse[coin] + toPurse);
+            OfficeRecords.Add(house, RecordKind.Given, coin, -coins); OfficeRecords.Add(house, RecordKind.Repaid, coin, toDebt + toLoan);
+            if (t.giftFrom <= 0 || day - (t.giftFrom - 1) >= Rules.GiftWindow) { t.giftFrom = day + 1; t.giftPoints = 0; }
+            double add = Math.Min(Rules.GiftPoints(coins / rate * MarketEntry.FxRules.Gold, t.dealCosts), Rules.GiftLeft(day, t.giftFrom, t.giftPoints)), moved = 0;
+            if (add > 0) { t.giftPoints += add; moved = Rules.OpinionAdd(t, add); t.giftLeft += Math.Max(0, moved); t.moods = Rules.MoodPush(t.moods, day, Rules.MoodGift, moved, coin, false); }
+            string name = FleetTraderEntry.FleetTraders.NameOf(t);
+            Notice.Show("You gave " + name + " " + coins.ToString("N0") + " " + PlayerGold.GetCurrencyName(coin));
+            Plugin.Log?.LogInfo("Trade office: " + coins + " " + PlayerGold.GetCurrencyName(coin) + " given to " + name + " (" + toDebt + " to the debt, " + toLoan + " to the cargo loan, " + toPurse + " into the purse); opinion +" +
+                Rules.TraderNumber(moved, 2) + (t.angry ? ", still Angry" : "") + ".");
+            return null;
+        }
+        internal static int GiftMost(int i, int coin)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); var s = World.State?.office;
+            if (t == null || s?.fleetHouse == null || i >= s.fleetHouse.Length || !Rules.RegionIndex(coin)) return 0;
+            int held = Math.Max(0, s.treasury[Office.TreasuryAt(s.treasury, Office.Region(s.fleetHouse[i]), coin)]);
+            return Math.Min(held, Rules.GiftCoins(Rules.GiftLeft(GameState.day, t.giftFrom, t.giftPoints), t.dealCosts, MarketEntry.Fx.State.smooth[coin]));
+        }
+        private static void TraderTrip(int i, int day, bool trip, int port, int coin, double profit, double part, int profitCoins, int partCoins, Bill bill, Sold byGood, int miles)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null) return;
+            RollTrader(i, t, day);
+            Rules.SumAdd(t.profits, 0, day, profit); Rules.SumAdd(t.parts, 0, day, part); Rules.SumAdd(t.wages, 0, day, bill.WagePaid); Rules.SumAdd(t.costs, 0, day, bill.Costs);
+            t.miles = (int)Math.Min(int.MaxValue, (long)t.miles + miles);
+            if (!trip) return;
+            t.trips++; if (profit < 0) t.losses++;
+            t.life += profit; t.lifePart += part;
+            int value = Whole(profit);
+            t.lastPort = port + 1; t.lastCoin = coin; t.lastProfit = profitCoins; t.lastPart = partCoins; t.lastValue = value;
+            if (t.bestPort <= 0 || value > t.bestValue) { t.bestPort = port + 1; t.bestCoin = coin; t.bestProfit = profitCoins; t.bestPart = partCoins; t.bestValue = value; }
+            t.ports = Rules.Tally(t.ports, port, 1);
+            if (byGood != null) foreach (var kv in byGood.Crates) t.goods = Rules.Tally(t.goods, kv.Key, kv.Value);
+        }
+        private static void RollTrader(int i, TraderState t, int day)
+        {
+            Rules.TraderSums(t, day);
+            int last = t.sumsDay; if (day <= last) return;
+            Rules.SumRoll(t.profits, 0, last, day); Rules.SumRoll(t.parts, 0, last, day); Rules.SumRoll(t.wages, 0, last, day); Rules.SumRoll(t.costs, 0, last, day);
+            if (Assigned(i)) t.routes = Rules.Tally(t.routes, Office.State.fleetKind[i], day - last);
+            if (i < Ships.Count) t.ships = Rules.Tally(t.ships, Ships[i].id, day - last);
+            t.sumsDay = day;
+        }
+        private static void LogTrip(int i, int port, int coin, int coins, int good, int crates) => KeepTrip(i, port, coin, coins, good, crates, Rules.TripRecord(null, null, null, null, null));
+        private static void KeepTrip(int i, int port, int coin, int coins, int good, int crates, byte[] record)
         {
             var s = Office.State;
             if (!Fitted()) Fit();
             int at = i * TripLog;
-            foreach (var a in new[] { s.fleetTripDay, s.fleetTripPort, s.fleetTripCoin, s.fleetTripCoins, s.fleetTripGood, s.fleetTripCrates }) Array.Copy(a, at, a, at + 1, TripLog - 1);
+            foreach (var a in new Array[] { s.fleetTripDay, s.fleetTripPort, s.fleetTripCoin, s.fleetTripCoins, s.fleetTripGood, s.fleetTripCrates, s.fleetTripShare }) Array.Copy(a, at, a, at + 1, TripLog - 1);
             s.fleetTripDay[at] = GameState.day; s.fleetTripPort[at] = port + 1; s.fleetTripCoin[at] = coin; s.fleetTripCoins[at] = coins;
-            s.fleetTripGood[at] = good + 1; s.fleetTripCrates[at] = crates;
+            s.fleetTripGood[at] = good + 1; s.fleetTripCrates[at] = crates; s.fleetTripShare[at] = s.fleetShare[i];
+            s.fleetTrips[i] = Rules.TripLogged(s.fleetTrips[i], record, TripLog);
         }
         internal static List<string[]> TripRows(int i)
         {
@@ -1184,51 +2627,64 @@ namespace EconomyOverhaul
                 int at = i * TripLog + r; if (at >= s.fleetTripPort.Length || s.fleetTripPort[at] <= 0) break;
                 int coins = at < s.fleetTripCoins.Length ? s.fleetTripCoins[at] : 0, coin = at < s.fleetTripCoin.Length ? Rules.CoinClamp(s.fleetTripCoin[at]) : 0;
                 int good = s.fleetTripGood != null && at < s.fleetTripGood.Length ? s.fleetTripGood[at] - 1 : -1, crates = s.fleetTripCrates != null && at < s.fleetTripCrates.Length ? s.fleetTripCrates[at] : 0;
+                float share = s.fleetTripShare != null && at < s.fleetTripShare.Length ? s.fleetTripShare[at] : 0;
                 rows.Add(new[] { at < s.fleetTripDay.Length ? s.fleetTripDay[at].ToString() : "", PortName(s.fleetTripPort[at] - 1), good >= 0 ? GoodName(good) + " x" + crates : "",
-                    (coins > 0 ? "+" : "") + coins.ToString("N0") + " " + OfficeUiParts.ShortCoin(coin) });
+                    (coins > 0 ? "+" : "") + coins.ToString("N0") + " " + OfficeUiParts.ShortCoin(coin) + (share > 0 ? " (" + Rules.PercentText(share * 100) + "%)" : "") });
             }
             return rows;
         }
-        private static string PortName(int p) { var port = p >= 0 && Port.ports != null && p < Port.ports.Length ? Port.ports[p] : null; return port ? port.GetPortName() : "port " + p; }
+        internal static bool Trip(int i, int r, out int day, out int port, out int good, out int crates, out int coin, out int coins, out int profit)
+        {
+            var s = World.State?.office; int at = i * TripLog + r; day = port = crates = coin = coins = profit = 0; good = -1;
+            if (s?.fleetTripPort == null || i < 0 || r < 0 || r >= TripLog || at >= s.fleetTripPort.Length || s.fleetTripPort[at] <= 0) return false;
+            day = at < s.fleetTripDay.Length ? s.fleetTripDay[at] : 0; port = s.fleetTripPort[at] - 1;
+            coins = at < s.fleetTripCoins.Length ? s.fleetTripCoins[at] : 0; coin = at < s.fleetTripCoin.Length ? Rules.CoinClamp(s.fleetTripCoin[at]) : 0;
+            good = s.fleetTripGood != null && at < s.fleetTripGood.Length ? s.fleetTripGood[at] - 1 : -1; crates = s.fleetTripCrates != null && at < s.fleetTripCrates.Length ? s.fleetTripCrates[at] : 0;
+            profit = s.fleetTrips != null && i < s.fleetTrips.Length ? Rules.TripNumber(s.fleetTrips[i], r, Rules.TripProfit) : 0;
+            return true;
+        }
+        internal static bool Best(int i, out int port, out int coin, out int profit)
+        {
+            var s = World.State?.office; port = -1; coin = profit = 0;
+            if (s?.fleetBestPort == null || i < 0 || i >= s.fleetBestPort.Length || s.fleetBestPort[i] <= 0) return false;
+            port = s.fleetBestPort[i] - 1; coin = s.fleetBestCoin != null && i < s.fleetBestCoin.Length ? Rules.CoinClamp(s.fleetBestCoin[i]) : 0;
+            profit = s.fleetBestCoins != null && i < s.fleetBestCoins.Length ? s.fleetBestCoins[i] : 0;
+            return true;
+        }
+        internal static string PortName(int p) { var port = p >= 0 && Port.ports != null && p < Port.ports.Length ? Port.ports[p] : null; return port ? port.GetPortName() : "port " + p; }
         internal static string GoodName(int g)
         {
             ShipItem item = null; try { item = PrefabsDirectory.instance ? PrefabsDirectory.instance.GetGood(g) : null; } catch { }
             return item ? item.name : "good " + g;
         }
+        private const string NoneYet = "none yet";
+        internal static string MostPort(string tally) { int port = Rules.Most(tally, out int visits); return port >= 0 ? PortName(port) + ", " + visits.ToString("N0") + (visits == 1 ? " visit" : " visits") : NoneYet; }
+        internal static string MostGoods(string tally) { int good = Rules.Most(tally, out int crates); return good >= 0 ? GoodName(good) + ", " + crates.ToString("N0") + (crates == 1 ? " crate" : " crates") : NoneYet; }
+        internal static string MostRoute(string tally, int region) { int kind = Rules.Most(tally, out int days); return kind >= 0 ? RouteName(kind, region) + " (" + Rules.OfficeDays(days) + ")" : NoneYet; }
         internal static string[] LifeRows(int i)
         {
-            var s = World.State?.office; const string none = "none yet";
-            if (s == null || i < 0) return new[] { none, none, none };
-            int port = Rules.Most(s.fleetPorts != null && i < s.fleetPorts.Length ? s.fleetPorts[i] : null, out int visits);
-            int good = Rules.Most(s.fleetGoods != null && i < s.fleetGoods.Length ? s.fleetGoods[i] : null, out int crates);
+            var s = World.State?.office;
+            if (s == null || i < 0) return new[] { NoneYet, NoneYet, NoneYet, NoneYet, Rules.OfficeMiles(0) };
             int best = s.fleetBestPort != null && i < s.fleetBestPort.Length ? s.fleetBestPort[i] - 1 : -1;
             int bestCoins = best >= 0 && i < s.fleetBestCoins.Length ? s.fleetBestCoins[i] : 0, bestCoin = best >= 0 && i < s.fleetBestCoin.Length ? Rules.CoinClamp(s.fleetBestCoin[i]) : 0;
-            return new[] { port >= 0 ? PortName(port) + ", " + visits + (visits == 1 ? " visit" : " visits") : none,
-                good >= 0 ? GoodName(good) + ", " + crates.ToString("N0") + (crates == 1 ? " crate" : " crates") : none,
-                best >= 0 ? PortName(best) + ", " + (bestCoins > 0 ? "+" : "") + bestCoins.ToString("N0") + " " + OfficeUiParts.ShortCoin(bestCoin) : none };
+            int region = s.fleetHouse != null && i < s.fleetHouse.Length ? Office.Region(s.fleetHouse[i]) : -1;
+            return new[] { MostPort(s.fleetPorts != null && i < s.fleetPorts.Length ? s.fleetPorts[i] : null), MostGoods(s.fleetGoods != null && i < s.fleetGoods.Length ? s.fleetGoods[i] : null),
+                best >= 0 ? PortName(best) + ", " + (bestCoins > 0 ? "+" : "") + bestCoins.ToString("N0") + " " + OfficeUiParts.ShortCoin(bestCoin) : NoneYet,
+                MostRoute(s.fleetRoutes != null && i < s.fleetRoutes.Length ? s.fleetRoutes[i] : null, region), Rules.OfficeMiles(s.fleetMiles != null && i < s.fleetMiles.Length ? s.fleetMiles[i] : 0) };
         }
         internal static int DaysIn(int i) { var s = World.State?.office; return s?.fleetJoined != null && i >= 0 && i < s.fleetJoined.Length ? Math.Max(0, GameState.day - s.fleetJoined[i]) : 0; }
         private static void Roll(int i, int day)
         {
             var s = Office.State; int last = s.fleetSumDay[i];
             if (day <= last) return;
-            for (int d = last + 1; d <= day && d <= last + Window; d++) s.fleetSums[i * Window + d % Window] = 0;
+            Rules.SumRoll(s.fleetSums, i * Window, last, day);
+            if (s.fleetCosts != null && (i + 1) * CostParts * Window <= s.fleetCosts.Length) for (int k = 0; k < CostParts; k++) Rules.SumRoll(s.fleetCosts, (i * CostParts + k) * Window, last, day);
+            if (s.fleetOwn != null && s.fleetOwnDays != null && (i + 1) * Rules.OwnDays <= Math.Min(s.fleetOwn.Length, s.fleetOwnDays.Length))
+            { Rules.SumRoll(s.fleetOwn, i * Rules.OwnDays, last, day, Rules.OwnDays); Rules.SumRoll(s.fleetOwnDays, i * Rules.OwnDays, last, day, Rules.OwnDays); }
+            if (s.fleetRoutes != null && i < s.fleetRoutes.Length && Assigned(i)) s.fleetRoutes[i] = Rules.Tally(s.fleetRoutes[i], s.fleetKind[i], day - last);
             s.fleetSumDay[i] = day;
         }
-        internal static double Estimate(int i)
-        {
-            var s = World.State?.office; if (s?.fleetSums == null || i < 0) return 0;
-            Roll(i, GameState.day);
-            int from = Math.Max(s.fleetJoined[i], s.fleetStart != null && i < s.fleetStart.Length ? s.fleetStart[i] : 0);
-            int days = Mathf.Clamp(GameState.day - from + 1, 1, Window), sum = 0;
-            for (int k = 0; k < Window; k++) sum += s.fleetSums[i * Window + k];
-            if (sum == 0 && s.fleetLast[i] == 0 && s.fleetLife[i] == 0 && i < Ships.Count) return Early(s.fleetKind[i], Ships[i].units);
-            return sum * MarketEntry.FxRules.Gold / days;
-        }
-        internal static double Early(int kind, int units) { var r = Table[kind >= 0 && kind < Table.Length ? kind : Table.Length - 1]; return units >= BigUnits ? r.EarlyBig : r.Early; }
         internal static double Gold(int value) => value * MarketEntry.FxRules.Gold;
-        internal static int FeeCoins(int house, int kind) => Math.Max(1, (int)Math.Ceiling(Fees[Mathf.Clamp(kind, 0, Fees.Length - 1)] / MarketEntry.FxRules.Gold * MarketEntry.Fx.State.smooth[Office.Coin(house)] - 1e-9));
-        internal static string FeeText(int i) { var s = Office.State; return FeeCoins(s.fleetHouse[i], s.fleetKind[i]).ToString("N0") + " " + OfficeUiParts.ShortCoin(Office.Coin(s.fleetHouse[i])) + "/day"; }
         internal static string LastTripText(int i)
         {
             var s = Office.State; bool has = s.fleetLastCoins != null && i < s.fleetLastCoins.Length && s.fleetLastCoin != null && i < s.fleetLastCoin.Length;
@@ -1244,23 +2700,174 @@ namespace EconomyOverhaul
                 int done = b.trip > 0 ? Mathf.Clamp((int)Math.Round(100 * (1 - b.remaining / b.trip)), 0, 100) : -1;
                 return "sailing from " + PortName(b.origin) + " to " + PortName(b.destination) + (done >= 0 ? ", " + done + "% of the way" : "");
             }
-            var s = World.State?.office; int house = s?.fleetHouse != null && i < s.fleetHouse.Length ? s.fleetHouse[i] : 0;
-            if (Held(b)) return "in port at " + PortName(b.origin) + ", waiting: " + (Unassigned(i) ? "its route is not set" : !Office.Live(house) ? "the office is closed" : !Office.Working(house, OfficeUpgrade.Fleet) ? "no clerk" : "the fee is unpaid");
+            if (Changing(i)) return "in port at " + PortName(b.origin) + ", " + ChangeWaitText(i);
+            if (Held(b)) return "in port at " + PortName(b.origin) + ", waiting: " + HeldWhy(i);
+            if (Angry(i)) return "in port at " + PortName(b.origin) + ", waiting: " + Demanding;
+            if (Stopped(i)) return "in port at " + PortName(b.origin) + ", waiting: " + NoMoney;
             double hours = b.remaining * .008;
             return "in port at " + PortName(b.origin) + (hours >= .5 ? ", sails in about " + Math.Round(hours) + " h" : "");
         }
+        private static string HeldWhy(int i)
+        {
+            var s = World.State?.office; int house = s?.fleetHouse != null && i < s.fleetHouse.Length ? s.fleetHouse[i] : 0;
+            return !FleetTraderEntry.FleetTraders.Has(i) ? "no trader" : Unassigned(i) ? "its route is not set" : !Office.Live(house) ? "the office is closed" : !Office.Working(house, OfficeUpgrade.Fleet) ? "no clerk" : Angry(i) ? Demanding : NoMoney;
+        }
+        internal static string Where(int i, out bool waits)
+        {
+            waits = false; if (i < 0 || i >= Ships.Count) return "unknown";
+            var b = Ships[i];
+            if (b.destination >= 0) return "at sea to " + PortName(b.destination);
+            if (!Held(b) && !Stopped(i) && !Angry(i)) return "in port at " + PortName(b.origin);
+            waits = true; return Changing(i) ? ChangeWaitText(i) : !Held(b) && Angry(i) ? Demanding : "waiting: " + HeldWhy(i);
+        }
+        internal static string ChangeWaitText(int i) { int j = ChangePartner(i); return Rules.ChangeWaiting(j >= 0 ? Office.State.fleetName[j] : "the other ship"); }
+        internal static string Place(int i)
+        {
+            if (i < 0 || i >= Ships.Count) return "unknown";
+            var b = Ships[i];
+            if (b.destination < 0) return Position(i);
+            int done = b.trip > 0 ? Mathf.Clamp((int)Math.Round(100 * (1 - b.remaining / b.trip)), 0, 100) : -1;
+            return "at sea to " + PortName(b.destination) + (done >= 0 ? ", " + done + "% of the way" : "");
+        }
+        internal static int SumsFrom(int i)
+        {
+            var s = World.State?.office; int from = 0; if (s == null || i < 0) return from;
+            if (s.fleetJoined != null && i < s.fleetJoined.Length) from = Math.Max(from, s.fleetJoined[i]);
+            if (s.fleetStart != null && i < s.fleetStart.Length) from = Math.Max(from, s.fleetStart[i]);
+            if (s.fleetFrom != null && i < s.fleetFrom.Length) from = Math.Max(from, s.fleetFrom[i]);
+            return from;
+        }
+        internal static bool SoldSince(int i, int from)
+        {
+            var s = World.State?.office; int at = i * TripLog;
+            return s?.fleetTripPort != null && s.fleetTripDay != null && i >= 0 && at < s.fleetTripPort.Length && at < s.fleetTripDay.Length && s.fleetTripPort[at] > 0 && s.fleetTripDay[at] >= from;
+        }
+        internal static double DailyProfit(int i)
+        {
+            var s = World.State?.office; if (s?.fleetSums == null || s.fleetSumDay == null || i < 0 || i >= Ships.Count || i >= s.fleetSumDay.Length || (i + 1) * Window > s.fleetSums.Length) return double.NaN;
+            int today = GameState.day, from = SumsFrom(i);
+            if (!SoldSince(i, from)) return double.NaN;
+            return Gold(Rules.SumRead(s.fleetSums, i * Window, s.fleetSumDay[i], today)) / Rules.SumDaysFrom(from, today);
+        }
+        internal static bool Expense(int i, double[] parts)
+        {
+            var s = World.State?.office;
+            if (parts == null || s?.fleetCosts == null || s.fleetSumDay == null || i < 0 || i >= Ships.Count || i >= s.fleetSumDay.Length || (i + 1) * CostParts * Window > s.fleetCosts.Length) return false;
+            int today = GameState.day, from = SumsFrom(i); if (!SoldSince(i, from)) return false;
+            double days = Rules.SumDaysFrom(from, today);
+            for (int k = 0; k < CostParts && k < parts.Length; k++) parts[k] = Rules.SumRead(s.fleetCosts, (i * CostParts + k) * Window, s.fleetSumDay[i], today) / days;
+            return true;
+        }
+        internal static bool TraderDaily(TraderState t, out double profit, out double part, out double wage, out double cost)
+        {
+            profit = part = wage = cost = 0; if (t == null || t.lastPort <= 0) return false;
+            int today = GameState.day; double days = Rules.SumDaysFrom(t.sumsFrom, today);
+            profit = Rules.SumRead(t.profits, 0, t.sumsDay, today) / days; part = Rules.SumRead(t.parts, 0, t.sumsDay, today) / days;
+            wage = Rules.SumRead(t.wages, 0, t.sumsDay, today) / days; cost = Rules.SumRead(t.costs, 0, t.sumsDay, today) / days;
+            return true;
+        }
+        internal static double Borrowed(TraderState t) => t == null ? 0 : Math.Max(0, t.loan) + Math.Max(0, t.debt);
+        internal static double Lent(int region)
+        {
+            var s = World.State?.office; double sum = 0; if (s?.fleetHouse == null) return sum;
+            for (int i = 0; i < Ships.Count && i < s.fleetHouse.Length; i++) if (Office.Region(s.fleetHouse[i]) == region) sum += Borrowed(FleetTraderEntry.FleetTraders.Of(i));
+            return sum;
+        }
         internal static void Midnight(int day)
         {
-            var s = World.State?.office; var l = World.State?.playerFleet; if (s?.fleetHouse == null || l == null) return;
-            for (int i = 0; i < l.Count && i < s.fleetHouse.Length; i++)
+            var s = World.State?.office; var l = World.State?.playerFleet; if (s?.fleetSumDay == null || s.fleetSums == null || l == null) return;
+            if (l.Count > 0 && !Fitted()) Fit();
+            for (int i = 0; i < l.Count && i < s.fleetSumDay.Length && (i + 1) * Window <= s.fleetSums.Length; i++)
             {
-                int house = s.fleetHouse[i]; if (!Office.Live(house) || !Office.Has(house, OfficeUpgrade.Fleet)) { s.fleetHeld[i] = 0; continue; }
-                if (Unassigned(i)) { s.fleetHeld[i] = 0; Roll(i, day); continue; }
-                int coin = Office.Coin(house), t = Office.TreasuryAt(s.treasury, Office.Region(house), coin);
-                int fee = FeeCoins(house, s.fleetKind[i]);
-                if (s.treasury[t] >= fee) { s.treasury[t] -= fee; s.fleetHeld[i] = 0; OfficeRecords.Add(house, RecordKind.Fees, coin, -fee); } else s.fleetHeld[i] = 1;
                 Roll(i, day);
+                var t = FleetTraderEntry.FleetTraders.Of(i); if (t == null || !t.terms) continue;
+                int days = t.profits != null && t.profits.Length == Rules.SumDays ? Math.Max(0, day - t.sumsDay) : 0;
+                RollTrader(i, t, day);
+                Nightly(i, t, day, days);
+                Sea(i, t, day, days);
             }
+            for (int i = l.Count - 1; i >= 0; i--) { var t = FleetTraderEntry.FleetTraders.Of(i); if (t != null && t.angry && t.opinion <= Rules.OpinionLeaveAt) Lost(i, t); }
+        }
+        private static void Nightly(int i, TraderState t, int day, int days)
+        {
+            if (days <= 0) return;
+            bool port = Ships[i].destination < 0, angry = t.angry && port;
+            double move = Rules.OpinionAtMidnight(days, t.stopped && port, angry);
+            if (move != 0)
+            {
+                double was = Rules.OpinionExact(t); Rules.OpinionAdd(t, move); Angered(i, t);
+                t.moods = Rules.MoodPush(t.moods, day, angry ? Rules.MoodAngry : Rules.MoodNoMoney, Rules.OpinionExact(t) - was, Ships[i].origin, true);
+            }
+            if (t.loadBack && !t.angry)
+            {
+                double back = Rules.LoadBack(t.loads, days);
+                if (back > 0)
+                {
+                    double was = Rules.OpinionExact(t); Rules.OpinionAdd(t, back);
+                    t.moods = Rules.MoodPush(t.moods, day, Rules.MoodLoadBack, Rules.OpinionExact(t) - was, 0, true);
+                }
+            }
+            if (t.envyBack > 0 && !t.angry)
+            {
+                double back = Math.Min(t.envyBack, Rules.CouncilEnvyBack * days); t.envyBack -= back;
+                Rules.OpinionAdd(t, back);
+            }
+            if (t.omenLeft != 0)
+            {
+                double fade = Rules.EventFade(t.omenLeft, days); t.omenLeft -= fade; if (Math.Abs(t.omenLeft) < 1e-9) t.omenLeft = 0;
+                Rules.OpinionAdd(t, -fade); Angered(i, t);
+            }
+            if (t.giftLeft > 0)
+            {
+                double fade = Math.Min(t.giftLeft, Rules.GiftFadeDay * days); t.giftLeft -= fade; if (t.giftLeft < 1e-9) t.giftLeft = 0;
+                Rules.OpinionAdd(t, -fade); Angered(i, t);
+            }
+            if (!t.angry)
+            {
+                double by = Rules.FleetBoost(Rules.OpinionExact(t), t.fleetBoost, days);
+                if (by != 0)
+                {
+                    double moved = Rules.OpinionAdd(t, by); t.fleetBoost = Math.Max(0, Math.Min(Rules.FleetMost, t.fleetBoost + (by > 0 ? Math.Max(0, moved) : by)));
+                    Angered(i, t);
+                }
+            }
+            Company(i, t, days);
+            Warned(i, t);
+            if (Rules.DealPeriodEnded(t.period, day - days, day))
+                Notice.Show(FleetTraderEntry.FleetTraders.NameOf(t) + "'s 30-day contract for " + Office.State.fleetName[i] + " has ended");
+        }
+        private static void Sea(int i, TraderState t, int day, int days)
+        {
+            var b = Ships[i]; if (days <= 0 || b.destination < 0) return;
+            if (t.tripEvent <= 0)
+                for (int d = Math.Max(t.eventDay + 1, day - days + 1); d <= day; d++)
+                {
+                    int k = FleetTraderEntry.FleetTraders.Throw(t, b.id, d); if (k < 0) continue;
+                    Met(i, t, b, k, d * 24.0); break;
+                }
+            t.eventDay = day;
+        }
+        private static void Met(int i, TraderState t, BoatState b, int k, double hour)
+        {
+            var e = FleetTraderEntry.FleetTraders.EventOf(k); if (e == null) return;
+            t.tripEvent = k + 1; t.eventHour = hour; t.eventLift = 0;
+            if (e.Effects[Rules.EventOpinion] != 0 && !t.angry)
+            {
+                double was = Rules.OpinionExact(t); Rules.OpinionAdd(t, e.Effects[Rules.EventOpinion]); Angered(i, t);
+                t.eventLift = Rules.OpinionExact(t) - was; t.omenLeft += t.eventLift;
+                t.moods = Rules.MoodPush(t.moods, (int)Math.Round(hour / 24), Rules.MoodEvent, t.eventLift, k + 1, false);
+            }
+            double speed = e.Effects[Rules.EventSpeed];
+            if (speed > 0) { b.speed = (float)(b.speed * speed); b.trip /= speed; b.remaining /= speed; }
+            if (e.Effects[Rules.EventHoliday] > 0) { t.holidayFrom = hour; t.holidayTo = hour + 24 * e.Effects[Rules.EventHoliday]; }
+            if (e.Effects[Rules.EventNews] > 0) t.news = true;
+            Plugin.Log?.LogInfo("Trade office: " + Office.State.fleetName[i] + " (trader " + b.id + ") met \"" + e.Name + "\" at sea at midnight of day " + (int)Math.Round(hour / 24) + ", from " + PortName(b.origin) + " to " + PortName(b.destination) + ", opinion " + Rules.TraderNumber(t.eventLift, 1) + ".");
+        }
+        internal static bool News(BoatState b)
+        {
+            var t = FleetTraderEntry.FleetTraders.Of(IndexOf(b)); if (t == null || !t.news) return false;
+            t.news = false;
+            return true;
         }
         internal static void Bankruptcy(int region)
         {
@@ -1273,7 +2880,9 @@ namespace EconomyOverhaul
         public static string Refusal(int region, int hull) { try { return OfficeFleet.Refusal(region, hull); } catch (Exception e) { return e.Message; } }
         public static int Add(int region, int hull, string name, string rig) { try { return OfficeFleet.Add(region, hull, name, rig); } catch (Exception e) { Plugin.Log.LogWarning("Trade office: a ship not added to the fleet: " + e.Message); return -1; } }
         public static int AddKept(int region, int hull, string name, string rig, int saveIndex) { try { return saveIndex < 1 ? -1 : OfficeFleet.Add(region, hull, name, rig, saveIndex); } catch (Exception e) { Plugin.Log.LogWarning("Trade office: a ship not added to the fleet: " + e.Message); return -1; } }
+        public static float FeeFactor(int region) { try { return (float)(1 - Math.Min(100, FleetTraderEntry.Council.Boon(region, Rules.SeatDockmaster)) / 100); } catch (Exception) { return 1f; } }
         public static int Kept(int saveIndex) { try { return OfficeFleet.Kept(saveIndex); } catch (Exception) { return -1; } }
+        public static int Moving(int saveIndex) { try { return OfficeFleet.Moving(saveIndex); } catch (Exception) { return -1; } }
         public static string SailRefusal(GameObject boat)
         {
             try
@@ -1309,7 +2918,7 @@ namespace EconomyOverhaul
                     if (!float.IsNaN(angle)) text.Append("angle ").Append(angle.ToString("R", inv)).Append('\n');
                     if (flipped) text.Append("flipped\n");
                 }
-                return text.ToString();
+                return VisibleTraderEntry.FleetCompat.WithEmblems(text.ToString(), so ? so.sceneIndex : 0, refs);
             }
             catch (Exception e) { Plugin.Log.LogWarning("Trade office: a ship's rig not read: " + e.Message); return null; }
         }
@@ -1452,11 +3061,6 @@ namespace EconomyOverhaul
         }
     }
 
-    public sealed class CarrierAtCamera : MonoBehaviour
-    {
-        private void LateUpdate() { var cam = Camera.main; if (cam) transform.position = cam.transform.position; }
-    }
-
     internal enum OfficePart { Table, Clerk, Paper, Book, Chest, Drop, Sign, CartDude, Cart }
     internal struct OfficePose
     {
@@ -1530,7 +3134,7 @@ namespace EconomyOverhaul
         }
         private static void Remove(int house) { if (sites.TryGetValue(house, out var s)) { if (s) s.Destroy(); sites.Remove(house); } }
         internal static void Refresh(int house) { var s = Site(house); if (s) s.Sync(); poll = 0; }
-        internal static void Clear() { foreach (var h in sites.Keys.ToList()) Remove(h); OfficeWharves.DropBuilt(); OfficePanel.Close(); }
+        internal static void Clear() { foreach (var h in sites.Keys.ToList()) Remove(h); OfficeWharves.DropBuilt(); OfficeBookEntry.OfficeBookUI.Close(); }
     }
 
     public sealed class OfficeSite : MonoBehaviour
@@ -1551,7 +3155,7 @@ namespace EconomyOverhaul
         internal Port Port => port;
         internal void Destroy()
         {
-            if (OfficePanel.IsOpenFor(house)) OfficePanel.Close();
+            if (OfficeBookEntry.OfficeBookUI.IsOpenFor(house)) OfficeBookEntry.OfficeBookUI.Close();
             UnityEngine.Object.Destroy(gameObject);
         }
         internal void Sync()
@@ -1786,12 +3390,14 @@ namespace EconomyOverhaul
         {
             var look = World.State?.office?.clerkLook; int li = Office.Slot(house);
             if (look != null && li >= 0 && li < look.Length && look[li] != null && ClerkLook.Apply(model, look[li])) return;
+            var s = Office.State; int i = Office.Slot(house);
+            if (Rules.ClerkAsDude(s.clerkOutfit[i])) { Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(house) + "'s clerk looks like the port dude."); return; }
             var all = VisibleTraderEntry.TraderOutfits.Outfits; if (all.Count == 0) return;
-            var s = Office.State; int i = Office.Slot(house), pick = s.clerkOutfit[i] - 1;
+            int pick = Rules.ClerkPicked(s.clerkOutfit[i]);
             if (pick < 0 || pick >= all.Count)
             {
                 var worn = new HashSet<int>(); int keeper = WharfKeeper.Outfit(house); if (keeper >= 0) worn.Add(keeper);
-                pick = Rules.PickOutfit(Office.Region(house), all.Select(o => o.Kind).ToList(), worn, UnityEngine.Random.value * .999999); s.clerkOutfit[i] = pick + 1;
+                pick = Rules.PickOutfit(Office.Region(house), all.Select(o => o.Kind).ToList(), worn, UnityEngine.Random.value * .999999); s.clerkOutfit[i] = Rules.ClerkSaved(pick);
             }
             if (pick >= 0 && VisibleTraderEntry.TraderOutfits.DressWhole(model, pick)) Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(house) + "'s clerk wears outfit " + pick + " (" + all[pick].From + ").");
         }
@@ -1873,7 +3479,7 @@ namespace EconomyOverhaul
                 foreach (var b in c.GetComponentsInChildren<GPButtonPortMissions>(true))
                 {
                     var go = b.gameObject; DestroyImmediate(b);
-                    var a = go.AddComponent<LoanAction>(); a.action = () => { if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUIClickSound(); OfficePanel.Open(house); }; a.lookText = "Trade office";
+                    var a = go.AddComponent<LoanAction>(); a.action = () => { if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUIClickSound(); OfficeBookEntry.OfficeBookUI.Open(house, OfficeBookPage.Office); }; a.lookText = "Trade office";
                 }
                 return c.GetComponentInChildren<LoanAction>(true);
             });
@@ -2477,6 +4083,7 @@ namespace EconomyOverhaul
                 var hold = new GameObject("trade office hold"); hold.SetActive(false);
                 var c = Object.Instantiate(src.gameObject, hold.transform); c.name = OfficeWharves.CleatName + " " + w.House + " " + i;
                 foreach (var o in c.GetComponentsInChildren<cakeslice.Outline>(true)) Object.DestroyImmediate(o);
+                foreach (var m in c.GetComponentsInChildren<GPButtonDockMooring>(true)) m.mooringIndex = 0;
                 var spring = c.GetComponent<SpringJoint>();
                 if (spring) { spring.connectedBody = null; spring.anchor = Vector3.zero; spring.spring = 0f; }
                 foreach (var col in c.GetComponents<Collider>()) col.enabled = true;
@@ -2718,7 +4325,7 @@ namespace EconomyOverhaul
         {
             var all = VisibleTraderEntry.TraderOutfits.Outfits; if (all.Count == 0) return -1;
             var worn = new HashSet<int>(); var s = World.State?.office; int i = Office.Slot(house);
-            if (s?.clerkOutfit != null && i >= 0 && i < s.clerkOutfit.Length && s.clerkOutfit[i] > 0) worn.Add(s.clerkOutfit[i] - 1);
+            int clerk = s?.clerkOutfit != null && i >= 0 && i < s.clerkOutfit.Length ? Rules.ClerkKept(s.clerkOutfit[i]) : -1; if (clerk >= 0) worn.Add(clerk);
             return Rules.PickOutfit(Office.Region(house), all.Select(o => o.Kind).ToList(), worn, new System.Random(house).NextDouble() * .999999);
         }
         internal static string KeeperLook(int house) { var a = World.State?.office?.keeperLook; int i = Office.Slot(house); return a != null && i >= 0 && i < a.Length ? a[i] : null; }
@@ -3096,7 +4703,7 @@ namespace EconomyOverhaul
             if (!ReferenceEquals(swapped, __instance)) swapped = __instance;
             swappedNow = true; ___sandSteps = ___stoneSteps;
         }
-        static Exception Finalizer(Exception __exception) { Restore(); return __exception; }
+        static void Finalizer() { Restore(); }
         private static void Restore() { if (!swappedNow) return; if (swapped) Fields.Set(swapped, "sandSteps", sand); swappedNow = false; }
     }
     public static class OfficeWharfApi
@@ -3132,13 +4739,15 @@ namespace EconomyOverhaul
         [HarmonyPriority(Priority.Last)]
         static void Postfix(Shipyard __instance, bool __runOriginal)
         {
-            if (!__runOriginal || !OfficeWharves.IsYard(__instance)) return;
+            if (!__runOriginal) return; bool wharf = OfficeWharves.IsYard(__instance);
+            double part = wharf ? 1 : FleetTraderEntry.Council.Boon(MarketEntry.Reputations.Location(__instance, __instance.region), Rules.SeatCarpenter) / 100; if (!(part > 0)) return;
             try
             {
                 var ui = ShipyardUI.instance ? ShipyardUI.instance.shipyardOrderText : null; if (!ui) return;
                 var lines = Fields.Get<List<string>>(ui, "lines"); var changed = new List<string[]>();
-                int off = Rules.FreeAtWharf(lines, changed);
-                if (!warned && (__instance.IncludeHullCleaning() || __instance.IncludeRepair()) && !lines.Any(l => l != null && (l.EndsWith(": hull cleaning", StringComparison.Ordinal) || l.EndsWith(": hull repair", StringComparison.Ordinal))))
+                int off = Rules.CutLines(lines, wharf ? Rules.WharfFreeLines : Rules.CouncilYardLines, part, changed, out int whole);
+                if (whole != 0 && Fields.Get<int>(__instance, "currentOrderTotal") == 0) return;
+                if (wharf && !warned && (__instance.IncludeHullCleaning() || __instance.IncludeRepair()) && !lines.Any(l => l != null && (l.EndsWith(": hull cleaning", StringComparison.Ordinal) || l.EndsWith(": hull repair", StringComparison.Ordinal))))
                 { warned = true; Plugin.Log.LogWarning("Trade office: a wharf yard's order has no hull cleaning or repair line to make free (another mod changed the order?); charged as the order says."); }
                 if (off == 0) return;
                 int total = Fields.Get<int>(__instance, "currentOrderTotal") - off;
@@ -3213,13 +4822,7 @@ namespace EconomyOverhaul
     public sealed class ClerkTalk : MonoBehaviour
     {
         internal OfficeSite site;
-        internal static readonly string[] Greetings = {
-            "Good day, Boss. The books are in order and the office is at your service. Shall I report?",
-            "Welcome back, Boss. The ledgers are balanced and I have kept watch on the harbour. Shall I report?",
-            "Ah, Boss! I have letters from the morning tide and news from the quay. Would you hear it?",
-            "At your service, Boss. Nothing has left this harbour without me noting it. Shall I report?",
-            "Good to see you, Boss. The office runs smoothly, and I have news of ships and markets. Shall I go on?",
-            "Boss, a pleasure. The clerks of the other offices keep me well informed. Shall I report?" };
+        internal static readonly string[] Greetings = Rules.ClerkGreetings[Rules.StageHappy];
         internal const float Leave = 4.5f;
         private readonly List<KeyValuePair<string, string>> lines = new List<KeyValuePair<string, string>>();
         private int line; private bool fallback; private float timer;
@@ -3241,13 +4844,16 @@ namespace EconomyOverhaul
         private void Compose()
         {
             lines.Clear();
-            int house = site ? site.house : 0, coin = Office.Coin(house);
+            int house = site ? site.house : 0, coin = Office.Coin(house), region = Office.Region(house);
             if (Office.Wages(house) > 0)
             {
                 lines.Add(new KeyValuePair<string, string>("Forgive me, Boss, but my wages are owed: " + Office.Wages(house).ToString("N0") + " " + PlayerGold.GetCurrencyName(coin) + ". The treasury ran dry. You can settle them at the office's papers.", "I'll see to it."));
                 return;
             }
-            lines.Add(new KeyValuePair<string, string>(Greetings[UnityEngine.Random.Range(0, Greetings.Length)], "Let me hear it."));
+            string warning = OfficeFleet.ClerkWarning(region);
+            if (warning != null) lines.Add(new KeyValuePair<string, string>(warning, Rules.ClerkWarnReply));
+            var greetings = Rules.ClerkGreetingsOf(OfficeFleet.ClerkStage(region));
+            lines.Add(new KeyValuePair<string, string>(greetings[UnityEngine.Random.Range(0, greetings.Length)], "Let me hear it."));
             int port = site && site.Port ? site.Port.portIndex : -1;
             string left = null, expected = null;
             if (port >= 0) TraderEntry.Fleet.ClerkShips(port, out left, out expected);
@@ -3339,7 +4945,8 @@ namespace EconomyOverhaul
                 ui.transform.localScale = atScale; bubbleGfx = buttonGfx = null;
             }
             if (!npcText || !buttonText) { Plugin.Log.LogWarning("Trade office: the clerk's speech has no texts."); return false; }
-            Plugin.Log.LogInfo("Trade office: the clerk speaks in " + (fallback ? "a copy of the house's sign (no tavern bubble was taken at the start menu)" : "the tavern's speech bubble") + ".");
+            if (fallback) Plugin.Log.LogWarning("Trade office: the clerk speaks in a copy of the house's sign (no tavern bubble was taken at the start menu).");
+            else Plugin.Log.LogInfo("Trade office: the clerk speaks in the tavern's speech bubble.");
             return true;
         }
         private float Across(Transform part, Vector3 axis) => ui.transform.InverseTransformVector(part.TransformVector(axis)).magnitude;
@@ -3638,481 +5245,13 @@ namespace EconomyOverhaul
         internal static int HouseOf(Component c) { var b = c ? c.GetComponent<OfficeBox>() : null; return b ? b.house : 0; }
     }
 
-    public sealed class OfficePanel : MonoBehaviour
-    {
-        internal static OfficePanel Instance;
-        private GameObject root; private Transform details;
-        private TextMesh title, status, infoTitle, infoText, infoPrice, infoCorner;
-        private readonly TextMesh[] rows = new TextMesh[8]; private readonly BoxCollider[] rowBoxes = new BoxCollider[8];
-        private LoanAction confirm, close, extra; private TextMesh confirmText, closeText, extraText; private Material confirmMaterial, extraMaterial; private Color confirmColor;
-        private const float InfoTitleTop = .565f, InfoTop = .445f, InfoWidth = .78f, TitleWidth = .85f, CornerX = -.72f, CornerGap = .04f; private Vector3 infoScale;
-        private const float StatusGap = .02f;
-        private float buttonsTop = -.49f, statusY = -.43f, bottomStatus = -.37f, bottomFree = -.47f;
-        private const int RouteMax = Content.OfficeRoutes; private const float RouteX = -.35f, RouteW = .74f, RouteH = .12f, RouteGap = .015f;
-        private readonly GameObject[] routePlates = new GameObject[RouteMax]; private readonly TextMesh[] routeTexts = new TextMesh[RouteMax];
-        private readonly BoxCollider[] routeBoxes = new BoxCollider[RouteMax]; private readonly LoanAction[] routeActions = new LoanAction[RouteMax], routeLabelActions = new LoanAction[RouteMax];
-        private bool routeOpen; private int[] routeKinds = new int[0];
-        private const float TabY = .67f, TabH = .135f, TabPad = .065f, TabGap = .025f, TabLabelLift = .018f;
-        private readonly GameObject[] tabPlates = new GameObject[6]; private Material tabOnMat, tabOffMat;
-        private int house, selected, tab, crewSelected; private float timer, lockedUntil;
-        internal static readonly Color Unavailable = new Color32(48, 48, 48, 255);
-        internal static readonly string[] TabNames = { "Upgrades", "Crew", "Items", "Regional", "Modded", "Fleet" };
-        private readonly TextMesh[] tabs = new TextMesh[6]; private readonly BoxCollider[] tabBoxes = new BoxCollider[6];
-        private int shipSelected;
-        internal int ShipSelected { get => shipSelected; set { shipSelected = value; routeOpen = false; Refresh(); } }
-        private List<OfficeCrew.Candidate> candidates = new List<OfficeCrew.Candidate>(); private int candidatesPeriod = -1;
-        private bool TabShown(int t) => t == 0 || t == 1 && Office.Working(house, OfficeUpgrade.Crew) && OfficeCrew.Available || t == 2 && Office.Working(house, OfficeUpgrade.Items) ||
-            t == 5 && Office.Has(house, OfficeUpgrade.Fleet);
-        private string TabName(int t) => TabNames[t];
-        internal int Tab { get => tab; set { tab = value; Refresh(); } }
-        internal int Selected { get => selected; set { selected = value; Refresh(); } }
-        internal int Upgrades => listed.Length;
-        internal float InfoShrink { get; private set; } = 1f;
-        internal int InfoLines { get; private set; }
-        internal string InfoTitle => infoTitle ? infoTitle.text : "";
-        internal string Corner => infoCorner ? infoCorner.text : "";
-        internal bool RouteOpen => routeOpen;
-        internal string[] RouteLabels => routeTexts.Where(t => t && t.text.Length > 0).Select(t => t.text).ToArray();
-        internal int RouteChosen
-        {
-            get
-            {
-                for (int r = 0; r < RouteMax; r++)
-                {
-                    var rr = routePlates[r] && routePlates[r].activeSelf ? routePlates[r].GetComponentInChildren<MeshRenderer>(true) : null;
-                    if (rr && tabOnMat && rr.sharedMaterial == tabOnMat) return r;
-                }
-                return -1;
-            }
-        }
-        internal void ClickRoute(int r) { if (r < 0 || r >= RouteMax) return; if (routeActions[r]) routeActions[r].OnActivate(); else routeLabelActions[r].OnActivate(); }
-        internal float ButtonsTop => buttonsTop;
-        internal List<OfficeCrew.Candidate> Candidates => candidates;
-        internal int CrewSelected { get => crewSelected; set { crewSelected = value; Refresh(); } }
-        private Office.UpgradeInfo[] listed = Office.Upgrades;
-        private bool ClerkRow => selected < listed.Length && listed[selected].Bit == OfficeUpgrade.Clerk && Office.Has(house, OfficeUpgrade.Clerk);
-        private bool WharfRow => selected < listed.Length && listed[selected].Bit == OfficeUpgrade.Wharf && Office.Has(house, OfficeUpgrade.Wharf);
-        private float dismissAsked;
-        private void Extra()
-        {
-            if (Time.unscaledTime < lockedUntil) return;
-            if (tab == 5)
-            {
-                var ships = OfficeFleet.Of(house).ToList(); if (shipSelected >= ships.Count) return;
-                Click(); lockedUntil = Time.unscaledTime + BookUI.ClickLock;
-                if (Time.unscaledTime > dismissAsked + 4f) { dismissAsked = Time.unscaledTime; Refresh(); return; }
-                dismissAsked = 0; OfficeFleet.Dismiss(ships[shipSelected]); shipSelected = 0; Refresh(); return;
-            }
-            if (!ClerkRow && !WharfRow) return;
-            Click(); lockedUntil = Time.unscaledTime + BookUI.ClickLock;
-            var why = ClerkRow ? ClerkLook.Edit(OfficeSites.Site(house)) : ClerkLook.EditKeeper(house); if (why != null) Notice.Show(why);
-        }
-        internal static bool IsOpen => Instance && Instance.root && Instance.root.activeSelf;
-        internal static bool IsOpenFor(int h) => IsOpen && Instance.house == h;
-        internal static void Open(int h)
-        {
-            if (!Office.Live(h)) return;
-            if (!Instance || !Instance.root)
-            {
-                var anchor = CurrencyExchangeUI.instance ? CurrencyExchangeUI.instance.transform.parent : null; if (!anchor) return;
-                var holder = new GameObject("trade office UI"); holder.layer = anchor.gameObject.layer; holder.transform.SetParent(anchor, false);
-                holder.SetActive(false);
-                Instance = holder.AddComponent<OfficePanel>();
-                if (!Instance.Build(holder)) { Destroy(holder); Instance = null; return; }
-            }
-            Instance.Show(h);
-        }
-        internal static void Close() { if (IsOpen) Instance.Hide(); }
-        private bool Build(GameObject holder)
-        {
-            root = holder;
-            var mission = root.transform.parent.Find("mission UI");
-            var bgSource = mission ? mission.Find("mission_details_UI_bg") : null; var source = bgSource ? bgSource.Find("details UI") : null;
-            var titleSource = source ? source.Find("text name") : null;
-            var labelSource = source ? source.Cast<Transform>().FirstOrDefault(t => t.name == "static text") : null;
-            var valueSource = source ? source.Find("text (destination)") : null; var buttonSource = source ? source.Cast<Transform>().FirstOrDefault(t => t.name == "accept/cancel button") : null;
-            if (!titleSource || !labelSource || !valueSource || !buttonSource) { Plugin.Log.LogWarning("Trade office scroll: mission screen parts not found"); return false; }
-            var bg = Instantiate(bgSource.gameObject, root.transform); bg.name = "trade office scroll bg";
-            foreach (var child in bg.transform.Cast<Transform>().ToArray()) DestroyImmediate(child.gameObject);
-            bg.transform.localPosition = new Vector3(-.22f, -.008f, -.167f); bg.transform.localRotation = new Quaternion(-.707107f, 0, 0, .707107f);
-            bg.transform.localScale = new Vector3(.658913f, 1, 1); bg.SetActive(true);
-            details = new GameObject("details UI").transform; details.gameObject.layer = bg.layer; details.SetParent(bg.transform, false);
-            details.localPosition = new Vector3(-.167f, -.005f, -.182f); details.localScale = new Vector3(.409766f, .27f, .270002f);
-            var small = new Vector3(.0068f, .0085f, .0085f);
-            title = Text(titleSource, details, "title", 0, .851f, .648f, null, null, null, 1.5f);
-            var tabSource = mission ? mission.Find("current mission buttons/page buttons/mission button (local)") : null;
-            var worldTab = MissionListUI.instance ? Fields.Get<GPButtonMissionListWorld>(MissionListUI.instance, "localButton") : null;
-            tabOnMat = worldTab ? worldTab.activeMat : null; tabOffMat = worldTab ? worldTab.inactiveMat : null;
-            for (int t = 0; t < tabs.Length; t++)
-            {
-                int k = t; Action act = () => { Click(); if (k == 2) { int h = house; Hide(); OfficeItemsPage.Open(h); return; } tab = k; routeOpen = false; Refresh(); };
-                tabs[t] = Text(valueSource, details, "tab " + t, .676f - .27f * t, TabY, .648f, small * 1.6f, TextAnchor.MiddleCenter, TextAlignment.Center, .32f);
-                tabBoxes[t] = tabs[t].gameObject.AddComponent<BoxCollider>();
-                var a = tabs[t].gameObject.AddComponent<LoanAction>(); a.action = act; a.lookText = "";
-                if (!tabSource) continue;
-                var plate = OfficeUiParts.Clone(tabSource.gameObject, details, true); plate.name = "tab plate " + t;
-                var label = plate.transform.Find("text"); if (label) DestroyImmediate(label.gameObject);
-                var trigger = plate.transform.Find("bg+trigger"); if (trigger) OfficeUiParts.Action(trigger.gameObject, act, TabNames[t]);
-                plate.SetActive(false); tabPlates[t] = plate;
-            }
-            for (int r = 0; r < RouteMax; r++)
-            {
-                int k = r; Action act = () => PickRoute(k);
-                routeTexts[r] = Text(valueSource, details, "route " + r, RouteX, 0, .648f, small * 1.6f, TextAnchor.MiddleCenter, TextAlignment.Center, RouteW - 2 * TabPad);
-                routeBoxes[r] = routeTexts[r].gameObject.AddComponent<BoxCollider>(); routeBoxes[r].enabled = false;
-                routeLabelActions[r] = routeTexts[r].gameObject.AddComponent<LoanAction>(); routeLabelActions[r].action = act; routeLabelActions[r].lookText = "";
-                if (!tabSource) continue;
-                var plate = OfficeUiParts.Clone(tabSource.gameObject, details, true); plate.name = "route plate " + r;
-                var label = plate.transform.Find("text"); if (label) DestroyImmediate(label.gameObject);
-                var trigger = plate.transform.Find("bg+trigger"); if (trigger) routeActions[r] = OfficeUiParts.Action(trigger.gameObject, act, "");
-                plate.SetActive(false); routePlates[r] = plate;
-            }
-            for (int i = 0; i < rows.Length; i++)
-            {
-                int index = i;
-                rows[i] = Text(valueSource, details, "row " + i, .676f, .53f - .11f * i, .648f, null, TextAnchor.UpperLeft, TextAlignment.Left, .62f);
-                rowBoxes[i] = rows[i].gameObject.AddComponent<BoxCollider>();
-                var a = rows[i].gameObject.AddComponent<LoanAction>(); a.action = () =>
-                {
-                    if (tab == 5) shipSelected = index; else if (tab == 1) crewSelected = index; else selected = index;
-                    routeOpen = false; Click(); Refresh();
-                };
-                a.lookText = "Select";
-            }
-            infoTitle = Text(labelSource, details, "info title", .02f, InfoTitleTop, .648f, null, TextAnchor.UpperLeft, TextAlignment.Left, .85f);
-            infoText = Text(labelSource, details, "info text", .02f, InfoTop, .648f, small, TextAnchor.UpperLeft, TextAlignment.Left, .85f);
-            infoScale = infoText.transform.localScale;
-            infoPrice = Text(valueSource, details, "info price", .02f, .05f, .648f, null, TextAnchor.UpperLeft, TextAlignment.Left, .85f);
-            infoCorner = Text(valueSource, details, "info corner", CornerX, InfoTitleTop, .648f, null, TextAnchor.UpperRight, TextAlignment.Right, .3f);
-            status = Text(valueSource, details, "status", 0, -.32f, .648f, null, TextAnchor.MiddleCenter, TextAlignment.Center, 1.55f);
-            close = Button(buttonSource, "close", .49f, () => { Click(); Hide(); }, out closeText, out _);
-            extra = Button(buttonSource, "extra", 0f, Extra, out extraText, out extraMaterial);
-            confirm = Button(buttonSource, "confirm", -.49f, Confirm, out confirmText, out confirmMaterial);
-            foreach (var b in new[] { close, extra, confirm }) b.transform.parent.localScale = Vector3.Scale(b.transform.parent.localScale, new Vector3(.7f, .7f, 1f));
-            var extraFit = extraText.gameObject.AddComponent<LoanTextFit>(); extraFit.originalScale = extraText.transform.localScale;
-            extraFit.maxWidth = Mathf.Max(BookUI.MeasureLine(extraText, "Keeper's look"), BookUI.MeasureLine(extraText, "Sure? Dismiss"));
-            confirmColor = confirmMaterial.HasProperty("_Color") ? confirmMaterial.color : Color.white;
-            closeText.text = "Close"; close.lookText = "Close";
-            Measure();
-            return true;
-        }
-        private void Measure()
-        {
-            var r = close ? close.GetComponent<MeshRenderer>() : null; var mf = r ? r.GetComponent<MeshFilter>() : null;
-            if (mf && mf.sharedMesh) buttonsTop = BookUI.InFrameBounds(r, details).max.y;
-            float h = LineHeight(status);
-            statusY = buttonsTop + StatusGap + h / 2; bottomStatus = statusY + h / 2 + StatusGap; bottomFree = buttonsTop + StatusGap;
-            var p = status.transform.localPosition; status.transform.localPosition = new Vector3(p.x, statusY, p.z);
-        }
-        private static TextMesh Text(Transform source, Transform parent, string name, float x, float y, float z, Vector3? scale, TextAnchor? anchor, TextAlignment? alignment, float width)
-        {
-            var copy = GameText.Bare(source.gameObject, parent, name);
-            copy.transform.localPosition = new Vector3(x, y, z); copy.transform.localRotation = source.localRotation; copy.transform.localScale = scale ?? source.localScale;
-            var text = copy.GetComponent<TextMesh>(); text.text = ""; text.color = Color.black;
-            if (anchor.HasValue) text.anchor = anchor.Value; if (alignment.HasValue) text.alignment = alignment.Value;
-            if (width > 0) { var fit = copy.AddComponent<LoanTextFit>(); fit.originalScale = copy.transform.localScale; fit.maxWidth = width; }
-            copy.SetActive(true);
-            return text;
-        }
-        private LoanAction Button(Transform source, string name, float x, Action action, out TextMesh text, out Material material)
-        {
-            var copy = Instantiate(source.gameObject, details); copy.name = name;
-            copy.transform.localPosition = new Vector3(x, -.602f, .639f);
-            foreach (var part in new[] { "bg ", "text (mission count)", "bg (mission count)" }) { var c = copy.transform.Find(part); if (c) DestroyImmediate(c.gameObject); }
-            var trigger = copy.transform.Find("bg+trigger");
-            foreach (var extra in trigger.GetComponents<Component>()) if (!(extra is Transform) && !(extra is MeshFilter) && !(extra is MeshRenderer) && !(extra is Collider)) DestroyImmediate(extra);
-            var button = trigger.gameObject.AddComponent<LoanAction>(); button.action = action;
-            var renderer = trigger.GetComponent<MeshRenderer>(); material = new Material(renderer.sharedMaterial); renderer.sharedMaterial = material; button.ownedMaterial = material;
-            text = copy.transform.Find("text").GetComponent<TextMesh>(); text.color = Color.black;
-            copy.SetActive(true);
-            return button;
-        }
-        private static void Click() { if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUIClickSound(); }
-        private void Show(int h)
-        {
-            TreasuryBook.Close(); OfficeItemsPage.Close();
-            house = h; listed = Office.ListedAt(h);
-            selected = Math.Max(0, Array.FindIndex(listed, u => !Office.Has(h, u.Bit))); tab = 0; crewSelected = 0; candidatesPeriod = -1;
-            shipSelected = 0; routeOpen = false;
-            if (!root.activeSelf) { MouseLook.ToggleMouseLookAndCursor(false); root.SetActive(true); Refs.SetPlayerControl(false); }
-            timer = 0; Refresh();
-        }
-        private void Hide()
-        {
-            if (!root.activeSelf) return;
-            root.SetActive(false); MouseLook.ToggleMouseLookAndCursor(true); Refs.SetPlayerControl(true); house = 0;
-        }
-        private void Update()
-        {
-            if (!root || !root.activeSelf) return;
-            if (!Office.Live(house)) { Hide(); return; }
-            if ((timer -= Time.unscaledDeltaTime) > 0) return; timer = .5f;
-            Refresh();
-        }
-        private void Enable(bool can) => Enable(confirm, confirmMaterial, can);
-        private void Enable(LoanAction button, Material material, bool can)
-        {
-            button.unclickable = !can;
-            if (material.HasProperty("_Color")) material.color = can ? confirmColor : new Color(.604f, .604f, .604f, confirmColor.a);
-        }
-        private bool Owed => Office.Wages(house) > 0;
-        private void Confirm()
-        {
-            if (Time.unscaledTime < lockedUntil) return;
-            Click();
-            if (Owed) { var why = Office.PayWages(house); if (why != null) Notice.Show(why); }
-            else if (tab == 1) { if (crewSelected < candidates.Count) OfficeCrew.Hire(house, candidates[crewSelected]); }
-            else if (tab == 5) routeOpen = !routeOpen;
-            else if (ClerkRow) { var site = OfficeSites.Site(house); if (site && site.Clerk) { Hide(); ClerkPlacer.Begin(site, confirm); return; } Notice.Show("The clerk isn't here yet"); }
-            else if (selected < listed.Length) Office.Buy(house, listed[selected].Bit);
-            lockedUntil = Time.unscaledTime + BookUI.ClickLock;
-            Refresh();
-        }
-        internal void Refresh()
-        {
-            if (!Office.Live(house)) return;
-            var site = OfficeSites.Site(house); string portName = site && site.Port ? site.Port.GetPortName() : LoanEntry.Pledges.Name(house);
-            int coin = Office.Coin(house);
-            title.text = "Trade office · " + portName;
-            if (!TabShown(tab)) tab = 0;
-            float tabX = .676f;
-            for (int t = 0; t < tabs.Length; t++)
-            {
-                bool shown = !Owed && TabShown(t) && (t == 0 ? tabs.Skip(1).Select((_, j) => TabShown(j + 1)).Any(x => x) : true);
-                tabs[t].text = shown ? TabName(t) : "";
-                if (tabPlates[t]) tabPlates[t].SetActive(shown);
-                if (shown)
-                {
-                    float w = Mathf.Min(.32f, BookUI.MeasureLine(tabs[t], TabName(t))) + 2 * TabPad, middle = tabX - w / 2;
-                    var at = tabs[t].transform.localPosition; tabs[t].transform.localPosition = new Vector3(middle, TabY + TabLabelLift, at.z);
-                    if (tabPlates[t]) FitPlate(tabPlates[t], middle, w, t == tab);
-                    tabX -= w + TabGap;
-                }
-                tabBoxes[t].enabled = shown; if (shown) FitBox(tabs[t], tabBoxes[t]);
-                tabs[t].GetComponent<LoanAction>().lookText = TabName(t);
-            }
-            foreach (var r in rows) r.color = Color.black;
-            confirm.transform.parent.gameObject.SetActive(true); Enable(extra, extraMaterial, true);
-            if (Owed || tab != 5) { routeOpen = false; HideRoutes(); }
-            if (Owed)
-            {
-                int owed = Office.Wages(house);
-                for (int i = 0; i < rows.Length; i++) { rows[i].text = ""; rowBoxes[i].enabled = false; }
-                infoTitle.text = "The clerk's wages";
-                SetInfo("You don't have enough gold in the treasury to pay the clerk. You cannot use the trade office until you have paid off their salary.",
-                    "Owed: " + owed.ToString("N0") + " " + PlayerGold.GetCurrencyName(coin) + "\nTreasury: " + Office.Treasury(Office.Region(house), coin).ToString("N0") +
-                    "\nHe quits in " + Days(Math.Max(1, Rules.ClerkOwedDays - Office.OwedDays(house))), "");
-                confirmText.text = "Pay wages"; confirm.lookText = "Pay wages"; Enable(true);
-                extra.transform.parent.gameObject.SetActive(false);
-                return;
-            }
-            if (tab == 1) { RefreshCrew(); return; }
-            if (tab == 5) { RefreshFleet(); return; }
-            bool looks = (ClerkRow || WharfRow) && ClerkLook.Available;
-            extra.transform.parent.gameObject.SetActive(looks);
-            if (looks) { extraText.text = ClerkRow ? "Clerk's look" : "Wharfmaster's\nappearance"; extra.lookText = ClerkRow ? "Clerk's look" : "Wharfmaster's appearance"; }
-            for (int i = 0; i < rows.Length; i++)
-            {
-                bool exists = i < listed.Length; var row = exists ? listed[i] : null;
-                bool has = exists && Office.Has(house, row.Bit);
-                rows[i].text = exists ? (i == selected ? "> " : "") + row.Name + (has && !Office.Working(house, row.Bit) ? "  (paused)" : "") : "";
-                rowBoxes[i].enabled = exists; if (exists) FitBox(rows[i], rowBoxes[i]);
-                if (exists && !has && Office.UpgradeRefusal(house, row.Bit) != null) rows[i].color = Unavailable;
-            }
-            var u = listed[Mathf.Clamp(selected, 0, listed.Length - 1)];
-            infoTitle.text = u.Name;
-            bool bought = Office.Has(house, u.Bit), paused = bought && !Office.Working(house, u.Bit);
-            var refusal = bought ? null : Office.UpgradeRefusal(house, u.Bit);
-            SetInfo(u.Bit == OfficeUpgrade.Clerk ? string.Format(u.Text, Office.Salary(house).ToString("N0"), PlayerGold.GetCurrencyName(coin)) : u.Text,
-                bought ? "" : "Price: " + u.Price.ToString("N0") + " gold\nYou have " + PlayerGold.currency[MarketEntry.FxRules.GoldCurrency].ToString("N0") + " gold",
-                ClerkRow ? "" : paused ? "Paused until a clerk is hired again" : bought ? "" : refusal ?? "", bought ? "Bought" : "");
-            if (ClerkRow) { confirmText.text = "Move clerk"; confirm.lookText = "Move clerk"; Enable(true); return; }
-            confirmText.text = bought ? "Bought" : "Buy"; confirm.lookText = confirmText.text; Enable(!bought && refusal == null);
-        }
-        private static string Days(int n) => n + (n == 1 ? " day" : " days");
-        private void SetInfo(string text, string price, string statusText, string cornerText = "", int wholeRows = 0)
-        {
-            status.text = statusText ?? ""; infoCorner.text = cornerText ?? "";
-            var titleFit = infoTitle.GetComponent<LoanTextFit>();
-            float room = infoCorner.text.Length == 0 ? TitleWidth : Mathf.Min(TitleWidth, .02f - CornerX - BookUI.MeasureLine(infoCorner, infoCorner.text) - CornerGap);
-            if (infoCorner.text.Length > 0) infoTitle.text = WrapTo(infoTitle, infoTitle.text.Replace('\n', ' '), room);
-            if (titleFit) titleFit.maxWidth = room;
-            float titleLine = LineHeight(infoTitle) / Mathf.Max(1e-5f, Mathf.Abs(infoTitle.transform.localScale.y)) * Mathf.Abs((titleFit ? titleFit.originalScale : infoTitle.transform.localScale).y);
-            float top = InfoTop - (Lines(infoTitle.text) - 1) * titleLine;
-            var tp = infoText.transform.localPosition; infoText.transform.localPosition = new Vector3(tp.x, top, tp.z);
-            float bottom = status.text.Length == 0 ? bottomFree : bottomStatus;
-            var fit = infoText.GetComponent<LoanTextFit>(); string wrapped = text ?? ""; float height = 0, priceH = Lines(price) * LineHeight(infoPrice);
-            var sizes = new[] { 1f, .92f, .85f, .78f, .72f, .66f, .6f }; var paras = (text ?? "").Split('\n');
-            bool Try(float s)
-            {
-                InfoShrink = s;
-                if (fit) fit.originalScale = infoScale * s; infoText.transform.localScale = infoScale * s;
-                wrapped = WrapTo(infoText, text ?? "", InfoWidth);
-                height = Lines(wrapped) * LineHeight(infoText);
-                return top - height - .02f - priceH >= bottom;
-            }
-            int normal = sizes.Length - 1;
-            for (int k = 0; k < sizes.Length; k++) if (Try(sizes[k])) { normal = k; break; }
-            int pick = normal;
-            if (wholeRows > 0)
-                for (int k = normal; k <= Math.Min(normal + 1, sizes.Length - 1); k++)
-                    if (Try(sizes[k]) && paras.Take(wholeRows).All(r => BookUI.MeasureLine(infoText, r) <= InfoWidth)) { pick = k; break; }
-            Try(sizes[pick]);
-            infoText.text = wrapped; infoPrice.text = price ?? ""; InfoLines = Lines(wrapped);
-            var p = infoPrice.transform.localPosition; infoPrice.transform.localPosition = new Vector3(p.x, top - height - (height > 0 ? .02f : 0f), p.z);
-        }
-        private static int Lines(string s) => string.IsNullOrEmpty(s) ? 0 : s.Split('\n').Length;
-        private static float LineHeight(TextMesh tm)
-        {
-            var font = tm.font; if (!font) return .085f;
-            int size = tm.fontSize > 0 ? tm.fontSize : font.fontSize;
-            return font.lineHeight * (float)size / Mathf.Max(1, font.fontSize) * tm.lineSpacing * tm.characterSize * .1f * Mathf.Abs(tm.transform.localScale.y);
-        }
-        private static string WrapTo(TextMesh tm, string text, float width)
-        {
-            var result = new System.Text.StringBuilder();
-            foreach (var para in text.Split('\n'))
-            {
-                if (result.Length > 0) result.Append('\n');
-                string line = "";
-                foreach (var word in para.Split(' '))
-                {
-                    string next = line.Length == 0 ? word : line + " " + word;
-                    if (line.Length > 0 && BookUI.MeasureLine(tm, next) > width) { result.Append(line).Append('\n'); line = word; } else line = next;
-                }
-                result.Append(line);
-            }
-            return result.ToString();
-        }
-        private void RefreshCrew()
-        {
-            extra.transform.parent.gameObject.SetActive(false);
-            if (candidatesPeriod != OfficeCrew.Period || candidates.Count == 0) { candidates = OfficeCrew.Candidates(house); candidatesPeriod = OfficeCrew.Period; }
-            else foreach (var c in candidates) c.Hired = c.Hired || IsHired(c.Slot);
-            for (int i = 0; i < rows.Length; i++)
-            {
-                bool exists = i < candidates.Count;
-                rows[i].text = exists ? (i == crewSelected ? "> " : "") + candidates[i].Name + ", " + OfficeCrew.RoleNames[candidates[i].Role] + (candidates[i].Hired ? "  (hired)" : "") : "";
-                rowBoxes[i].enabled = exists; if (exists) FitBox(rows[i], rowBoxes[i]);
-            }
-            var c0 = crewSelected < candidates.Count ? candidates[crewSelected] : null;
-            infoTitle.text = c0 != null ? c0.Name : "No candidates";
-            var why = OfficeCrew.Refusal(house, c0);
-            SetInfo(c0 != null ? OfficeCrew.RoleNames[c0.Role] + "\n" + c0.Stats + "\n\nNew candidates every 7 days.\nPaid as Virtual Crew pays its crew." : "",
-                c0 == null ? "" : c0.Hired ? "Hired" : "Hiring costs nothing", c0 != null && !c0.Hired ? why ?? "" : "");
-            confirmText.text = c0 != null && c0.Hired ? "Hired" : "Hire"; confirm.lookText = confirmText.text; Enable(why == null);
-        }
-        private void RefreshFleet()
-        {
-            var s = Office.State; var ships = OfficeFleet.Of(house).ToList();
-            if (shipSelected >= ships.Count) shipSelected = 0;
-            for (int r = 0; r < rows.Length; r++)
-            {
-                bool ship = r < ships.Count;
-                rows[r].text = ship ? (r == shipSelected ? "> " : "") + s.fleetName[ships[r]] + ", " + LoanEntry.Pledges.Name(s.fleetHull[ships[r]]) : "";
-                rowBoxes[r].enabled = ship; if (ship) FitBox(rows[r], rowBoxes[r]);
-            }
-            if (ships.Count == 0)
-            {
-                routeOpen = false; HideRoutes(); extra.transform.parent.gameObject.SetActive(false);
-                infoTitle.text = "Trade fleet"; SetInfo("No ships yet. Add one at Shipwright's storage in a yard of this region: up to 3 ships for each office.", "", "");
-                confirmText.text = "Change route"; confirm.lookText = "Change route"; Enable(false); return;
-            }
-            int k = ships[shipSelected];
-            infoTitle.text = s.fleetName[k];
-            bool set = OfficeFleet.Assigned(k);
-            var allowed = OfficeFleet.Allowed(s.fleetHull[k]);
-            bool only = set && allowed.Length < 2;
-            if (only || allowed.Length == 0) routeOpen = false;
-            if (routeOpen)
-            {
-                extra.transform.parent.gameObject.SetActive(false);
-                SetInfo("Choose its route:", "", "");
-                ShowRoutes(k, allowed);
-                confirmText.text = "Cancel"; confirm.lookText = "Cancel"; Enable(true);
-                return;
-            }
-            HideRoutes();
-            extra.transform.parent.gameObject.SetActive(true);
-            var labels = OfficeFleet.SummaryLabels; var values = OfficeFleet.SummaryValues(k);
-            SetInfo(string.Join("\n", Enumerable.Range(0, labels.Length).Select(r => labels[r] + ": " + values[r]).ToArray()), "", only ? "This hull takes only this route" : "", "", labels.Length - 1);
-            string button = set ? "Change route" : "Assign route";
-            confirmText.text = button; confirm.lookText = button; Enable(!only && allowed.Length > 0);
-            extraText.text = Time.unscaledTime < dismissAsked + 4f ? "Sure? Dismiss" : "Dismiss"; extra.lookText = extraText.text;
-        }
-        internal static readonly Color RefusedOnPlate = new Color32(170, 170, 170, 255);
-        private void ShowRoutes(int ship, int[] kinds)
-        {
-            routeKinds = kinds; int n = Math.Min(kinds.Length, RouteMax), current = Office.State.fleetKind[ship], region = Office.Region(Office.State.fleetHouse[ship]);
-            float first = InfoTop - LineHeight(infoText) - 2 * RouteGap - RouteH / 2;
-            float labelRoom = RouteW - 2 * TabPad, widest = 0;
-            for (int r = 0; r < n; r++) widest = Mathf.Max(widest, BookUI.MeasureLine(routeTexts[r], OfficeFleet.RouteName(kinds[r], region)));
-            float factor = widest > labelRoom ? labelRoom / widest : 1f;
-            for (int r = 0; r < RouteMax; r++)
-            {
-                bool shown = r < n;
-                if (routePlates[r]) routePlates[r].SetActive(shown);
-                routeBoxes[r].enabled = shown;
-                string name = shown ? OfficeFleet.RouteName(kinds[r], region) : "";
-                var fit = routeTexts[r].GetComponent<LoanTextFit>(); if (fit && shown) fit.maxWidth = factor < 1f ? BookUI.MeasureLine(routeTexts[r], name) * factor : labelRoom;
-                routeTexts[r].text = name;
-                if (!shown) continue;
-                float y = first - r * (RouteH + RouteGap);
-                routeTexts[r].transform.localPosition = new Vector3(RouteX, y + TabLabelLift, PlateZ());
-                bool chosen = kinds[r] == current;
-                routeTexts[r].color = OfficeFleet.KindRefusal(ship, kinds[r]) == null ? Color.black : chosen ? Unavailable : RefusedOnPlate;
-                if (routePlates[r]) FitPlate(routePlates[r], RouteX, y, RouteW, RouteH, chosen);
-                FitBox(routeTexts[r], routeBoxes[r]);
-                routeLabelActions[r].lookText = name; if (routeActions[r]) routeActions[r].lookText = name;
-            }
-        }
-        private void HideRoutes()
-        {
-            for (int r = 0; r < RouteMax; r++) { if (routePlates[r]) routePlates[r].SetActive(false); if (routeTexts[r]) routeTexts[r].text = ""; if (routeBoxes[r]) routeBoxes[r].enabled = false; }
-        }
-        private void PickRoute(int r)
-        {
-            if (!routeOpen || tab != 5 || r >= routeKinds.Length) return;
-            Click();
-            var ships = OfficeFleet.Of(house).ToList(); if (shipSelected >= ships.Count) { routeOpen = false; Refresh(); return; }
-            int i = ships[shipSelected], kind = routeKinds[r];
-            var why = OfficeFleet.KindRefusal(i, kind); if (why != null) { Notice.Show(why); return; }
-            routeOpen = false;
-            if (Office.State.fleetKind[i] != kind) OfficeFleet.SetKind(i, kind);
-            lockedUntil = Time.unscaledTime + BookUI.ClickLock;
-            Refresh();
-        }
-        private bool IsHired(int slot) { var st = World.State?.office; int i = Office.Slot(house); return st?.crewHired != null && st.crewPeriod != null && st.crewPeriod[i] == OfficeCrew.Period && (st.crewHired[i] & (1 << slot)) != 0; }
-        private void FitPlate(GameObject plate, float middle, float w, bool chosen) => FitPlate(plate, middle, TabY, w, TabH, chosen);
-        private void FitPlate(GameObject plate, float middle, float y, float w, float h, bool chosen)
-        {
-            var r = plate.GetComponentInChildren<MeshRenderer>(true); if (!r) return;
-            if (tabOnMat && tabOffMat) r.sharedMaterial = chosen ? tabOnMat : tabOffMat;
-            var b = BookUI.InFrameBounds(r, details); var s = plate.transform.localScale;
-            if (b.size.x > 1e-5f) s.x *= w / b.size.x; if (b.size.y > 1e-5f) s.y *= h / b.size.y;
-            plate.transform.localScale = s;
-            float z = PlateZ();
-            b = BookUI.InFrameBounds(r, details);
-            plate.transform.localPosition += new Vector3(middle - b.center.x, y - b.center.y, z - b.center.z);
-        }
-        private float PlateZ() { var closeLook = close ? close.GetComponent<MeshRenderer>() : null; return closeLook ? BookUI.InFrameBounds(closeLook, details).center.z : .64f; }
-        private static void FitBox(TextMesh text, BoxCollider box)
-        {
-            var r = text.GetComponent<Renderer>(); if (!r) return;
-            var t = text.transform; var turn = t.rotation;
-            t.rotation = Quaternion.identity;
-            var b = r.bounds; var c = t.InverseTransformPoint(b.center); var s = t.InverseTransformVector(b.size);
-            t.rotation = turn;
-            box.center = c; box.size = new Vector3(Mathf.Max(Mathf.Abs(s.x), .01f), Mathf.Max(Mathf.Abs(s.y), .01f), Mathf.Max(Mathf.Abs(s.z), .01f));
-        }
-    }
     [HarmonyPatch(typeof(GameInput), nameof(GameInput.GetKeyDown))] internal static class ClerkMoveKeyDownPatch
     { static bool Prefix(InputName inputName, ref bool __result) => ClerkPlacer.Lets(inputName, ref __result); }
     [HarmonyPatch(typeof(GameInput), nameof(GameInput.GetKey))] internal static class ClerkMoveKeyPatch
     { static bool Prefix(InputName inputName, ref bool __result) => ClerkPlacer.Lets(inputName, ref __result); }
     [HarmonyPatch(typeof(GameInput), nameof(GameInput.GetKeyUp))] internal static class ClerkMoveKeyUpPatch
     { static bool Prefix(InputName inputName, ref bool __result) => ClerkPlacer.Lets(inputName, ref __result); }
-    internal static class OfficePanelEscapePatch
+    internal static class OfficeEscapePatch
     {
         internal static bool Prefix(bool __runOriginal)
         {
@@ -4121,9 +5260,7 @@ namespace EconomyOverhaul
             if (ClerkPlacer.Active) { ClerkPlacer.Cancel(); return false; }
             if (ClerkLook.KeyTaken) return true;
             if (!GameState.playing || GameState.currentlyLoading || GameState.currentShipyard) return true;
-            if (TreasuryBook.Escape() || OfficeItemsPage.Escape()) return false;
-            if (!OfficePanel.IsOpen) return true;
-            OfficePanel.Close(); return false;
+            return !OfficeBookEntry.OfficeBookUI.Escape() && !OfficeItemsPage.Escape();
         }
     }
 
@@ -4159,7 +5296,7 @@ namespace EconomyOverhaul
             int h = house;
             if (UISoundPlayer.instance) UISoundPlayer.instance.PlayUIClickSound();
             ui.CloseUI();
-            TreasuryBook.Open(h);
+            OfficeBookEntry.OfficeBookUI.Open(h, OfficeBookPage.Treasury);
         }
     }
     internal static class OfficeTreasuryClickPatch
@@ -4168,21 +5305,23 @@ namespace EconomyOverhaul
         {
             if (Fields.Get<object>(__instance, "function").ToString() == "openUI") OfficeBox.Opening = __instance;
         }
-        internal static Exception Finalizer(Exception __exception) { OfficeBox.Opening = null; return __exception; }
+        internal static void Finalizer() { OfficeBox.Opening = null; }
     }
     internal static class OfficeTreasuryOpenPatch
     { internal static void Postfix(CurrencyExchangeUI __instance) => OfficeTreasuryPage.For(__instance).Opened(OfficeBox.Opening); }
 
-    internal enum RecordKind { Put = 0, Take = 1, Wages = 2, WagesPaid = 3, Fees = 4, Trip = 5, Dismissed = 6, Removed = 7 }
+    internal enum RecordKind { Put = 0, Take = 1, Wages = 2, WagesPaid = 3, TraderWages = 4, Trip = 5, Dismissed = 6, Removed = 7, Lent = 8, Repaid = 9, Given = 10, Severance = 11, Lost = 12, Council = 13, CouncilShare = 14, CouncilTaken = 15, CouncilGold = 16 }
     internal static class OfficeRecords
     {
         internal const int PerRegion = 40;
-        internal static readonly string[] Names = { "Deposit", "Withdrawal", "Clerk's wages", "Wages paid", "Maintenance fees", "Trip shares", "Ship dismissed", "Removed: mod missing" };
-        private static bool Merges(RecordKind k) => k == RecordKind.Wages || k == RecordKind.Fees || k == RecordKind.Trip;
+        internal static readonly string[] Names = { "Deposit", "Withdrawal", "Clerk's wages", "Wages paid", "Traders' wages", "Trip shares", "Ship sold", "Removed: mod missing", "Money lent", "Loans paid back",
+            "Money given", "Severance pay", "Ship lost", "Council salaries", "Councilors' shares", "Taken by a councilor", "Alchemist councilor's gold" };
+        private static bool Merges(RecordKind k) => k == RecordKind.Wages || k == RecordKind.TraderWages || k == RecordKind.Trip || k == RecordKind.Lent || k == RecordKind.Repaid || k == RecordKind.Council || k == RecordKind.CouncilShare;
         internal sealed class Record { internal int Day, House, Kind, Coin, Amount; }
         internal static void Add(int house, RecordKind kind, int coin, long amount)
         {
-            var s = World.State?.office; if (s == null || amount == 0) return;
+            var s = World.State?.office; if (s == null || amount == 0 && kind != RecordKind.Lost) return;
+            Sum(s, Office.Region(house), kind, coin, amount);
             int day = GameState.day, n = s.recDay?.Length ?? 0;
             if (s.recHouse == null || s.recKind == null || s.recCoin == null || s.recAmount == null || s.recHouse.Length != n || s.recKind.Length != n || s.recCoin.Length != n || s.recAmount.Length != n) { Clear(s); n = 0; }
             if (Merges(kind))
@@ -4192,6 +5331,56 @@ namespace EconomyOverhaul
             int region = Office.Region(house), mine = all.Count(r => Office.Region(r.House) == region);
             for (int i = 0; i < all.Count && mine > PerRegion; i++) if (Office.Region(all[i].House) == region) { all.RemoveAt(i--); mine--; }
             Store(s, all);
+        }
+        private static void Sum(OfficeState s, int region, RecordKind kind, int coin, long amount)
+        {
+            if (kind != RecordKind.Trip && kind != RecordKind.TraderWages && kind != RecordKind.Wages && kind != RecordKind.WagesPaid && kind != RecordKind.Council && kind != RecordKind.CouncilShare) return;
+            var smooth = MarketEntry.Fx.State.smooth; if (region < 0 || coin < 0 || coin >= smooth.Length || !(smooth[coin] > 0)) return;
+            Sized(s, region); int day = GameState.day; Roll(s, day);
+            if (s.regionFrom[region] <= 0) s.regionFrom[region] = day + 1;
+            var sums = kind == RecordKind.Trip ? s.regionShares : kind == RecordKind.TraderWages ? s.regionWages : kind == RecordKind.Council || kind == RecordKind.CouncilShare ? s.regionCouncil : s.regionClerk;
+            Rules.SumAdd(sums, region * Rules.SumDays, day, amount / smooth[coin]);
+        }
+        private static void Sized(OfficeState s, int region)
+        {
+            int regions = Math.Max(region + 1, Office.TreasuryRegions), n = regions * Rules.SumDays;
+            if (s.regionShares == null || s.regionShares.Length < n) Array.Resize(ref s.regionShares, n);
+            if (s.regionWages == null || s.regionWages.Length < n) Array.Resize(ref s.regionWages, n);
+            if (s.regionClerk == null || s.regionClerk.Length < n) Array.Resize(ref s.regionClerk, n);
+            if (s.regionCouncil == null || s.regionCouncil.Length < n) Array.Resize(ref s.regionCouncil, n);
+            if (s.regionFrom == null || s.regionFrom.Length < regions) Array.Resize(ref s.regionFrom, regions);
+        }
+        internal static void Roll(OfficeState s, int day)
+        {
+            int last = s.regionDay; if (day <= last || s.regionShares == null) return;
+            for (int at = 0; at + Rules.SumDays <= s.regionShares.Length; at += Rules.SumDays)
+            {
+                Rules.SumRoll(s.regionShares, at, last, day);
+                if (s.regionWages != null && at + Rules.SumDays <= s.regionWages.Length) Rules.SumRoll(s.regionWages, at, last, day);
+                if (s.regionClerk != null && at + Rules.SumDays <= s.regionClerk.Length) Rules.SumRoll(s.regionClerk, at, last, day);
+                if (s.regionCouncil != null && at + Rules.SumDays <= s.regionCouncil.Length) Rules.SumRoll(s.regionCouncil, at, last, day);
+            }
+            s.regionDay = day;
+        }
+        internal static int Summed(int region, RecordKind kind)
+        {
+            var s = World.State?.office; if (s == null || region < 0) return 0;
+            var sums = kind == RecordKind.Trip ? s.regionShares : kind == RecordKind.TraderWages ? s.regionWages : kind == RecordKind.Wages || kind == RecordKind.WagesPaid ? s.regionClerk :
+                kind == RecordKind.Council || kind == RecordKind.CouncilShare ? s.regionCouncil : null;
+            return Rules.SumRead(sums, region * Rules.SumDays, s.regionDay, GameState.day);
+        }
+        internal static int SummedFrom(int region) { var s = World.State?.office; return s?.regionFrom != null && region >= 0 && region < s.regionFrom.Length ? s.regionFrom[region] - 1 : -1; }
+        internal static bool Daily(int region, out double shares, out double wages, out double clerk)
+        {
+            shares = wages = clerk = 0; int from = SummedFrom(region); if (from < 0) return false;
+            double days = Rules.SumDaysFrom(from, GameState.day);
+            shares = Summed(region, RecordKind.Trip) / days; wages = Summed(region, RecordKind.TraderWages) / days; clerk = Summed(region, RecordKind.Wages) / days;
+            return true;
+        }
+        internal static double DailyCouncil(int region)
+        {
+            int from = SummedFrom(region); if (from < 0) return 0;
+            return Summed(region, RecordKind.Council) / (double)Rules.SumDaysFrom(from, GameState.day);
         }
         internal static List<Record> Of(int region) { var s = World.State?.office; return s == null ? new List<Record>() : Enumerable.Reverse(List(s)).Where(r => Office.Region(r.House) == region).ToList(); }
         internal static void Clear(int region) { var s = World.State?.office; if (s == null) return; Store(s, List(s).Where(r => region >= 0 && Office.Region(r.House) != region).ToList()); }
@@ -4211,425 +5400,7 @@ namespace EconomyOverhaul
         }
     }
 
-    public sealed class TreasuryBook : MonoBehaviour
-    {
-        internal static TreasuryBook Instance;
-        private int house, region, coin, tab, page, shipSelected; private float timer;
-        private Font font, valueFont;
-        private MeshRenderer strip, native; private Material rowNormal, rowSelected;
-        private GameObject treasuryPage, fleetPage, logBook;
-        private readonly GameObject[] marks = new GameObject[3]; private readonly Material[] markOn = new Material[3], markOff = new Material[3];
-        private readonly Vector3[] markOnAt = new Vector3[3], markOffAt = new Vector3[3];
-        private readonly Transform[] coins = new Transform[4]; private Transform outline; private readonly TextMesh[] coinNames = new TextMesh[4];
-        private Font[] regionFonts;
-        private readonly TextMesh[] coinRows = new TextMesh[4], treasuryValues = new TextMesh[4], walletValues = new TextMesh[4];
-        private TextMesh subtitle, status, pageLabel, recordsSubtitle;
-        private const int RecordRows = 10, ShipRows = 6, FormRows = 2, HistoryRows = 7, LifeRows = 3;
-        private readonly TextMesh[] recDay = new TextMesh[RecordRows], recOffice = new TextMesh[RecordRows], recWhat = new TextMesh[RecordRows], recAmount = new TextMesh[RecordRows];
-        private LoanAction take, put; private readonly Dictionary<Material, Texture> plateTextures = new Dictionary<Material, Texture>();
-        private TextMesh fleetSubtitle, fleetEmpty, shipTitle;
-        private readonly TextMesh[] lifeLabels = new TextMesh[LifeRows], lifeValues = new TextMesh[LifeRows];
-        private static readonly string[] LifeLabelTexts = { "Most visited port", "Most sold goods", "Biggest profit trip" };
-        private readonly LoanAction[] shipRows = new LoanAction[ShipRows]; private readonly TextMesh[] shipNames = new TextMesh[ShipRows], shipHulls = new TextMesh[ShipRows], shipKinds = new TextMesh[ShipRows];
-        private readonly TextMesh[] formLabels = new TextMesh[FormRows], formValues = new TextMesh[FormRows];
-        private readonly TextMesh[] histDay = new TextMesh[HistoryRows], histPort = new TextMesh[HistoryRows], histCargo = new TextMesh[HistoryRows], histShare = new TextMesh[HistoryRows];
-        private TextMesh historyEmpty, historyPageLabel;
-        private Material dividerMaterial;
-        private AmountWindow window;
-        private static readonly Color Plate = new Color(.38f, .8f, 1), Disabled = new Color(.74f, .71f, .66f);
-
-        internal static bool IsOpen => Instance && Instance.gameObject.activeSelf;
-        internal static bool IsOpenFor(int h) => IsOpen && Instance.house == h;
-        internal static bool Typing => IsOpen && Instance.window && Instance.window.Open;
-        internal static bool Open(int h)
-        {
-            if (!Office.Live(h) || !Office.Has(h, OfficeUpgrade.Treasury)) return false;
-            if (!Instance)
-            {
-                var log = MissionListUI.instance; if (!log || !EconomyUI.instance || !CurrencyExchangeUI.instance) return false;
-                var go = new GameObject("trade office treasury book"); go.layer = log.gameObject.layer; go.SetActive(false); go.transform.SetParent(log.transform, false);
-                Instance = go.AddComponent<TreasuryBook>();
-                try { if (!Instance.Build(log)) throw new Exception("the log book's parts not found"); }
-                catch (Exception e) { Plugin.Log.LogWarning("Trade office: the Treasury book not built: " + e.Message); Destroy(go); Instance = null; return false; }
-            }
-            Instance.Show(h); return true;
-        }
-        internal static void Close() { if (IsOpen) Instance.Hide(); }
-        internal static bool Escape()
-        {
-            if (!IsOpen) return false;
-            if (Instance.window && Instance.window.Open) Instance.window.Cancel(); else Instance.Hide();
-            return true;
-        }
-
-        private bool Build(MissionListUI log)
-        {
-            var book = Fields.Get<GameObject>(log, "book"); var modes = Fields.Get<GPButtonLogMode[]>(log, "logModeButtons");
-            var trade = EconomyUI.instance;
-            if (!book || modes == null) return false;
-            logBook = book;
-            font = OfficeUiParts.FontOf(log, "Architect", null); valueFont = OfficeUiParts.FontOf(log, "Kaushan", font);
-            var reputation = Fields.Get<GameObject>(log, "reputationUI"); Component fontRoot = reputation ? reputation.transform : log.transform;
-            regionFonts = new[] { "Callimundial", "Polo-SemiBold", "IMMORTAL", "IMMORTAL" }.Select(n => OfficeUiParts.FontOf(fontRoot, n, font)).ToArray();
-            native = Fields.Get<EconomyUIButton>(trade, "buyButton").GetComponent<MeshRenderer>();
-            strip = Fields.Get<EconomyUIButton[]>(trade, "goodsListButtons").First(b => b && b.GetComponent<MeshFilter>()).GetComponent<MeshRenderer>();
-            var materials = Fields.Get<Material[]>(trade, "buttonMaterials"); rowNormal = materials[0]; rowSelected = materials[2];
-            if (!font || !native || !strip) return false;
-            var copy = OfficeUiParts.Clone(book, transform, false); copy.name = "treasury book";
-            foreach (Transform child in copy.transform.Cast<Transform>().ToArray()) DestroyImmediate(child.gameObject);
-            var src = modes.FirstOrDefault(m => m)?.transform.parent; if (!src) return false;
-            var holder = new GameObject("treasury bookmarks"); holder.layer = gameObject.layer; holder.transform.SetParent(transform, false);
-            holder.transform.localPosition = src.localPosition; holder.transform.localRotation = src.localRotation; holder.transform.localScale = src.localScale;
-            var from = new[] { MissionListMode.reputation, MissionListMode.dailyLog, MissionListMode.currentMissions };
-            string[] labels = { "Treasury", "Trade fleet", "Close" };
-            for (int i = 0; i < 3; i++)
-            {
-                var m = modes.FirstOrDefault(b => b && Fields.Get<MissionListMode>(b, "mode") == from[i]); if (!m) return false;
-                markOn[i] = Fields.Get<Material>(m, "activeMat"); markOff[i] = Fields.Get<Material>(m, "inactiveMat");
-                markOnAt[i] = Fields.Get<Vector3>(m, "activeLocalPos"); markOffAt[i] = Fields.Get<Vector3>(m, "inactiveLocalPos");
-                marks[i] = OfficeUiParts.Clone(m.gameObject, holder.transform, false); marks[i].name = "bookmark " + labels[i];
-                var t = marks[i].GetComponentInChildren<TextMesh>(true); if (t) { t.text = labels[i]; t.color = Color.black; }
-                int k = i;
-                OfficeUiParts.Action(marks[i], () => { OfficeUiParts.Click(); if (k == 2) { Hide(); return; } tab = k; page = 0; Refresh(); }, labels[i]);
-            }
-            var closeLook = marks[2].GetComponent<Renderer>(); if (closeLook && markOff[2]) closeLook.sharedMaterial = markOff[2]; marks[2].transform.localPosition = markOffAt[2];
-            BuildTreasury(); BuildFleet();
-            window = new GameObject("treasury amount window").AddComponent<AmountWindow>();
-            if (!window.Build(this, log, font, valueFont, native, strip)) return false;
-            return true;
-        }
-        private TextMesh T(Transform p, string text, float x, float y, float size, float width = 0, TextAnchor anchor = TextAnchor.LowerLeft, Font f = null) =>
-            BookUI.Text(p, f ?? font, text, x, y, size, width, anchor);
-        private static float Lift(Font f, float size) => f && f.name.IndexOf("Polo", StringComparison.OrdinalIgnoreCase) >= 0 ? .615f * size : 0f;
-        private MeshRenderer Divider(Transform parent, float x, float y, float width, float thickness = .00055f)
-        {
-            var shader = Shader.Find("Unlit/Color") ?? Shader.Find("Standard"); if (!shader) return null;
-            if (!dividerMaterial) { dividerMaterial = new Material(shader); dividerMaterial.color = Color.black; }
-            var go = GameObject.CreatePrimitive(PrimitiveType.Cube); go.name = "treasury row divider"; go.layer = parent.gameObject.layer; go.transform.SetParent(parent, false);
-            go.transform.localPosition = BookUI.Position(x, y); go.transform.localRotation = Quaternion.LookRotation(Vector3.down, Vector3.back);
-            go.transform.localScale = new Vector3(width, thickness, .001f);
-            var collider = go.GetComponent<Collider>(); if (collider) DestroyImmediate(collider);
-            var r = go.GetComponent<MeshRenderer>(); r.sharedMaterial = dividerMaterial; return r;
-        }
-        private static void Finish(GameObject view)
-        {
-            foreach (var text in view.GetComponentsInChildren<TextMesh>(true)) { var at = text.transform.localPosition; text.transform.localPosition = new Vector3(at.x, .014f, at.z); BlackBookText.Apply(text); }
-        }
-        private void BuildTreasury()
-        {
-            treasuryPage = new GameObject("treasury page"); treasuryPage.layer = gameObject.layer; treasuryPage.transform.SetParent(transform, false);
-            var p = treasuryPage.transform;
-            T(p, "Treasury", -.168f, .345f, .026f, .30f);
-            subtitle = T(p, "", -.168f, .318f, .0145f, .30f);
-            LedgerOrnament.Create(p, "treasury title ornament", -.172f, .144f, .303f);
-            var fx = CurrencyExchangeUI.instance; var sellOutline = Fields.Get<Transform>(fx, "buttonOutlineSell");
-            var sources = fx.GetComponentsInChildren<CurrencyExchangeUIButton>(true).Where(b => Fields.Get<object>(b, "function").ToString() == "selectSellCurrency").ToArray();
-            for (int i = 0; i < 4; i++)
-            {
-                var b = sources.FirstOrDefault(x => Fields.Get<int>(x, "index") == i); if (!b) continue;
-                var c = OfficeUiParts.Clone(b.gameObject, p, true).transform; c.name = "treasury coin " + i; coins[i] = c;
-                foreach (Transform child in c.Cast<Transform>().ToArray()) { if (sellOutline && child.name == sellOutline.name) DestroyImmediate(child.gameObject); else { var t = child.GetComponent<TextMesh>(); if (t) t.text = ""; } }
-                var mf = c.GetComponent<MeshFilter>(); float width = mf && mf.sharedMesh ? mf.sharedMesh.bounds.size.x * c.lossyScale.x / Mathf.Max(1e-5f, transform.lossyScale.x) : 0f;
-                if (width > 1e-4f) c.localScale *= .064f / width;
-                c.position = transform.TransformPoint(BookUI.Position(-.128f + .074f * i, .255f, .014f));
-                int k = i; OfficeUiParts.Action(c.gameObject, () => { OfficeUiParts.Click(); coin = k; Refresh(); }, PlayerGold.GetCurrencyName(i));
-            }
-            if (sellOutline) { var o = OfficeUiParts.Clone(sellOutline.gameObject, transform, false); o.name = "treasury coin outline"; outline = o.transform; }
-            for (int i = 0; i < 4; i++) coinNames[i] = T(p, PlayerGold.GetCurrencyName(i), -.017f, .205f, .018f, .30f, TextAnchor.MiddleCenter, regionFonts[i]);
-            T(p, "Currency", -.168f, .172f, .0126f, .13f); T(p, "Treasury", .052f, .172f, .0115f, .095f, TextAnchor.LowerRight); T(p, "Wallet", .14f, .172f, .0115f, .08f, TextAnchor.LowerRight);
-            Divider(p, -.014f, .166f, .312f);
-            for (int i = 0; i < 4; i++)
-            {
-                float y = .140f - i * .032f;
-                coinRows[i] = T(p, PlayerGold.GetCurrencyName(i), -.168f, y + Lift(regionFonts[i], .0135f), .0135f, .135f, TextAnchor.LowerLeft, regionFonts[i]);
-                treasuryValues[i] = T(p, "", .052f, y, .0150f, .095f, TextAnchor.LowerRight, valueFont);
-                walletValues[i] = T(p, "", .14f, y, .0150f, .08f, TextAnchor.LowerRight, valueFont);
-                Divider(p, -.014f, y - .006f, .312f);
-            }
-            take = BookUI.Button(p, native, font, "Withdraw", -.097f, -.006f, .135f, .032f, () => Ask(false), Plate, out _);
-            put = BookUI.Button(p, native, font, "Deposit", .069f, -.006f, .135f, .032f, () => Ask(true), Plate, out _);
-            status = T(p, "", -.014f, .021f, .0125f, .30f, TextAnchor.MiddleCenter);
-            T(p, "Recent records", .218f, .345f, .026f, .28f);
-            recordsSubtitle = T(p, "", .218f, .318f, .0145f, .28f);
-            LedgerOrnament.Create(p, "treasury records ornament", .212f, .504f, .303f);
-            T(p, "Day", .216f, .277f, .0115f, .028f); T(p, "Office", .246f, .277f, .0115f, .092f); T(p, "Event", .346f, .277f, .0115f, .08f); T(p, "Amount", .502f, .277f, .0115f, .07f, TextAnchor.LowerRight);
-            Divider(p, .359f, .271f, .286f);
-            for (int i = 0; i < RecordRows; i++)
-            {
-                float y = .247f - i * .027f;
-                recDay[i] = T(p, "", .216f, y, .012f, .028f); recOffice[i] = T(p, "", .246f, y, .012f, .092f); recWhat[i] = T(p, "", .346f, y, .012f, .08f);
-                recAmount[i] = T(p, "", .502f, y, .013f, .07f, TextAnchor.LowerRight, valueFont);
-            }
-            pageLabel = T(p, "", .36f, -.02f, .015f, .1f, TextAnchor.MiddleCenter);
-            BookUI.Button(p, native, font, "<", .26f, -.02f, .03f, .024f, () => { page = Math.Max(0, page - 1); Refresh(); }, Color.white, out _);
-            BookUI.Button(p, native, font, ">", .46f, -.02f, .03f, .024f, () => { page++; Refresh(); }, Color.white, out _);
-            Finish(treasuryPage);
-        }
-        private void BuildFleet()
-        {
-            fleetPage = new GameObject("trade fleet page"); fleetPage.layer = gameObject.layer; fleetPage.transform.SetParent(transform, false);
-            var p = fleetPage.transform;
-            T(p, "Trade fleet", -.168f, .345f, .026f, .30f);
-            fleetSubtitle = T(p, "", -.168f, .318f, .0145f, .30f);
-            LedgerOrnament.Create(p, "trade fleet title ornament", -.172f, .144f, .303f);
-            T(p, "Ship", -.168f, .272f, .0126f, .12f); T(p, "Hull", -.035f, .272f, .0126f, .07f); T(p, "Trader type", .045f, .272f, .0126f, .095f);
-            Divider(p, -.014f, .265f, .312f);
-            for (int i = 0; i < ShipRows; i++)
-            {
-                float y = .235f - i * .040f; int k = i;
-                shipRows[i] = BookUI.Button(p, strip, font, "", -.014f, y, .312f, .033f, () => { OfficeUiParts.Click(); shipSelected = k; page = 0; Refresh(); }, Color.white, out _);
-                shipNames[i] = T(p, "", -.158f, y - .006f, .0135f, .115f); shipHulls[i] = T(p, "", -.035f, y - .006f, .0125f, .075f); shipKinds[i] = T(p, "", .045f, y - .006f, .0125f, .095f);
-            }
-            fleetEmpty = T(p, "", -.014f, .2f, .0135f, .30f, TextAnchor.MiddleCenter);
-            shipTitle = T(p, "", .218f, .345f, .026f, .28f);
-            for (int i = 0; i < FormRows; i++)
-            {
-                float y = .318f - i * .0235f;
-                formLabels[i] = T(p, "", .218f, y, .0125f, .11f); formValues[i] = T(p, "", .335f, y, .0145f, .165f, TextAnchor.LowerLeft, valueFont);
-            }
-            for (int i = 0; i < LifeRows; i++)
-            {
-                float y = .318f - (FormRows + i) * .0235f;
-                lifeLabels[i] = T(p, LifeLabelTexts[i], .218f, y, .0125f, .11f); lifeValues[i] = T(p, "", .335f, y, .0135f, .165f, TextAnchor.LowerLeft, valueFont);
-            }
-            LedgerOrnament.Create(p, "trade fleet summary ornament", .212f, .504f, .209f);
-            T(p, "Trade history", .218f, .181f, .0145f, .28f);
-            T(p, "Day", .216f, .161f, .0115f, .028f); T(p, "Sold at", .246f, .161f, .0115f, .092f); T(p, "Cargo", .346f, .161f, .0115f, .08f); T(p, "Your share", .502f, .161f, .0115f, .07f, TextAnchor.LowerRight);
-            Divider(p, .359f, .155f, .286f);
-            for (int i = 0; i < HistoryRows; i++)
-            {
-                float y = .133f - i * .022f;
-                histDay[i] = T(p, "", .216f, y, .012f, .028f); histPort[i] = T(p, "", .246f, y, .012f, .092f); histCargo[i] = T(p, "", .346f, y, .012f, .08f);
-                histShare[i] = T(p, "", .502f, y, .013f, .07f, TextAnchor.LowerRight, valueFont);
-            }
-            historyEmpty = T(p, "", .359f, .11f, .0125f, .28f, TextAnchor.MiddleCenter);
-            historyPageLabel = T(p, "", .36f, -.02f, .015f, .1f, TextAnchor.MiddleCenter);
-            BookUI.Button(p, native, font, "<", .26f, -.02f, .03f, .024f, () => { page = Math.Max(0, page - 1); Refresh(); }, Color.white, out _);
-            BookUI.Button(p, native, font, ">", .46f, -.02f, .03f, .024f, () => { page++; Refresh(); }, Color.white, out _);
-            Finish(fleetPage);
-        }
-
-        private void Show(int h)
-        {
-            house = h; region = Office.Region(h); coin = Office.Coin(h); tab = 0; page = 0; shipSelected = 0;
-            OfficePanel.Close(); OfficeItemsPage.Close();
-            if (MissionListUI.instance) MissionListUI.instance.SetMenuActive(false);
-            if (!gameObject.activeSelf) { gameObject.SetActive(true); OfficeUiParts.Take(); }
-            window.Cancel(); timer = 0; Refresh();
-        }
-        private void Hide()
-        {
-            if (!gameObject.activeSelf) return;
-            if (window) window.Cancel();
-            gameObject.SetActive(false); OfficeUiParts.Give(); house = 0;
-        }
-        private void Update()
-        {
-            if (!Office.Live(house)) { Hide(); return; }
-            if (logBook && logBook.activeInHierarchy) { Hide(); return; }
-            if ((timer -= Time.unscaledDeltaTime) > 0) return; timer = .5f; Refresh();
-        }
-        private bool FleetShown() => Office.Houses.Any(x => Office.Region(x) == region && Office.Live(x) && Office.Has(x, OfficeUpgrade.Fleet));
-        internal void Refresh()
-        {
-            if (!Office.Live(house)) return;
-            bool fleet = FleetShown(); if (!fleet && tab == 1) tab = 0;
-            for (int i = 0; i < 2; i++)
-            {
-                bool on = tab == i; var r = marks[i].GetComponent<Renderer>();
-                if (r) r.sharedMaterial = on ? markOn[i] ?? r.sharedMaterial : markOff[i] ?? r.sharedMaterial;
-                marks[i].transform.localPosition = on ? markOnAt[i] : markOffAt[i];
-            }
-            marks[1].SetActive(fleet);
-            treasuryPage.SetActive(tab == 0 && !window.Open); fleetPage.SetActive(tab == 1);
-            if (tab == 0) RefreshTreasury(); else RefreshFleet();
-        }
-        private void RefreshTreasury()
-        {
-            int offices = Office.Houses.Count(x => Office.Region(x) == region && Office.Live(x));
-            subtitle.text = BookUI.RegionName(region) + ", shared by its " + (offices == 1 ? "office" : offices + " offices");
-            coin = Rules.CoinClamp(coin);
-            if (outline && coins[coin]) { outline.SetParent(coins[coin], false); }
-            for (int i = 0; i < 4; i++) coinNames[i].gameObject.SetActive(i == coin);
-            for (int i = 0; i < 4; i++)
-            {
-                coinRows[i].text = (i == coin ? "> " : "") + PlayerGold.GetCurrencyName(i);
-                treasuryValues[i].text = Office.Treasury(region, i).ToString("N0"); walletValues[i].text = PlayerGold.currency[i].ToString("N0");
-            }
-            bool canTake = Office.Treasury(region, coin) > 0, canPut = PlayerGold.currency[coin] > 0;
-            SetEnabled(take, canTake); SetEnabled(put, canPut);
-            take.description = canTake ? "Withdraw " + PlayerGold.GetCurrencyName(coin) + " from the treasury" : "Nothing in the treasury";
-            put.description = canPut ? "Deposit " + PlayerGold.GetCurrencyName(coin) + " into the treasury" : "None in your wallet";
-            status.text = !canTake && !canPut ? "No " + PlayerGold.GetCurrencyName(coin) + " in the treasury or your wallet" : "";
-            var records = OfficeRecords.Of(region);
-            recordsSubtitle.text = "The offices of " + BookUI.RegionName(region);
-            int pages = Math.Max(1, (records.Count + RecordRows - 1) / RecordRows); page = Mathf.Clamp(page, 0, pages - 1);
-            for (int i = 0; i < RecordRows; i++)
-            {
-                int n = page * RecordRows + i; var r = n < records.Count ? records[n] : null;
-                recDay[i].text = r != null ? r.Day.ToString() : ""; recOffice[i].text = r != null ? Office.Name(r.House) : i == 0 && records.Count == 0 ? "No records yet" : "";
-                recWhat[i].text = r != null && r.Kind >= 0 && r.Kind < OfficeRecords.Names.Length ? OfficeRecords.Names[r.Kind] : "";
-                recAmount[i].text = r != null ? (r.Amount > 0 ? "+" : "") + r.Amount.ToString("N0") + " " + OfficeUiParts.ShortCoin(r.Coin) : "";
-            }
-            pageLabel.text = "Page " + (page + 1) + " / " + pages;
-        }
-        private void RefreshFleet()
-        {
-            var s = Office.State; var ships = Enumerable.Range(0, OfficeFleet.Ships.Count).Where(i => s.fleetHouse != null && i < s.fleetHouse.Length && Office.Region(s.fleetHouse[i]) == region).ToList();
-            fleetSubtitle.text = BookUI.RegionName(region) + ": " + ships.Count + (ships.Count == 1 ? " ship" : " ships");
-            if (shipSelected >= ships.Count) shipSelected = 0;
-            for (int r = 0; r < ShipRows; r++)
-            {
-                bool ship = r < ships.Count; int k = ship ? ships[r] : -1;
-                shipRows[r].transform.parent.gameObject.SetActive(ship);
-                var plate = shipRows[r].GetComponent<MeshRenderer>(); if (plate) plate.sharedMaterial = r == shipSelected ? rowSelected : rowNormal;
-                shipNames[r].text = ship ? s.fleetName[k] : ""; shipHulls[r].text = ship ? LoanEntry.Pledges.Name(s.fleetHull[k]) : ""; shipKinds[r].text = ship ? OfficeFleet.KindShort(k) : "";
-            }
-            fleetEmpty.text = ships.Count == 0 ? "No ships in the trade fleet yet.\nAdd one at Shipwright's storage\nin a yard of this region." : "";
-            if (ships.Count == 0)
-            {
-                shipTitle.text = ""; foreach (var t in formLabels.Concat(formValues).Concat(lifeLabels).Concat(lifeValues).Concat(histDay).Concat(histPort).Concat(histCargo).Concat(histShare)) t.text = "";
-                historyEmpty.text = historyPageLabel.text = ""; return;
-            }
-            int i0 = ships[shipSelected];
-            shipTitle.text = s.fleetName[i0];
-            string[] labels = { "Lifetime profit", "Days in fleet" };
-            string[] values = { OfficeFleet.Gold(s.fleetLife[i0]).ToString("0.0") + " gold", OfficeFleet.DaysIn(i0).ToString() };
-            for (int i = 0; i < FormRows; i++) { formLabels[i].text = labels[i]; formValues[i].text = values[i]; }
-            var life = OfficeFleet.LifeRows(i0);
-            for (int i = 0; i < LifeRows; i++) { lifeLabels[i].text = LifeLabelTexts[i]; lifeValues[i].text = life[i]; }
-            var trips = OfficeFleet.TripRows(i0);
-            int pages = Math.Max(1, (trips.Count + HistoryRows - 1) / HistoryRows); page = Mathf.Clamp(page, 0, pages - 1);
-            for (int r = 0; r < HistoryRows; r++)
-            {
-                int n = page * HistoryRows + r; bool has = n < trips.Count;
-                histDay[r].text = has ? trips[n][0] : ""; histPort[r].text = has ? trips[n][1] : ""; histCargo[r].text = has ? trips[n][2] : ""; histShare[r].text = has ? trips[n][3] : "";
-            }
-            historyEmpty.text = trips.Count > 0 ? "" : OfficeFleet.Assigned(i0) ? "No trips yet" : "No trips yet: its route is not set";
-            historyPageLabel.text = "Page " + (page + 1) + " / " + pages;
-        }
-        private void SetEnabled(LoanAction button, bool on)
-        {
-            button.unclickable = !on; var material = button.ownedMaterial; if (!material) return;
-            if (!plateTextures.TryGetValue(material, out var texture)) plateTextures[material] = texture = material.mainTexture;
-            material.mainTexture = on ? texture : null; button.SetTint(on ? Plate : Disabled);
-        }
-        private void Ask(bool deposit)
-        {
-            OfficeUiParts.Click();
-            window.Show(deposit, house, coin); treasuryPage.SetActive(false);
-        }
-        private void OnDestroy() { if (dividerMaterial) Destroy(dividerMaterial); }
-
-        internal int House => house;
-        internal int Coin { get => coin; set { coin = value; Refresh(); } }
-        internal int Tab { get => tab; set { tab = value; page = 0; Refresh(); } }
-        internal int ShipSelected { get => shipSelected; set { shipSelected = value; Refresh(); } }
-        internal int Page { get => page; set { page = value; Refresh(); } }
-        internal AmountWindow Window => window;
-        internal bool FleetBookmark => marks[1] && marks[1].activeSelf;
-        internal string FormText => string.Join("\n", Enumerable.Range(0, 4).Select(i => coinRows[i].text + " | " + treasuryValues[i].text + " | " + walletValues[i].text).ToArray());
-        internal string RecordsText => string.Join("\n", Enumerable.Range(0, RecordRows).Where(i => recDay[i].text.Length > 0 || recOffice[i].text.Length > 0).Select(i => recDay[i].text + " | " + recOffice[i].text + " | " + recWhat[i].text + " | " + recAmount[i].text).ToArray());
-        internal string ShipsText => string.Join("\n", Enumerable.Range(0, ShipRows).Where(i => shipNames[i].text.Length > 0).Select(i => shipNames[i].text + " | " + shipHulls[i].text + " | " + shipKinds[i].text).ToArray());
-        internal string SummaryText => shipTitle.text + "\n" + string.Join("\n", Enumerable.Range(0, FormRows).Where(i => formLabels[i].text.Length > 0).Select(i => formLabels[i].text + ": " + formValues[i].text).ToArray()) + "\n" +
-            string.Join("\n", Enumerable.Range(0, LifeRows).Select(i => lifeLabels[i].text + ": " + lifeValues[i].text).ToArray()) +
-            "\nTrade history: " + (historyEmpty.text.Length > 0 ? historyEmpty.text : string.Join("; ", Enumerable.Range(0, HistoryRows).Where(r => histDay[r].text.Length > 0).Select(r => "day " + histDay[r].text + " " + histPort[r].text + " " + histCargo[r].text + " " + histShare[r].text).ToArray()));
-        internal string HistoryPage => historyPageLabel ? historyPageLabel.text : "";
-        internal int HistoryShown => Enumerable.Range(0, HistoryRows).Count(r => histDay[r].text.Length > 0);
-        internal static int HistoryPerPage => HistoryRows;
-        internal Transform OutlineCoin => outline ? outline.parent : null;
-        internal Transform CoinButton(int i) => coins[i];
-    }
-
-    public sealed class AmountWindow : MonoBehaviour
-    {
-        private TreasuryBook book; private bool deposit; private int house, coin; private string typed = "";
-        private TextMesh title, coinText, have, amount, note;
-        internal bool Open => gameObject.activeSelf;
-        internal bool Build(TreasuryBook owner, MissionListUI log, Font font, Font valueFont, MeshRenderer native, MeshRenderer strip)
-        {
-            book = owner; gameObject.layer = owner.gameObject.layer;
-            transform.SetParent(owner.transform, false); transform.localPosition = new Vector3(0, .05f, 0);
-            var details = Fields.Get<GameObject>(log, "details"); if (!details) return false;
-            var bg = OfficeUiParts.Clone(details, transform, false); bg.name = "amount window parchment";
-            foreach (Transform child in bg.transform.Cast<Transform>().ToArray()) DestroyImmediate(child.gameObject);
-            bg.transform.localScale = Vector3.Scale(bg.transform.localScale, new Vector3(.9f, .6f, .6f));
-            var r = bg.GetComponent<Renderer>();
-            if (r) { var want = transform.TransformPoint(BookUI.Position(.165f, .175f, -.008f)); bg.transform.position += want - r.bounds.center; }
-            var mf = bg.GetComponent<MeshFilter>();
-            if (mf && mf.sharedMesh)
-            {
-                var box = bg.AddComponent<BoxCollider>(); var mb = mf.sharedMesh.bounds; Vector3 c = mb.center, s = mb.size;
-                var uiCam = MouseButtonPointer.instance ? Fields.Get<Camera>(MouseButtonPointer.instance, "uiCam") : null;
-                var toViewer = bg.transform.InverseTransformDirection(uiCam ? uiCam.transform.position - bg.transform.position : transform.up);
-                int k = Mathf.Abs(toViewer.x) >= Mathf.Abs(toViewer.y) && Mathf.Abs(toViewer.x) >= Mathf.Abs(toViewer.z) ? 0 : Mathf.Abs(toViewer.y) >= Mathf.Abs(toViewer.z) ? 1 : 2;
-                c[k] -= Mathf.Sign(toViewer[k]) * mb.extents[k]; s[k] = Mathf.Max(s[k] * .01f, 1e-4f);
-                box.center = c; box.size = s;
-            }
-            var p = transform;
-            title = BookUI.Text(p, font, "", .165f, .300f, .02f, .25f, TextAnchor.MiddleCenter);
-            coinText = BookUI.Text(p, font, "", .165f, .268f, .016f, .25f, TextAnchor.MiddleCenter);
-            have = BookUI.Text(p, font, "", .165f, .240f, .013f, .25f, TextAnchor.MiddleCenter);
-            var field = BookUI.Button(p, strip, font, "", .165f, .196f, .2f, .042f, () => { }, Color.white, out _); field.unclickable = true; field.lookText = "Type the amount";
-            amount = BookUI.Text(p, valueFont, "", .165f, .196f, .026f, .19f, TextAnchor.MiddleCenter);
-            BookUI.Text(p, font, "Type the amount. Enter confirms, Esc cancels.", .165f, .154f, .0105f, .25f, TextAnchor.MiddleCenter);
-            BookUI.Button(p, native, font, "All", .055f, .108f, .08f, .03f, () => { OfficeUiParts.Click(); typed = Available().ToString(); Redraw(); }, Color.white, out _);
-            BookUI.Button(p, native, font, "Confirm", .165f, .108f, .09f, .03f, Confirm, new Color(.38f, .8f, 1), out _);
-            BookUI.Button(p, native, font, "Cancel", .275f, .108f, .08f, .03f, () => { OfficeUiParts.Click(); Cancel(); }, Color.white, out _);
-            note = BookUI.Text(p, font, "", .165f, .068f, .0105f, .25f, TextAnchor.MiddleCenter);
-            foreach (var text in GetComponentsInChildren<TextMesh>(true)) { var at = text.transform.localPosition; text.transform.localPosition = new Vector3(at.x, .014f, at.z); BlackBookText.Apply(text); }
-            gameObject.SetActive(false);
-            return true;
-        }
-        internal void Show(bool putIn, int h, int c)
-        {
-            deposit = putIn; house = h; coin = c; typed = "";
-            title.text = deposit ? "Deposit into the treasury" : "Withdraw from the treasury";
-            coinText.text = PlayerGold.GetCurrencyName(coin);
-            gameObject.SetActive(true); Redraw();
-        }
-        internal void Cancel() { if (gameObject.activeSelf) gameObject.SetActive(false); typed = ""; }
-        private int Available() => deposit ? Math.Max(0, PlayerGold.currency[coin]) : Math.Max(0, Office.Treasury(Office.Region(house), coin));
-        private void Update()
-        {
-            foreach (char ch in Input.inputString)
-            {
-                if (ch >= '0' && ch <= '9') { if (typed.Length < 10) typed = (typed == "0" ? "" : typed) + ch; }
-                else if (ch == '\b') { if (typed.Length > 0) typed = typed.Substring(0, typed.Length - 1); }
-                else if (ch == '\n' || ch == '\r') { Confirm(); return; }
-            }
-            Redraw();
-        }
-        private long Typed => typed.Length == 0 ? 0 : long.TryParse(typed, out long v) ? v : 0;
-        private int drawnMost; private string drawnTyped; private bool drawnDeposit, drawnCaret;
-        private void Redraw()
-        {
-            int most = Available();
-#pragma warning disable SW058
-            if (Typed > most) typed = most > 0 ? most.ToString() : "";
-#pragma warning restore SW058
-            bool caret = (int)(Time.unscaledTime * 2) % 2 == 0;
-            if (drawnTyped != null && most == drawnMost && deposit == drawnDeposit && caret == drawnCaret && typed == drawnTyped) return;
-            have.text = (deposit ? "In your wallet: " : "In the treasury: ") + most.ToString("N0");
-            amount.text = (typed.Length == 0 ? "" : Typed.ToString("N0")) + (caret ? "|" : " ");
-            note.text = "";
-            drawnMost = most; drawnDeposit = deposit; drawnCaret = caret; drawnTyped = typed;
-        }
-        private void Confirm()
-        {
-            int most = Available(), value = (int)Math.Min(most, Typed);
-            if (value <= 0) { Notice.Show(most <= 0 ? "There is none to move" : "Type an amount"); return; }
-            var why = Office.Move(house, coin, value, deposit);
-            if (why != null) { Notice.Show(why); return; }
-            Cancel(); book.Refresh();
-        }
-        private void OnDisable() { if (book && book.gameObject.activeInHierarchy) book.Refresh(); }
-        internal string TypedText { get => typed; set { typed = value ?? ""; Redraw(); } }
-        internal void Press() => Confirm();
-        internal bool Deposit => deposit;
-        internal string Text => title.text + " | " + coinText.text + " | " + have.text + " | " + amount.text.TrimEnd('|', ' ') + " | " + note.text;
-    }
-    [HarmonyPatch(typeof(InventoryHotkeys), "Update")] internal static class InventoryHotkeysTypingPatch { static bool Prefix() => !TreasuryBook.Typing; }
+    [HarmonyPatch(typeof(InventoryHotkeys), "Update")] internal static class InventoryHotkeysTypingPatch { static bool Prefix() => !OfficeBookEntry.OfficeBookUI.Typing; }
 
     public sealed class OfficeItemsPage : MonoBehaviour
     {
@@ -4643,6 +5414,7 @@ namespace EconomyOverhaul
         private readonly GameObject[] tabButtons = new GameObject[3]; private Material tabOn, tabOff; private Vector3 localAt, worldAt, tabScale;
         private GameObject details; private TextMesh itemName, soldLabel, sold, atLabel, at, priceLabel, price, have, buyText;
         private static readonly string[] TabNames = { "unique", "regional", "modded" };
+        private static readonly string[] PageParts = { "mission button (next", "mission button (previous", "mission button (back)", "mission button (local)", "mission button (world", "text (page count)" };
         internal static bool IsOpen => Instance && Instance.gameObject.activeSelf;
         internal static void Open(int h, int k = 0)
         {
@@ -4693,10 +5465,17 @@ namespace EconomyOverhaul
             OfficeUiParts.Action(OfficeUiParts.FindStart(pages, "mission button (next").Find("bg+trigger").gameObject, () => Turn(1), "Next page");
             OfficeUiParts.Action(OfficeUiParts.FindStart(pages, "mission button (previous").Find("bg+trigger").gameObject, () => Turn(-1), "Previous page");
             var back = OfficeUiParts.FindStart(pages, "mission button (back)");
-            OfficeUiParts.Action(back.Find("bg+trigger").gameObject, () => { OfficeUiParts.Click(); int h = house; Hide(); OfficePanel.Open(h); }, "Back to the office");
+            OfficeUiParts.Action(back.Find("bg+trigger").gameObject, () => { OfficeUiParts.Click(); int h = house; Hide(); OfficeBookEntry.OfficeBookUI.Open(h, OfficeBookPage.Office); }, "Back to the office");
             var localT = OfficeUiParts.FindStart(pages, "mission button (local)"); var worldT = OfficeUiParts.FindStart(pages, "mission button (world");
             if (!localT || !worldT) return false;
             tabButtons[0] = localT.gameObject; tabButtons[1] = worldT.gameObject; localAt = localT.localPosition; worldAt = worldT.localPosition; tabScale = localT.localScale;
+            var pitch = worldAt - localAt; int tabs = 2;
+            foreach (var added in pages.Cast<Transform>().Where(t => !PageParts.Any(p => t.name.StartsWith(p, StringComparison.Ordinal))).ToArray())
+            {
+                if ((added.localPosition - worldAt - pitch).magnitude < pitch.magnitude * .1f) tabs = 3;
+                added.gameObject.SetActive(false); Destroy(added.gameObject);
+            }
+            if (tabs == 3) { localAt += pitch / 4f; worldAt = localAt + pitch * 1.5f; tabScale.x *= 1.5f; }
             tabButtons[2] = Instantiate(worldT.gameObject, worldT.parent); tabButtons[2].name = "items tab (modded)";
             for (int i = 0; i < 3; i++)
             {
@@ -4732,7 +5511,7 @@ namespace EconomyOverhaul
         private void Show(int h, int k)
         {
             house = h; kind = k; page = 0; selected = -1; filter = -1; picking = false; optionPage = 0;
-            OfficePanel.Close(); TreasuryBook.Close();
+            OfficeBookEntry.OfficeBookUI.Close();
             if (MissionListUI.instance) MissionListUI.instance.SetMenuActive(false);
             if (!gameObject.activeSelf) { gameObject.SetActive(true); OfficeUiParts.Take(); }
             if (UISoundPlayer.instance) UISoundPlayer.instance.PlayParchmentSound();

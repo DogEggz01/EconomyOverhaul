@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using HarmonyLib;
@@ -43,12 +42,18 @@ namespace EconomyOverhaul
             if (e != null && e.Unlock != BookUnlock.Home) return false;
             return fh == eh && BookTier(fg) <= BookTier(eg);
         }
-        public const float TraderCapacity = .25f;
+        public const float TraderCapacity = .2f;
+        public static float TraderHomeCapacity(int step, int weight) => step > 0 ? TraderCapacity * Math.Max(1, weight / step) : 0;
         public static bool RumorAccepted(int drink) => drink >= 2 && drink <= 13 && drink != 9;
         public static bool RumorBoatType(int drink) => drink >= 2 && drink <= 8;
         public static bool RumorLoadSize(int drink) => drink >= 2 && drink <= 4;
         public const double QuietPortPull = .05;
         public static double ReportPull(double percent, int ageDays, double perDay) => percent * (1 + perDay * Math.Max(0, ageDays));
+        public const float TraderMilesMost = 5;
+        public static float TraderMilesCapacity(double perHundred, double miles) => perHundred > 0 && miles > 0 ? (float)Math.Min(TraderMilesMost, perHundred * miles / 100) : 0;
+        public static int TraderPriceIndex(int index, bool fixedPrice) => fixedPrice ? 0 : index;
+        public static double TraderCrateRank(double cost, double profit, bool byCrate) => byCrate ? profit : profit / cost;
+        public static bool PortCanGrow(bool award, float bonus, float baseCap) => award && bonus < baseCap;
         public static bool ValidRoute(string group, int origin, int destination, int home, int originRegion, int destinationRegion, double distance,
             bool forEvent = false, int eventRegion = -1)
         {
@@ -75,6 +80,37 @@ namespace EconomyOverhaul
         }
         public const int BookPageRows = 9;
         public static int BookShiftRows(int ports) => ports > BookPageRows ? 1 : 0;
+        internal static bool KeepsToGroup(NetworkScope scope, TraderKind kind) => scope == NetworkScope.Home && (kind == null || !kind.LagoonEnd && !kind.HubTrips);
+        public static int LocalGroup(int[] network, Func<int, int> groupOf)
+        {
+            if (network == null || groupOf == null) return -1;
+            var counts = new Dictionary<int, int>(); int most = 0;
+            foreach (int p in network) { int g = groupOf(p); if (g < 0) continue; counts.TryGetValue(g, out int n); counts[g] = ++n; if (n > most) most = n; }
+            int best = -1, first = int.MaxValue;
+            foreach (int p in network) { int g = groupOf(p); if (g >= 0 && counts[g] == most && p < first) { first = p; best = g; } }
+            return best;
+        }
+        public static bool InLocalGroup(int group, int portGroup) => group < 0 || portGroup < 0 || portGroup == group;
+        public static int KeptGroup(int group, IEnumerable<int> openPorts, Func<int, int> groupOf)
+        {
+            if (group < 0 || openPorts == null || groupOf == null) return -1;
+            foreach (int p in openPorts) if (InLocalGroup(group, groupOf(p))) return group;
+            return -1;
+        }
+        public static bool Ungrouped(int[] own, Func<int, int> groupOf) => own != null && own.Length > 0 && groupOf != null && own.All(p => groupOf(p) < 0);
+        public static int NearestGroup(int[] from, IEnumerable<int> ports, Func<int, int> groupOf, Func<int, int, double> distance)
+        {
+            if (from == null || ports == null || groupOf == null || distance == null) return -1;
+            int best = -1, port = int.MaxValue; double near = double.PositiveInfinity;
+            foreach (int p in ports)
+            {
+                int g = groupOf(p); if (g < 0) continue;
+                foreach (int o in from) { double d = distance(o, p); if (!(d < double.PositiveInfinity)) continue; if (d < near || d == near && p < port) { near = d; port = p; best = g; } }
+            }
+            return best;
+        }
+        public static int[] TripPorts(int[] network, IEnumerable<int> wide, int group, Func<int, int> groupOf) =>
+            (network ?? Array.Empty<int>()).Where(p => groupOf(p) < 0).Concat((wide ?? Enumerable.Empty<int>()).Where(p => groupOf(p) == group)).Distinct().OrderBy(p => p).ToArray();
     }
 
     internal static class TraderEntry
@@ -85,10 +121,6 @@ namespace EconomyOverhaul
             internal static FleetDefinition Look(string group, int home, bool ffl) => global::EconomyOverhaul.FleetDefinitions.Look(group, home, ffl);
             internal static bool HasLagoonRow(string group) => global::EconomyOverhaul.FleetDefinitions.HasLagoonRow(group);
             internal static int Place(BoatState b, List<BoatState> fleet) => global::EconomyOverhaul.FleetDefinitions.Place(b, fleet);
-        }
-        internal static class MapStretch
-        {
-            internal static double MaxMove() => global::EconomyOverhaul.MapStretch.MaxMove();
         }
         internal static class Fleet
         {
@@ -184,12 +216,13 @@ namespace EconomyOverhaul
             StartPort >= 0 ? StartPort : RandomPort(network);
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static int RandomPort(int[] network) => network[UnityEngine.Random.Range(0, network.Length)];
-        internal int[] Network()
+        internal int[] Network() => Network(false);
+        internal int[] Network(bool anyRegion)
         {
             if (Scope == NetworkScope.Hub) return new[] { Home, Rules.Hub() };
             if (Ffl) return MarketEntry.Supply.ManagedRows().Where(p => Rules.LagoonPort(p.Port)).Select(p => p.Port).OrderBy(p => p).ToArray();
             return MarketEntry.Supply.ManagedRows().Where(p => Rules.NetworkPort(p.Port) &&
-                (Scope == NetworkScope.All || p.Region == Home) &&
+                (anyRegion || Scope == NetworkScope.All || p.Region == Home) &&
                 (!Outside.Contains(p.Region) || Adds.Contains(p.Port)) &&
                 !Leaves.Contains(p.Port) &&
                 !(NoLagoon && Rules.LagoonPort(p.Port))).Select(p => p.Port).OrderBy(p => p).ToArray();
@@ -470,8 +503,20 @@ namespace EconomyOverhaul
             var from = LivePort(a); var to = LivePort(b);
             return from && to ? Mission.GetDistance(from, to) / MapStretch.Current : double.PositiveInfinity;
         }
+        internal static double FlatDistance(int a, int b)
+        {
+            var from = LivePort(a); var to = LivePort(b); if (!from || !to) return double.PositiveInfinity;
+            Vector3 p = from.transform.position, q = to.transform.position; double x = p.x - q.x, z = p.z - q.z;
+            return Math.Sqrt(x * x + z * z);
+        }
         private static bool Available(int port) => LivePort(port) && World.Market(port) && MarketEntry.Supply.Contains(port);
-        private static bool RegistrationPending(BoatState b) => Time.realtimeSinceStartup < RecoveryAfter &&
+        private static bool InGrace()
+        {
+            if (RecoveryAfter <= 0) return false;
+            if (Time.realtimeSinceStartup < RecoveryAfter) return true;
+            RecoveryAfter = 0; return false;
+        }
+        private static bool RegistrationPending(BoatState b) => InGrace() &&
             (!Available(b.origin) || b.destination >= 0 && !Available(b.destination));
         internal static void Tick(double dt)
         {
@@ -527,14 +572,31 @@ namespace EconomyOverhaul
         {
             var m = World.Market(b.destination);
             if (!m || !MarketEntry.Supply.Contains(b.destination)) { b.remaining = b.wait; return; }
-            bool mine = OfficeEntry.OfficeFleet.Is(b);
+            bool mine = OfficeEntry.OfficeFleet.Is(b); var terms = TermsOf(b, mine);
             MarketEntry.Economy.BatchDepth++;
-            try { foreach (int g in b.goods) { double coins = MarketEntry.Fx.NpcQuote(m, g, false); m.SellGood(g); MarketEntry.Fx.Record(MarketEntry.Fx.Currency(m), coins, false, TradeSource.Npc); OnTrade?.Invoke(b, MarketEntry.Fx.Currency(m), coins, false); if (mine) OfficeEntry.OfficeFleet.Trade(b, MarketEntry.Fx.Currency(m), coins, false, g); } }
+            try
+            {
+                var goods = b.goods; int cur = MarketEntry.Fx.Currency(m); double soaked = 0;
+                for (int k = 0; k < goods.Length; k++)
+                {
+                    int g = goods[k];
+                    if (terms.Lost > 0 && Rules.EventHit(k, goods.Length, terms.Lost)) { if (mine) OfficeEntry.OfficeFleet.LostCrate(b, g); continue; }
+                    double coins = MarketEntry.Fx.NpcQuote(m, g, false) * terms.Sell;
+                    if (terms.Soaked > 0 && Rules.EventHit(k, goods.Length, terms.Soaked)) { soaked += coins * (1 - terms.SoakedPrice); coins *= terms.SoakedPrice; }
+                    if (!terms.Fixed) { m.SellGood(g); MarketEntry.Fx.Record(cur, coins, false, TradeSource.Npc); }
+                    OnTrade?.Invoke(b, cur, coins, false);
+                    if (mine) OfficeEntry.OfficeFleet.Trade(b, cur, coins, false, g);
+                }
+                if (mine && soaked > 0) OfficeEntry.OfficeFleet.Soaked(soaked);
+            }
             finally { MarketEntry.Economy.BatchDepth--; }
-            if (mine) OfficeEntry.OfficeFleet.Arrived(b, MarketEntry.Fx.Currency(m));
+            if (mine) OfficeEntry.OfficeFleet.Arrived(b, MarketEntry.Fx.Currency(m), EventHour);
             b.goods = new int[0];
-            if (Available(b.origin) && b.origin != b.destination) MarketEntry.Economy.Award(b.origin, Rules.TraderCapacity);
-            MarketEntry.Economy.Award(b.destination, Rules.TraderCapacity);
+            if (!terms.NoCapacity)
+            {
+                if (Available(b.origin) && b.origin != b.destination) MarketEntry.Economy.Award(b.origin, Growth(b.origin, terms));
+                MarketEntry.Economy.Award(b.destination, Growth(b.destination, terms) + (terms.Miles > 0 ? Rules.TraderMilesCapacity(terms.Miles, Miles(b.origin, b.destination)) : 0));
+            }
             m.debugTraderVisits++;
             var data = World.MarketData(b.destination);
             foreach (var r in b.reports)
@@ -545,7 +607,21 @@ namespace EconomyOverhaul
             }
             if (!mine) TradeBook.Arrive(b, b.destination);
             DemandEntry.Demand.Learn(b, b.destination);
-            MarketEntry.Economy.Refresh(m); b.origin = b.destination; b.destination = -1; b.remaining = b.wait;
+            MarketEntry.Economy.Refresh(m);
+            if (terms.Book && !Startup.Running) TradeBook.Told(b, Report(data.reports, b.destination));
+            b.origin = b.destination; b.destination = -1; b.remaining = b.wait * terms.Stay;
+        }
+        private static double Miles(int from, int to) { var a = LivePort(from); var z = LivePort(to); return a && z && from != to ? Mission.GetDistance(a, z) : 0; }
+        private static void Fresh(BoatState b)
+        {
+            if (b.network == null) return;
+            foreach (int p in b.network)
+            {
+                var market = World.Market(p); if (!market) continue;
+                MarketEntry.Economy.Refresh(market);
+                var fresh = Report(World.MarketData(p).reports, p); if (fresh != null) PutReport(b.reports, fresh);
+            }
+            Plugin.Log?.LogInfo("Trade office: trader " + b.id + " plans with fresh prices of " + b.network.Length + " ports (news from a passing ship).");
         }
         internal static void Publish(IslandMarket m, MarketState data, ReportState r)
         {
@@ -557,7 +633,27 @@ namespace EconomyOverhaul
                     ? new PriceReport { day = r.day, approved = r.approved, buyPrices = (int[])r.buy.Clone(), sellPrices = (int[])r.sell.Clone() }
                     : new PriceReport { day = r.day, approved = r.approved, buyPrices = r.buy, sellPrices = r.sell };
         }
-        private sealed class Candidate { internal int destination; internal List<int> goods = new List<int>(); internal double cost, profit; }
+        private struct Terms { internal double Buy, Sell, Quiet, Miles, Stay, SoakedPrice; internal float Home; internal int Region, Lost, Soaked; internal bool Fixed, ByCrate, FullPorts, NoCapacity, Book; }
+        private static readonly Terms Plain = new Terms { Buy = 1, Sell = 1, Stay = 1, SoakedPrice = 1 };
+        private static Terms plan = Plain;
+        private static Terms TermsOf(BoatState b, bool mine)
+        {
+            int i = mine ? OfficeEntry.OfficeFleet.IndexOf(b) : -1; var t = i < 0 ? null : FleetTraderEntry.FleetTraders.Of(i); if (t == null) return Plain;
+            float home = OfficeEntry.OfficeFleet.HomeGrowth(i, b, out int region);
+            var e = FleetTraderEntry.FleetTraders.EventOf(t); int crates = b.goods?.Length ?? 0;
+            return new Terms { Home = home, Region = region, Buy = Lever(t, Rules.LeverBuy), Sell = Lever(t, Rules.LeverSell), Quiet = Lever(t, Rules.LeverQuiet), Miles = Lever(t, Rules.LeverMiles), Fixed = Lever(t, Rules.LeverFixedPrice) > 0,
+                ByCrate = Lever(t, Rules.LeverByCrate) > 0, FullPorts = Lever(t, Rules.LeverFullPorts) > 0, NoCapacity = Lever(t, Rules.LeverNoCapacity) > 0, Book = Lever(t, Rules.LeverBook) > 0,
+                Stay = e != null && e.Effects[Rules.EventStay] > 0 ? e.Effects[Rules.EventStay] : 1, SoakedPrice = e != null && e.Effects[Rules.EventSoakedPrice] > 0 ? e.Effects[Rules.EventSoakedPrice] : 1,
+                Lost = e != null ? Rules.EventCrates(crates, e.Effects[Rules.EventLost]) : 0, Soaked = e != null ? Rules.EventCrates(crates, e.Effects[Rules.EventSoaked]) : 0 };
+        }
+        private static double Lever(TraderState t, int lever) => FleetTraderEntry.FleetTraders.Lever(t, lever);
+        private static bool CanGrow(int port) => Rules.PortCanGrow(Rules.AwardPort(port), World.MarketData(port).bonus, MarketEntry.Economy.MostBonus(port));
+        private static float Growth(int port, in Terms terms)
+        {
+            int region = MarketEntry.Supply.TryGet(port, out var row) ? Rules.Account(port, row.Region) : -1;
+            return (terms.Home > 0 && region == terms.Region ? terms.Home : Rules.TraderCapacity) * (float)(1 + FleetTraderEntry.Council.Bonus(region, Rules.PostWarden) * Rules.CouncilFull[Rules.PostWarden] / 100);
+        }
+        private sealed class Candidate { internal int destination, cut; internal List<int> goods = new List<int>(); internal double cost, profit; }
         private sealed class Unit { internal int good, index; internal double ratio, cost, profit, weight; }
         private sealed class Heap
         {
@@ -593,7 +689,7 @@ namespace EconomyOverhaul
             }
             return factors;
         }
-        private static Candidate PlanWithCurrency(BoatState b, int dest, double[,] buys, double[] factors, bool knowsLast = true, int forcedGood = 0, int forcedCount = 0)
+        private static Candidate PlanWithCurrency(BoatState b, int dest, double[,] buys, double[] factors, bool knowsLast = true, int forcedGood = 0, int forcedCount = 0, double budget = double.MaxValue)
         {
             var result = new Candidate { destination = dest };
             var m = World.Market(b.origin); var destinationMarket = World.Market(dest);
@@ -616,22 +712,27 @@ namespace EconomyOverhaul
                 if (index >= available[g] || index >= b.units) return;
                 var item = PrefabsDirectory.instance.GetGood(g);
                 if (!item || item.mass > b.weight || item.mass < minimumMass) return;
-                double buy = buys[g, index];
+                int at = Rules.TraderPriceIndex(index, plan.Fixed);
+                double buy = buys[g, at];
                 if (buy == 0) {
-                    int raw = m.GetGoodPriceAtSupply(g, m.currentSupply[g] - index);
-                    buys[g, index] = buy = Rules.Round(raw * (1 + Rules.Spread(raw)));
+                    int raw = m.GetGoodPriceAtSupply(g, m.currentSupply[g] - at);
+                    buys[g, at] = buy = Rules.Round(raw * (1 + Rules.Spread(raw)));
                 }
+                buy *= plan.Buy;
                 float own = Rules.PriceCap(g);
-                double sell = Rules.Quote(report.values[g], report.supply[g] + preceding[g] + index + 1,
-                    own > 0 ? own : report.cap, report.surplus, report.deficit, false, g) * saleFactor;
-                if (buy > 0 && sell > buy) heap.Push(new Unit { good = g, index = index, cost = buy, profit = sell - buy, ratio = (sell - buy) / buy, weight = item.mass });
+                double sell = Rules.Quote(report.values[g], report.supply[g] + preceding[g] + at + 1,
+                    own > 0 ? own : report.cap, report.surplus, report.deficit, false, g) * saleFactor * plan.Sell;
+                if (buy > 0 && sell > buy) heap.Push(new Unit { good = g, index = index, cost = buy, profit = sell - buy, ratio = Rules.TraderCrateRank(buy, sell - buy, plan.ByCrate), weight = item.mass });
             };
             int forced = 0; var forcedItem = forcedGood > 0 ? PrefabsDirectory.instance.GetGood(forcedGood) : null;
             for (; forcedItem && forced < forcedCount && forced < available[forcedGood] && forced < b.units && weight + forcedItem.mass <= b.weight; forced++)
             {
-                double buy = buys[forcedGood, forced];
-                if (buy == 0) { int raw = m.GetGoodPriceAtSupply(forcedGood, m.currentSupply[forcedGood] - forced); buys[forcedGood, forced] = buy = Rules.Round(raw * (1 + Rules.Spread(raw))); }
-                double sell = Rules.Quote(report.values[forcedGood], report.supply[forcedGood] + preceding[forcedGood] + forced + 1, report.cap, report.surplus, report.deficit, false, forcedGood) * saleFactor;
+                int at = Rules.TraderPriceIndex(forced, plan.Fixed);
+                double buy = buys[forcedGood, at];
+                if (buy == 0) { int raw = m.GetGoodPriceAtSupply(forcedGood, m.currentSupply[forcedGood] - at); buys[forcedGood, at] = buy = Rules.Round(raw * (1 + Rules.Spread(raw))); }
+                buy *= plan.Buy;
+                if (result.cost + buy > budget) { result.cut++; break; }
+                double sell =Rules.Quote(report.values[forcedGood], report.supply[forcedGood] + preceding[forcedGood] + at + 1, report.cap, report.surplus, report.deficit, false, forcedGood) * saleFactor * plan.Sell;
                 result.goods.Add(forcedGood); weight += forcedItem.mass; result.cost += buy; result.profit += sell - buy;
             }
             for (int g = 1; g < goods; g++) enqueue(g, g == forcedGood ? forced : 0);
@@ -639,6 +740,7 @@ namespace EconomyOverhaul
             {
                 var unit = heap.Pop(); if (unit == null) break;
                 if (weight + unit.weight > b.weight) continue;
+                if (result.cost + unit.cost > budget) { result.cut++; continue; }
                 result.goods.Add(unit.good); weight += unit.weight;
                 result.cost += unit.cost; result.profit += unit.profit;
                 enqueue(unit.good, unit.index + 1);
@@ -664,35 +766,57 @@ namespace EconomyOverhaul
         {
             var m = World.Market(b.origin); if (!m || !MarketEntry.Supply.Contains(b.origin)) { b.remaining = b.wait; yield break; }
             bool mine = OfficeEntry.OfficeFleet.Is(b);
+            if (mine) OfficeEntry.OfficeFleet.Leaves(b, EventHour);
+            if (mine && OfficeEntry.OfficeFleet.Demands(b, EventHour)) { b.remaining = b.wait; yield break; }
+            var terms = TermsOf(b, mine); double pull = terms.Quiet > 0 ? terms.Quiet : PullPerDay;
             b.reports = World.MarketData(b.origin).reports.Where(r => r.approved).ToList();
+            if (mine && OfficeEntry.OfficeFleet.News(b)) Fresh(b);
+            double budget = mine ? OfficeEntry.OfficeFleet.Budget(b) : double.MaxValue; bool moneyShort = false;
+            if (budget <= 0) { OfficeEntry.OfficeFleet.Refused(b, EventHour); b.remaining = b.wait; yield break; }
             Candidate best = null; int closest = -1; double closestDistance = double.MaxValue;
             var buys = new double[Content.GoodCount, b.units];
             var factors = PlanningCurrency();
             bool knowsLast = Rules.KnowsLastDeparture(UnityEngine.Random.value);
             DemandEntry.Demand.Learn(b, b.origin); DemandEntry.Demand.LearnFromReports(b);
             int EventRegion(DemandEvent e) { var demanding = LivePort(e.demand); var maker = LivePort(e.producer); return demanding && maker && demanding.region == maker.region ? (int)demanding.region : -1; }
-            bool CanSail(int from, int to, DemandEvent e = null) => from != to && LivePort(from) && LivePort(to) && World.Market(to) && MarketEntry.Supply.Contains(to) && b.network.Contains(to) &&
+            int group = -1; var ports = b.network;
+            bool Local(int to) => group < 0 || Rules.InLocalGroup(group, LocalGroups.Of(to));
+            bool CanSail(int from, int to, DemandEvent e = null) => from != to && LivePort(from) && LivePort(to) && World.Market(to) && MarketEntry.Supply.Contains(to) && ports.Contains(to) && Local(to) &&
                 Rules.ValidRoute(b.group, from, to, b.home, (int)LivePort(from).region, (int)LivePort(to).region, Distance(from, to), e != null, e != null ? EventRegion(e) : -1);
+            int found = LocalGroups.For(b, out var nearPorts);
+            if (found >= 0)
+            {
+                if (nearPorts != null) ports = nearPorts;
+                group = Rules.KeptGroup(found, ports.Where(p => CanSail(b.origin, p)), LocalGroups.Of);
+                if (group < 0) ports = b.network;
+            }
             var serve = DemandEntry.Demand.Serve(b, m, e => CanSail(b.origin, e.demand, e), out int need);
             var fetch = serve == null ? DemandEntry.Demand.Fetch(b, (e, from, to) => CanSail(from, to, e)) : null;
             Candidate served = null, fetched = null;
             double bestScore = 0; Candidate aloneBest = null; var watch = OnPlanned != null ? Stopwatch.StartNew() : null;
-            foreach (int p in b.network)
+            bool Normal(int p) { var at = LivePort(p); return at && World.Market(p) && MarketEntry.Supply.Contains(p) && Local(p) && Rules.ValidRoute(b.group, b.origin, p, b.home, (int)m.GetPort().region, (int)at.region, Distance(b.origin, p)); }
+            bool leaveFull = false;
+            if (terms.FullPorts) foreach (int p in ports) if (Normal(p) && CanGrow(p)) { leaveFull = true; break; }
+            foreach (int p in ports)
             {
                 var destination = LivePort(p); var destinationMarket = World.Market(p);
                 if (!destination || !destinationMarket || !MarketEntry.Supply.Contains(p)) continue;
                 double distance = Distance(b.origin, p);
-                bool normal = Rules.ValidRoute(b.group, b.origin, p, b.home, (int)m.GetPort().region, (int)destination.region, distance);
+                bool normal = Local(p) && Rules.ValidRoute(b.group, b.origin, p, b.home, (int)m.GetPort().region, (int)destination.region, distance) && (!leaveFull || CanGrow(p));
                 if (!normal && !(serve != null && p == serve.demand) && !(fetch != null && p == fetch.producer)) continue;
                 if (normal && distance < closestDistance) { closest = p; closestDistance = distance; }
                 bool serving = serve != null && p == serve.demand;
-                var candidate = PlanWithCurrency(b, p, buys, factors, knowsLast, serving ? serve.good : 0, serving ? need : 0);
+                Candidate candidate;
+                plan = terms;
+                try { candidate = PlanWithCurrency(b, p, buys, factors, knowsLast, serving ? serve.good : 0, serving ? need : 0, budget); }
+                finally { plan = Plain; }
+                moneyShort |= candidate.cut > 0;
                 if (serving && candidate.goods.Contains(serve.good)) served = candidate;
                 if (fetch != null && p == fetch.producer) fetched = candidate;
                 if (normal) OnCandidate?.Invoke(b, p, candidate.cost > 0 && candidate.profit > 0 ? candidate.profit / candidate.cost : 0);
                 if (normal && candidate.cost > 0 && candidate.profit > 0)
                 {
-                    double percent = candidate.profit / candidate.cost, pulled = Rules.ReportPull(percent, ReportAge(b, p), PullPerDay);
+                    double percent = candidate.profit / candidate.cost, pulled = Rules.ReportPull(percent, ReportAge(b, p), pull);
                     if (pulled > bestScore) { bestScore = pulled; best = candidate; }
                     if (aloneBest == null || percent > aloneBest.profit / aloneBest.cost) aloneBest = candidate;
                 }
@@ -701,21 +825,35 @@ namespace EconomyOverhaul
             if (served != null) best = served;
             else if (fetched != null) best = fetched;
             int purpose = served != null ? 1 : fetched != null ? 2 : 0;
+            if (best == null && moneyShort) { if (mine) OfficeEntry.OfficeFleet.Refused(b, EventHour); b.remaining = b.wait; yield break; }
             if (best == null && closest >= 0) best = new Candidate { destination = closest };
             if (best == null) { b.remaining = b.wait; yield break; }
-            OnPlanned?.Invoke(b, watch?.Elapsed.TotalMilliseconds ?? 0, purpose == 0 && PullPerDay > 0 && best.destination != (aloneBest != null ? aloneBest.destination : closest),
+            OnPlanned?.Invoke(b, watch?.Elapsed.TotalMilliseconds ?? 0, purpose == 0 && pull > 0 && best.destination != (aloneBest != null ? aloneBest.destination : closest),
                 best.cost > 0 ? best.profit / best.cost : 0, aloneBest != null && aloneBest.cost > 0 ? aloneBest.profit / aloneBest.cost : 0);
             MarketEntry.Economy.BatchDepth++;
-            try { foreach (int g in best.goods) { double coins = MarketEntry.Fx.NpcQuote(m, g, true); m.PurchaseGood(g); MarketEntry.Fx.Record(MarketEntry.Fx.Currency(m), coins, true, TradeSource.Npc); OnTrade?.Invoke(b, MarketEntry.Fx.Currency(m), coins, true); if (mine) OfficeEntry.OfficeFleet.Trade(b, MarketEntry.Fx.Currency(m), coins, true); } }
+            int paid = 0;
+            try
+            {
+                foreach (int g in best.goods)
+                {
+                    double coins = MarketEntry.Fx.NpcQuote(m, g, true) * terms.Buy;
+                    if (mine && !OfficeEntry.OfficeFleet.Pay(b, MarketEntry.Fx.Currency(m), coins)) break;
+                    if (!terms.Fixed) { m.PurchaseGood(g); MarketEntry.Fx.Record(MarketEntry.Fx.Currency(m), coins, true, TradeSource.Npc); }
+                    OnTrade?.Invoke(b, MarketEntry.Fx.Currency(m), coins, true); if (mine) OfficeEntry.OfficeFleet.Trade(b, MarketEntry.Fx.Currency(m), coins, true, g);
+                    paid++;
+                }
+            }
             finally { MarketEntry.Economy.BatchDepth--; }
-            b.goods = best.goods.ToArray(); b.destination = best.destination;
+            if (paid == 0 && best.goods.Count > 0 && mine) { OfficeEntry.OfficeFleet.Refused(b, EventHour); b.remaining = b.wait; yield break; }
+            if (mine) OfficeEntry.OfficeFleet.Departed(b, EventHour);
+            b.goods = paid < best.goods.Count ? best.goods.GetRange(0, paid).ToArray() : best.goods.ToArray(); b.destination = best.destination;
             b.trip = b.remaining = 100 * Distance(b.origin, b.destination) / b.speed;
             VisibleTraderEntry.VisibleTraders.OnDepart(b, EventTime);
             DemandEntry.Demand.OnDepart?.Invoke(b, purpose);
             MarketEntry.Economy.Refresh(m); var own = Report(World.MarketData(b.origin).reports, b.origin); PutReport(b.reports, own);
             if (!mine) TradeBook.Depart(b, own, EventHour);
             World.MarketData(b.origin).lastDeparture = new DepartureState { boat = b.id, group = b.group, origin = b.origin, destination = b.destination,
-                departure = EventTime, arrival = EventTime + b.trip, calendarHour = EventHour, goods = (int[])b.goods.Clone() };
+                departure = EventTime, arrival = EventTime + b.trip, calendarHour = EventHour, goods = terms.Fixed ? new int[0] : (int[])b.goods.Clone() };
         }
         private static double EventHour => Startup.CalendarHour + (EventTime - World.State.trafficTime) * .008;
         internal static int RumorDay(double when, double now, double localOffset) =>
@@ -806,7 +944,7 @@ namespace EconomyOverhaul
     internal static class RumorDrinkPatch
     {
         internal static void Prefix(ShipItemBottle ___currentDrink) => Fleet.RumorDrink = ___currentDrink ? Mathf.RoundToInt(___currentDrink.amount) : -1;
-        internal static Exception Finalizer(Exception __exception) { Fleet.RumorDrink = -1; return __exception; }
+        internal static void Finalizer() { Fleet.RumorDrink = -1; }
     }
     internal static class RumorRefusedDrinkPatch
     {
@@ -838,14 +976,21 @@ namespace EconomyOverhaul
 
     internal static partial class Economy
     {
-        private static float[] sharedValues, valuesBuffer;
+        private static float[] sharedValues, chronosValues, valuesBuffer;
         private static float[] SharedValues(IslandMarket m)
         {
             int n = m.currentSupply.Length;
             if (valuesBuffer == null || valuesBuffer.Length != n) valuesBuffer = new float[n];
             for (int i = 1; i < n; i++) if (!Rules.GamePriced(i)) valuesBuffer[i] = m.GetGoodPriceAtSupply(i, 0);
-            if (sharedValues == null || sharedValues.Length != n || !sharedValues.SequenceEqual(valuesBuffer)) sharedValues = (float[])valuesBuffer.Clone();
-            return sharedValues;
+            return KeptValues(valuesBuffer, MarketEntry.Reputations.Account(m) == MarketEntry.Reputations.Chronos);
+        }
+        internal static float[] KeptValues(float[] values, bool chronos)
+        {
+            var kept = chronos ? chronosValues : sharedValues;
+            if (kept != null && kept.Length == values.Length && kept.SequenceEqual(values)) return kept;
+            kept = (float[])values.Clone();
+            if (chronos) chronosValues = kept; else sharedValues = kept;
+            return kept;
         }
         internal static void CaptureReport(IslandMarket m)
         {
@@ -981,6 +1126,23 @@ namespace EconomyOverhaul
             int i = list.FindIndex(id => Get(id)?.port == s.port);
             if (i < 0) list.Add(s.id);
             else { var old = Get(list[i]); if (old == null || old.seen <= s.seen) list[i] = s.id; }
+        }
+        internal static void Told(BoatState b, ReportState own)
+        {
+            var state = World.State; if (state == null) return;
+            if (state.playerBook == null) state.playerBook = new List<int>();
+            if (b.reports != null) foreach (var r in b.reports) Told(state.playerBook, r);
+            Told(state.playerBook, own);
+        }
+        private static void Told(List<int> book, ReportState r)
+        {
+            if (r == null || !r.approved || r.buy == null || r.sell == null) return;
+            double seen = r.day * 24.0; int i = 0;
+            while (i < book.Count && Get(book[i])?.port != r.port) i++;
+            var old = i < book.Count ? Get(book[i]) : null;
+            if (old != null && (old.seen > seen || ReferenceEquals(old.buy, r.buy) && ReferenceEquals(old.sell, r.sell))) return;
+            var s = AddShared(r.port, r.day, seen, r.buy, r.sell);
+            if (i < book.Count) book[i] = s.id; else book.Add(s.id);
         }
 
         internal static void AdvanceDay(int day)
@@ -1127,7 +1289,7 @@ namespace EconomyOverhaul
     internal static class TradeBookSavePatch
     {
         internal static void Prefix(out bool __state) => __state = TradeBook.HideView();
-        internal static Exception Finalizer(Exception __exception, bool __state) { if (__state) TradeBook.ShowView(); return __exception; }
+        internal static void Finalizer(bool __state) { if (__state) TradeBook.ShowView(); }
     }
     internal static class GoodPageLines
     {
@@ -1306,6 +1468,45 @@ namespace EconomyOverhaul
             new HashSet<int>(IslandCharts.Islands.Values.Where(c => VisibleTraderEntry.LaneMap.InLagoon(new Vector2((float)c.RootX, (float)c.RootZ))).Select(c => c.Index));
     }
 
+    internal static class LocalGroups
+    {
+        private static Dictionary<int, int> islands;
+        private static bool laneGroups, scrambled;
+        private static int frame = -1;
+        internal static int For(BoatState b, out int[] ports)
+        {
+            ports = null;
+            if (b?.network == null || !ScrambledSeasCompatibility.Present) return -1;
+            FleetDefinition d = null;
+            foreach (var x in FleetDefinitions.Current) if (x.Matches(b)) { d = x; break; }
+            if (d == null || !Rules.KeepsToGroup(d.Scope, d.Kind) || !Scrambled()) return -1;
+            if (!Rules.Ungrouped(d.Own, Of)) return Rules.LocalGroup(b.network, Of);
+            var wide = d.Network(true);
+            int g = Rules.NearestGroup(d.Own, wide, Of, Fleet.FlatDistance);
+            if (g >= 0) ports = Rules.TripPorts(b.network, wide, g, Of);
+            return g;
+        }
+        private static bool Scrambled()
+        {
+            if (Time.frameCount != frame) { frame = Time.frameCount; scrambled = ScrambledSeasCompatibility.Scrambled; }
+            return scrambled;
+        }
+        internal static int Of(int port)
+        {
+            if (!IslandCharts.PortIsland.TryGetValue(port, out int island)) return -1;
+            if (islands == null && !laneGroups)
+            {
+                var read = ScrambledSeasCompatibility.IslandGroups();
+                if (read != null && read.Count == 0) return -1;
+                islands = read; laneGroups = read == null;
+                if (laneGroups) Plugin.Log?.LogWarning("Scrambled Seas: its island groups can't be read, so a local trader keeps to its lane map group.");
+                else Plugin.Log?.LogInfo("Scrambled Seas: a local trader keeps to its own island group (" + islands.Count + " islands in " + islands.Values.Distinct().Count() + " groups, read from Scrambled Seas).");
+            }
+            if (islands != null) return islands.TryGetValue(island, out int g) ? g : -1;
+            return ScrambleGroups.Of(port);
+        }
+    }
+
     internal sealed class ScrambledInput
     {
         internal readonly Dictionary<int, Vector2> Offsets = new Dictionary<int, Vector2>();
@@ -1313,8 +1514,12 @@ namespace EconomyOverhaul
         internal readonly List<string> Notes = new List<string>();
         internal readonly int[] Lagoon = Content.PortsWith("lagoon");
         internal string Key;
+        internal Vector2 Plane;
         private static readonly Dictionary<int, float> radiusOf = new Dictionary<int, float>();
         internal const float CircleRadius = 2000f;
+        internal const int PlaneIndex = -1;
+        internal const string PlanePath = "_shifting world/island 26 lagoon parent terrain (-1)";
+        internal const double PlaneX = 26766.6015625, PlaneZ = -71111.3984375;
         internal static ScrambledInput Read()
         {
             var fom = FloatingOriginManager.instance; var input = new ScrambledInput(); var key = new StringBuilder();
@@ -1336,6 +1541,15 @@ namespace EconomyOverhaul
                     input.Notes.Add("Scrambled lanes: island " + i + " (" + t.name + ") has no chart: kept clear as a circle of " + radius.ToString("F0") + " m round its root.");
                 }
             }
+            var plane = GameObject.Find(PlanePath);
+            if (plane)
+            {
+                var real = fom.ShiftingPosToRealPos(plane.transform.position);
+                input.Plane = new Vector2((float)(real.x - PlaneX), (float)(real.z - PlaneZ));
+                key.Append("p:").Append(Mathf.RoundToInt(input.Plane.x)).Append(',').Append(Mathf.RoundToInt(input.Plane.y)).Append(';');
+                if (input.Plane.sqrMagnitude > 1) input.Notes.Add("Scrambled lanes: the lagoon's terrain plane is moved by (" + input.Plane.x.ToString("F0") + ", " + input.Plane.y.ToString("F0") + ") m: its land kept clear where it lies.");
+            }
+            else input.Notes.Add("Scrambled lanes: the lagoon's terrain plane was not found: its land kept clear at the vanilla lagoon.");
             input.Key = key.ToString();
             return input;
         }
@@ -1370,6 +1584,7 @@ namespace EconomyOverhaul
         internal readonly Dictionary<int, TraderHarbour> Harbours = new Dictionary<int, TraderHarbour>();
         internal readonly Dictionary<int, int> GroupOf = new Dictionary<int, int>();
         internal readonly Dictionary<int, Vector2> Offsets = new Dictionary<int, Vector2>();
+        internal Vector2 Plane;
         internal readonly List<Vector2> LagoonPorts = new List<Vector2>();
         internal readonly Dictionary<long, Vector2> Exits = new Dictionary<long, Vector2>();
         internal readonly Dictionary<long, List<Vector2>> InGroup = new Dictionary<long, List<Vector2>>();
@@ -1469,8 +1684,12 @@ namespace EconomyOverhaul
                 lands.Add(new Placed { Chart = c, Ox = kv.Value.x, Oz = kv.Value.y, Island = kv.Key, Lagoon = lagoon.Contains(kv.Key),
                     X0 = c.MinX + kv.Value.x, Z0 = c.MinZ + kv.Value.y, X1 = c.MaxX + kv.Value.x, Z1 = c.MaxZ + kv.Value.y });
             }
+            map.Plane = input.Plane;
             foreach (var c in IslandCharts.Fixed)
-                lands.Add(new Placed { Chart = c, Island = -1, Lagoon = true, X0 = c.MinX, Z0 = c.MinZ, X1 = c.MaxX, Z1 = c.MaxZ });
+            {
+                var o = c.Index == ScrambledInput.PlaneIndex ? input.Plane : Vector2.zero;
+                lands.Add(new Placed { Chart = c, Ox = o.x, Oz = o.y, Island = -1, Lagoon = true, X0 = c.MinX + o.x, Z0 = c.MinZ + o.y, X1 = c.MaxX + o.x, Z1 = c.MaxZ + o.y });
+            }
             int n = 0;
             foreach (var c in input.Circles)
                 lands.Add(new Placed { Cx = c.x, Cz = c.y, R = c.z, Island = -1000 - n++, X0 = c.x - c.z, Z0 = c.y - c.z, X1 = c.x + c.z, Z1 = c.y + c.z });

@@ -55,6 +55,13 @@ namespace EconomyOverhaul
             return (along, up);
         }
         public static bool AwardPort(int port) => !Content.PortHas(port, "noaward");
+        public const int DevelopLevels = 5, DevelopParts = 5, DevelopPlace = 10;
+        public static float PortMostBonus(float baseCap, int level, float grown)
+        {
+            float limit = baseCap * (2 * DevelopParts + level) / DevelopParts; return limit - baseCap + limit * grown;
+        }
+        public static int DevelopPrice(float baseCap, int level, double strength) =>
+            Math.Max(1, (int)Math.Round(baseCap / DevelopParts * DevelopPlace * level * (1 - WardenDevelop * strength / 100), MidpointRounding.AwayFromZero));
         public static bool MissionsFrom(int port) => !Content.PortHas(port, "nomission");
         public static bool ModStock(int port) => Content.PortHas(port, "modrun");
         public static bool LookupPort(int port) => !Content.PortHas(port, "nolookup");
@@ -66,6 +73,9 @@ namespace EconomyOverhaul
         public static int IslandAccount(int island, int fallback) => Content.IslandAccount(island, fallback);
         public static int RegionCurrency(int region) => Content.Region(region)?.Currency ?? region;
         public static int PortCurrency(int port, int region) => RegionCurrency(Account(port, region));
+        public const float ChronosPrice = 2;
+        public static float PriceFactor(int port, int region, int good) =>
+            Account(port, region) == Reputations.Chronos && Content.Priced(good) && Supply.TryGet(port, out var row) && good < row.Production.Length && row.Production[good] <= 0 ? ChronosPrice : 1;
         public static bool GamePriced(int good)
         {
             var row = Content.Good(good);
@@ -98,6 +108,15 @@ namespace EconomyOverhaul
             }
             return Math.Round(value * (supply >= 0 ? 1 - surplus * response : 1 + deficit * response), MidpointRounding.ToEven);
         }
+        public static int CarryMore(ref double carry, int amount, double factor)
+        {
+            if (amount <= 0 || factor == 1) return amount;
+            carry += amount * (factor - 1); int whole = (int)Math.Truncate(carry + (carry < 0 ? -1e-8 : 1e-8)); carry -= whole;
+            return Math.Max(0, amount + whole);
+        }
+        public static int ResaleRaw(int offer, int market, double paid, double cut) =>
+            (int)Math.Min(offer, Math.Max(Math.Floor(Math.Max(0, paid) + 1e-6), Math.Floor(Math.Max(0, market) * (cut > 0 && cut < 1 ? cut : 1) + 1e-6)));
+        public static int ShopHeld(int pay, double discount, double mult, double rate) => rate > 0 ? Math.Min(pay, (int)Math.Floor(pay * Math.Max(0, 1 - discount) * mult / rate + 1e-6)) : pay;
         public static double Spread(double price) => .005 + (.0001 - .005) * Clamp((price - 1000) / 29000, 0, 1);
         public static int Quote(double value, double supply, double cap, double surplus, double deficit, bool buy, int good = 0)
         {
@@ -151,8 +170,17 @@ namespace EconomyOverhaul
         {
             internal static int BatchDepth { get => global::EconomyOverhaul.Economy.BatchDepth; set => global::EconomyOverhaul.Economy.BatchDepth = value; }
             internal static float Cap(int port) => global::EconomyOverhaul.Economy.Cap(port);
+            internal static float BaseCap(int port) => global::EconomyOverhaul.Economy.BaseCap(port);
             internal static float PricingCap(IslandMarket m, int good) => global::EconomyOverhaul.Economy.PricingCap(m, good);
             internal static void Award(int port, float amount) => global::EconomyOverhaul.Economy.Award(port, amount);
+            internal static void Cut(int port) => global::EconomyOverhaul.Economy.Cut(port);
+            internal static float MostBonus(int port) => global::EconomyOverhaul.Economy.MostBonus(port);
+            internal static float LimitAt(int port, int level) => global::EconomyOverhaul.Economy.LimitAt(port, level);
+            internal static bool Develops(int port, int region) => global::EconomyOverhaul.Economy.Develops(port, region);
+            internal static void DevelopPorts(int region, List<int> into) => global::EconomyOverhaul.Economy.DevelopPorts(region, into);
+            internal static void Develop(int port) => global::EconomyOverhaul.Economy.Develop(port);
+            internal static void Limits(int region) => global::EconomyOverhaul.Economy.Limits(region);
+            internal static void Trim(int region) => global::EconomyOverhaul.Economy.Trim(region);
             internal static void Refresh(IslandMarket m) => global::EconomyOverhaul.Economy.Refresh(m);
             internal static void EnsureKnownPrices(IslandMarket market, int minimumLength = 0, bool clear = false) => global::EconomyOverhaul.Economy.EnsureKnownPrices(market, minimumLength, clear);
         }
@@ -165,15 +193,23 @@ namespace EconomyOverhaul
             internal static double Gold => global::EconomyOverhaul.FxRules.Gold;
             internal static int GoldCurrency => global::EconomyOverhaul.FxRules.GoldCurrency;
             internal static double BoothFee(int sold, int bought, int reputation, bool chronos = false) => global::EconomyOverhaul.FxRules.BoothFee(sold, bought, reputation, chronos);
+            internal const double K = global::EconomyOverhaul.FxRules.K;
+            internal static FxExchange Exchange(double[] rates, int sold, int bought, int amount, bool requestBuy, double fee, double k = K) => global::EconomyOverhaul.FxRules.Exchange(rates, sold, bought, amount, requestBuy, fee, k);
         }
         internal static class Fx
         {
             internal static FxState State => global::EconomyOverhaul.Fx.State;
             internal static void AdvanceDay(int day) => global::EconomyOverhaul.Fx.AdvanceDay(day);
+            internal static double FeeAt(double fee, int region) => global::EconomyOverhaul.Fx.FeeAt(fee, region);
             internal static int Currency(IslandMarket m) => global::EconomyOverhaul.Fx.Currency(m);
             internal static double NpcQuote(IslandMarket port, int good, bool buying) => global::EconomyOverhaul.Fx.NpcQuote(port, good, buying);
             internal static double Record(int currency, double coins, bool buying, TradeSource source) => global::EconomyOverhaul.Fx.Record(currency, coins, buying, source);
             internal static bool TryBookQuote(EconomyUI ui, int port, int good, bool buy, out MoneyQuote quote) => global::EconomyOverhaul.Fx.TryBookQuote(ui, port, good, buy, out quote);
+        }
+        internal static class CouncilTrade
+        {
+            internal static int Sale(IslandMarket m, ShipItem item, int market, double part, double rate = 1) => global::EconomyOverhaul.CouncilTrade.Sale(m, item, market, part, rate);
+            internal static double Part(int region, bool buying) => global::EconomyOverhaul.CouncilTrade.Part(region, buying);
         }
         internal static class FxBooth
         {
@@ -213,12 +249,16 @@ namespace EconomyOverhaul
             internal static int Points(int account) => global::EconomyOverhaul.Reputations.Points(account);
             internal static int Required(int account, int level) => global::EconomyOverhaul.Reputations.Required(account, level);
             internal static int Level(int account) => global::EconomyOverhaul.Reputations.Level(account);
+            internal static double Fame(int account) => global::EconomyOverhaul.Reputations.Fame(account);
+            internal static int PenaltyLeft(int amount, int account) => global::EconomyOverhaul.Reputations.PenaltyLeft(amount, account);
+            internal static int Gain(int amount, double factor, int account) => global::EconomyOverhaul.Reputations.Gain(amount, factor, account);
             internal static Dictionary<int, int> Levels(IEnumerable<int> regions) => global::EconomyOverhaul.Reputations.Levels(regions);
             internal static void Sink(Dictionary<int, int> levels) => global::EconomyOverhaul.Reputations.Sink(levels);
             internal static int PortLevel(Port port) => global::EconomyOverhaul.Reputations.PortLevel(port);
             internal static int MaxMissions(Port port) => global::EconomyOverhaul.Reputations.MaxMissions(port);
             internal static float MaxDistance(int account) => global::EconomyOverhaul.Reputations.MaxDistance(account);
             internal static void Change(int amount, int account) => global::EconomyOverhaul.Reputations.Change(amount, account);
+            internal static int Location(Component component, int fallback) => global::EconomyOverhaul.Reputations.Location(component, fallback);
             internal static void DeliveryReward(int amount, PortRegion ignored, Mission mission) => global::EconomyOverhaul.Reputations.DeliveryReward(amount, ignored, mission);
             internal static void SkipDuplicateReward(int amount, PortRegion ignored) => global::EconomyOverhaul.Reputations.SkipDuplicateReward(amount, ignored);
             internal static void MissionPenalty(int amount, PortRegion ignored, Mission mission) => global::EconomyOverhaul.Reputations.MissionPenalty(amount, ignored, mission);
@@ -313,6 +353,7 @@ namespace EconomyOverhaul
         [System.Runtime.Serialization.OptionalField] public int[] reportIds, incomingIds;
         [System.Runtime.Serialization.OptionalField] public int modifierDay, modifierLevel, modifierTabs;
         [System.Runtime.Serialization.OptionalField] public int[] modifierPicks;
+        [System.Runtime.Serialization.OptionalField] public int developed;
         internal MarketState Copy() => (MarketState)MemberwiseClone();
     }
     internal static partial class Economy
@@ -323,8 +364,20 @@ namespace EconomyOverhaul
             if (!Supply.TryGet(port, out var r)) return 100;
             return r.Tier == 0 ? 50 : 250 - 50 * r.Tier;
         }
-        internal static float Cap(int port) => Mathf.Min(BaseCap(port) * 2, BaseCap(port) + World.MarketData(port).bonus);
+        private static float Grown(int port) => FleetTraderEntry.Council.Grown(Supply.TryGet(port, out var r) ? Rules.Account(port, r.Region) : -1);
+        private static float MostBonus(int port, MarketState s) => Rules.PortMostBonus(BaseCap(port), s.developed, Grown(port));
+        private static float OwnBonus(int port, MarketState s) => Rules.PortMostBonus(BaseCap(port), s.developed, 0);
+        internal static float MostBonus(int port) => MostBonus(port, World.MarketData(port));
+        internal static float Cap(int port) { var s = World.MarketData(port); return BaseCap(port) + Mathf.Min(MostBonus(port, s), s.bonus); }
+        internal static float LimitAt(int port, int level) => BaseCap(port) + Rules.PortMostBonus(BaseCap(port), level, Grown(port));
         internal static bool Vanilla(IslandMarket m) { var port = m.GetPort(); return !Content.Claims(port) && !Content.ModRun(port); }
+        internal static int FactorPrice(IslandMarket m, int good, int price)
+        {
+            var port = m.GetPort();
+            if (!port) return price;
+            float factor = Rules.PriceFactor(port.portIndex, (int)port.region, good);
+            return factor == 1 || Vanilla(m) ? price : Mathf.RoundToInt(price * factor);
+        }
         internal static float PricingCap(IslandMarket m, int good)
         {
             if (Rules.GameCycled(good)) return DebugMarketTracker.goodsAmountSoftCap;
@@ -340,10 +393,42 @@ namespace EconomyOverhaul
         internal static void Award(int port, float amount)
         {
             if (!Rules.AwardPort(port) || !Supply.Contains(port)) return;
-            var s = World.MarketData(port); s.bonus = Mathf.Min(BaseCap(port), s.bonus + amount);
-            var m = World.Market(port); if (m) { m.goodsSoftCapOverride = Cap(port); ApplyPurchaseLimit(m); Refresh(m); }
-            MissionEntry.PortCapacityUI.RefreshVisible(port);
+            var s = World.MarketData(port); s.bonus = Mathf.Min(MostBonus(port, s), s.bonus + amount);
+            Recap(port);
         }
+        private static void Recap(int port)
+        {
+            var m = World.Market(port); if (!m) return; m.goodsSoftCapOverride = Cap(port); ApplyPurchaseLimit(m); Refresh(m); MissionEntry.PortCapacityUI.RefreshVisible(port);
+        }
+        internal static void Limits(int region)
+        {
+            foreach (var row in Supply.ManagedRows())
+            {
+                if (Rules.Account(row.Port, row.Region) != region) continue; var s = World.MarketData(row.Port);
+                if (s.bonus > OwnBonus(row.Port, s)) Recap(row.Port);
+            }
+        }
+        internal static void Trim(int region)
+        {
+            foreach (var row in Supply.ManagedRows())
+            {
+                if (Rules.Account(row.Port, row.Region) != region) continue; var s = World.MarketData(row.Port); float most = OwnBonus(row.Port, s);
+                if (s.bonus > most) { s.bonus = most; Recap(row.Port); }
+            }
+        }
+        internal static void Cut(int port)
+        {
+            if (!Supply.Contains(port)) return;
+            var s = World.MarketData(port); s.bonus = Rules.CouncilCapacityBonus(Cap(port), BaseCap(port));
+            Recap(port);
+        }
+        internal static bool Develops(int port, int region) => Rules.AwardPort(port) && Supply.TryGet(port, out var row) && Rules.Account(port, row.Region) == region;
+        internal static void DevelopPorts(int region, List<int> into)
+        {
+            into.Clear();
+            foreach (var row in Supply.ManagedRows().OrderByDescending(r => BaseCap(r.Port))) if (Develops(row.Port, region)) into.Add(row.Port);
+        }
+        internal static void Develop(int port) { World.MarketData(port).developed++; Recap(port); }
         internal static void Configure()
         {
             var d = DebugMarketTracker.instance; if (!d) return;
@@ -453,6 +538,7 @@ namespace EconomyOverhaul
             result.AddRange(game);
             return result;
         }
+        static void Postfix(IslandMarket __instance, int goodIndex, ref int __result) { if (__result != 0) __result = Economy.FactorPrice(__instance, goodIndex, __result); }
         private static System.Collections.IList Labels(CodeInstruction c) => Fields.Get<System.Collections.IList>(c, "labels");
         internal static List<CodeInstruction> GameCopy(List<CodeInstruction> code, Func<object> define, Type label)
         {
@@ -788,13 +874,12 @@ namespace EconomyOverhaul
         }
         private static double Log1P(double x) => Math.Abs(x) < 1e-6 ? x * (1 - x * (.5 - x / 3)) : Math.Log(1 + x);
         private static double ExpM1(double x) => Math.Abs(x) < 1e-6 ? x * (1 + x * (.5 + x / 6)) : Math.Exp(x) - 1;
-        public static FxExchange Exchange(double[] rates, int sold, int bought, int amount, bool requestBuy, double fee)
+        public static FxExchange Exchange(double[] rates, int sold, int bought, int amount, bool requestBuy, double fee, double k = K)
         {
             var q = new FxExchange { Error = "Currency runs out!" };
             if (rates == null || rates.Length < Content.RegionCount || !Content.HasCurrency(sold) || !Content.HasCurrency(bought) || sold == bought || amount <= 0 || fee < 0 || fee >= 1) { q.Error = "Choose currencies and an amount"; return q; }
             double a = rates[sold], b = rates[bought];
             if (!Positive(a) || !Positive(b)) return q;
-            double k = K;
             double x = amount;
             if (requestBuy)
             {
@@ -816,16 +901,16 @@ namespace EconomyOverhaul
             if (requestBuy)
             {
                 int hi = (int)x;
-                var top = Exchange(rates, sold, bought, hi, false, fee);
-                if (top.Valid && top.Received < amount && hi < int.MaxValue) top = Exchange(rates, sold, bought, ++hi, false, fee);
+                var top = Exchange(rates, sold, bought, hi, false, fee, k);
+                if (top.Valid && top.Received < amount && hi < int.MaxValue) top = Exchange(rates, sold, bought, ++hi, false, fee, k);
                 if (!top.Valid || top.Received < amount) return top.Valid ? q : top;
                 int lo = 1;
                 while (lo < hi) {
                     int mid = lo + (hi - lo) / 2;
-                    var candidate = Exchange(rates, sold, bought, mid, false, fee);
+                    var candidate = Exchange(rates, sold, bought, mid, false, fee, k);
                     if (candidate.Valid && candidate.Received >= amount) hi = mid; else lo = mid + 1;
                 }
-                return Exchange(rates, sold, bought, lo, false, fee);
+                return Exchange(rates, sold, bought, lo, false, fee, k);
             }
             double gross, nextA = a, nextB = b;
             if (sold == GoldCurrency) { nextB = b * Math.Exp(-k * x / a); gross = -b / k * ExpM1(-k * x / a); }
@@ -892,6 +977,7 @@ namespace EconomyOverhaul
             return Rules.PortRegionClamp(GameState.currentCurrency);
         }
         internal static int Reputation(int region) => Reputations.Level(Rules.AccountClamp(region));
+        internal static double FeeAt(double fee, int region) => fee <= 0 ? fee : fee * Math.Max(0, 1 - FleetTraderEntry.Council.Boon(region, Rules.SeatSmuggler) / 100);
         internal static MoneyQuote Quote(double raw, IslandMarket port, int payment, bool buying, double condition = 1, bool atChronos = false)
         {
             var s = Ensure(); int native = Currency(port);
@@ -899,7 +985,7 @@ namespace EconomyOverhaul
             double value = FxRules.Quote(raw, payment, s.smooth);
             int gross = up ? FxRules.CoinsUp(value) : FxRules.Coins(value, buying, 0);
             if (!buying) gross = up ? FxRules.CoinsUp(gross * condition) : (int)Math.Floor(gross * condition);
-            double fee = FxRules.GoodsFee(native, payment, buying, Reputation(Reputations.Account(port)), chronos);
+            double fee = FeeAt(FxRules.GoodsFee(native, payment, buying, Reputation(Reputations.Account(port)), chronos), Reputations.Account(port));
             return new MoneyQuote { Gross = gross, Total = up ? FxRules.CoinsUp(gross, buying, fee) : FxRules.Coins(gross, buying, fee), Fee = fee };
         }
         internal static double NpcQuote(IslandMarket port, int good, bool buying)
@@ -943,8 +1029,9 @@ namespace EconomyOverhaul
                 bool absent = OfficeEntry.OfficeBook.Absent(port, good);
                 if (port.HasGood(good) || absent && OfficeEntry.OfficeBook.Offered(good)) raw = OfficeEntry.OfficeBook.BuyRaw(port, good, port.currentSupply[good], absent);
             }
-            double condition = 1;
-            if (!buying && current == port) { var cargo = LoanEntry.Loans.Next(port, good); if (cargo) condition = WaterEntry.CargoCondition.Factor(cargo.GetComponent<ShipItem>()); }
+            double condition = 1, part = CouncilTrade.Part(Reputations.Account(port), buying); ShipItem next = null;
+            if (!buying && current == port) { var cargo = LoanEntry.Loans.Next(port, good); next = cargo ? cargo.GetComponent<ShipItem>() : null; if (next) condition = WaterEntry.CargoCondition.Factor(next); }
+            raw = buying ? CouncilTrade.Raw(raw, part) : CouncilTrade.Sale(port, next, raw, part);
             return Quote(raw, port, payment, buying, condition, current && Rules.HubPort(current.GetPortIndex()));
         }
         internal static bool TryBookQuote(EconomyUI ui, int port, int good, bool buy, out MoneyQuote quote)
@@ -956,13 +1043,13 @@ namespace EconomyOverhaul
     [HarmonyPatch(typeof(CurrencyMarket), "MarketCycle")] internal static class FxDayPatch
     { static bool Prefix() { Fx.AdvanceDay(GameState.day); return false; } }
     [HarmonyPatch(typeof(CurrencyMarket), "GetExchangeFee")] internal static class FxFeePatch
-    { static bool Prefix(ref float __result) { __result = (float)FxRules.Fee(Fx.Reputation(Fx.LocalRegion())); return false; } }
+    { static bool Prefix(ref float __result) { int at = Fx.LocalRegion(); __result = (float)Fx.FeeAt(FxRules.Fee(Fx.Reputation(at)), at); return false; } }
     [HarmonyPatch(typeof(CurrencyMarket), "GetExchangeRate")] internal static class FxPairPatch
     {
         static bool Prefix(int sellCurrency, int buyCurrency, bool withConversionFee, ref float __result)
         {
             var r = Fx.State.rates;
-            __result = sellCurrency == buyCurrency ? 1 : (float)(r[buyCurrency] / r[sellCurrency] * (withConversionFee ? 1 - FxRules.BoothFee(sellCurrency,buyCurrency,Fx.Reputation(Fx.LocalRegion()), Fx.LocalRegion() == Reputations.Chronos) : 1));
+            __result = sellCurrency == buyCurrency ? 1 : (float)(r[buyCurrency] / r[sellCurrency] * (withConversionFee ? 1 - Fx.FeeAt(FxRules.BoothFee(sellCurrency,buyCurrency,Fx.Reputation(Fx.LocalRegion()), Fx.LocalRegion() == Reputations.Chronos), Fx.LocalRegion()) : 1));
             return false;
         }
     }
@@ -1002,7 +1089,7 @@ namespace EconomyOverhaul
             if(Convert.ToInt32(Fields.Find(typeof(CurrencyExchangeUIButton),"function").GetValue(__instance))==6)
                 FxBooth.OpeningAccount=Reputations.Location(__instance,Fx.LocalRegion());
         }
-        internal static Exception Finalizer(Exception __exception,int? __state){FxBooth.OpeningAccount=__state;return __exception;}
+        internal static void Finalizer(int? __state){FxBooth.OpeningAccount=__state;}
     }
     public sealed class FxBooth : MonoBehaviour
     {
@@ -1016,7 +1103,7 @@ namespace EconomyOverhaul
         internal static int? OpeningAccount;
         internal int office;
         internal void Open() { region=OpeningAccount ?? Fx.LocalRegion(); office=OfficeEntry.OfficeBox.HouseOf(OfficeEntry.OfficeBox.Opening); requested=0; requestBuy=false; Refresh(); }
-        private double Fee(int a,int b) => office!=0 ? 0 : FxRules.BoothFee(a,b,Fx.Reputation(region),region==Reputations.Chronos);
+        private double Fee(int a,int b) => office!=0 ? 0 : Fx.FeeAt(FxRules.BoothFee(a,b,Fx.Reputation(region),region==Reputations.Chronos),region);
         private double[] Rates => office!=0 ? Fx.State.smooth : Fx.State.rates;
         internal void Change(int change,bool buy)
         {
@@ -1127,7 +1214,7 @@ namespace EconomyOverhaul
         {
             if(!label)return;
             if(ShiftHeld() && ButtonHover.IsOver(button)){int change=checked(step*1000);if(change!=shown){shown=change;label.text=(change>0?"+":"")+change.ToString();}}
-            else{shown=0;label.text=original;}
+            else if(shown!=0){shown=0;label.text=original;}
         }
         private void LateUpdate() => Refresh();
         private void OnDisable(){shown=0;if(label)label.text=original;}
@@ -1279,6 +1366,30 @@ namespace EconomyOverhaul
         }
     }
 
+    internal static class CouncilTrade
+    {
+        internal static double Step(int region) => Math.Max(.1, 1 - FleetTraderEntry.Council.Boon(region, Rules.SeatMerchant) / 100);
+        internal static void Moved(IslandMarket m, int g, bool bought, double step) { if (step != 1 && g > 0) m.currentSupply[g] += (float)(bought ? 1 - step : step - 1); }
+        internal static double Part(int region, bool buying)
+        {
+            int post = buying ? Rules.PostTreasurer : Rules.PostChancellor; double s = FleetTraderEntry.Council.Bonus(region, post);
+            return s == 0 ? 1 : 1 + (buying ? -s : s) * Rules.CouncilFull[post] / 100;
+        }
+        internal static int Raw(int raw, double part) => part == 1 ? raw : Math.Max(0, (int)Math.Round(raw * part));
+        internal static int Sale(IslandMarket m, ShipItem item, int market, double part, double rate = 1)
+        {
+            int offer = Raw(market, part); var r = item ? CargoRecords.Of(item) : null;
+            if (r == null || !m || r.paidPort != m.GetPortIndex() + 1 || !Rules.RegionIndex(r.paidCurrency)) return offer;
+            double paid = r.paid / LoanEntry.Loans.Rate(r.paidCurrency) + (r.principal > 0 ? r.principal / LoanEntry.Loans.Rate(LoanEntry.Loans.Currency(r)) : 0);
+            return Rules.ResaleRaw(offer, market, paid * rate, r.paidCut);
+        }
+        internal static void Bought(ShipItem item, int coins, int currency, IslandMarket m, int raw, int market)
+        {
+            var r = CargoRecords.Of(item); if (r == null) return;
+            r.paid = coins; r.paidCurrency = currency; r.paidPort = m.GetPortIndex() + 1; r.paidCut = market > 0 && raw < market ? (float)(raw / (double)market) : 0f;
+        }
+    }
+
     internal static class FxShops
     {
         internal static IslandMarket Market(Shopkeeper shop)
@@ -1288,7 +1399,16 @@ namespace EconomyOverhaul
             var m=Market(shop);
             if(!item.sold&&(WoodEntry.WoodPlanks.IsBundle(item)||WoodEntry.WoodPallets.IsPallet(item)))return WoodPrices.Quote(m,WoodEntry.WoodPallets.IsPallet(item));
             int raw=(int)Fields.Call(shop,"GetPrice",item);
+            if(item.sold)raw=item.GetComponent<Good>()?CouncilTrade.Sale(m,item,raw,CouncilTrade.Part(Reputations.Account(m),false)):Rules.ShopHeld(raw,Reputations.ShopDiscount(shop),Mult(shop,item),PayRate(item));
             return Fx.Quote(raw,m,Fx.Currency(m),!item.sold,item.sold?WaterEntry.CargoCondition.Factor(item):1);
+        }
+        private static void Step(IslandMarket m,int g,bool bought){double step=CouncilTrade.Step(Reputations.Account(m));if(step==1)return;CouncilTrade.Moved(m,g,bought,step);Economy.Refresh(m);}
+        internal static double PayRate(ShipItem item) => item.GetComponent<ShipItemCrate>()||item.GetComponent<ShipItemSalt>()||item.GetComponent<ShipItemOakum>()||item.IsBulk()?.8:item.GetComponent<CookableFood>()?.5/.75:.5;
+        private static double Mult(Shopkeeper shop,ShipItem item)
+        {
+            var area=Fields.Get<ShopArea>(shop,"shop");var save=item.GetComponent<SaveablePrefab>();if(!area||!save||area.itemsForSale==null)return 1;
+            for(int i=0;i<area.itemsForSale.Count;i++){var other=area.itemsForSale[i];if(!other||other.sold)continue;var its=other.GetComponent<SaveablePrefab>();var spawner=other.transform.parent?other.transform.parent.GetComponent<ShopItemSpawner>():null;if(its&&spawner&&its.prefabIndex==save.prefabIndex)return spawner.priceMult;}
+            return 1;
         }
         internal static bool TryQuote(Shopkeeper shop, ShipItem item, out MoneyQuote quote)
         { try { quote=Quote(shop,item);return true; } catch(OverflowException) { quote=default;return false; } }
@@ -1297,6 +1417,7 @@ namespace EconomyOverhaul
             if(!World.Ready||World.SaveBlocked||Startup.BlocksGameplay||!item||item.sold==playerBuy)return;
             Fx.AdvanceDay(GameState.day);
             var m=Market(shop);if(!m)return;int currency=Fx.Currency(m);
+            if(!playerBuy&&FleetTraderEntry.Council.SaleBanned(Reputations.Account(m))){Notice.Show(FleetTraderEntry.Council.SaleBan(Reputations.Account(m)));return;}
             var inventory=item.GetComponent<CrateInventory>();
             if(!playerBuy&&inventory&&inventory.containedItems.Count>0){Notice.Show("Cannot sell with items inside");return;}
             MoneyQuote quote;
@@ -1313,8 +1434,8 @@ namespace EconomyOverhaul
             var good=item.GetComponent<Good>();int g=good?PrefabsDirectory.ItemToGoodIndex(item.GetComponent<SaveablePrefab>().prefabIndex):-1;
             int purchaseCurrency=-1;double purchasePressure=0;
             bool remembered=!playerBuy&&Fx.PurchasePressure(item,out purchaseCurrency,out purchasePressure);
-            if(playerBuy){(Fields.Get<ShopArea>(item,"shopArea")??Fields.Get<ShopArea>(shop,"shop")).itemsForSale.Remove(item);bool bundle=WoodEntry.WoodPlanks.IsBundle(item),pallet=WoodEntry.WoodPallets.IsPallet(item);item.Sell();PlayerGold.currency[currency]-=price;if(g>0)m.PurchaseGood(g);if(bundle||pallet)WoodPrices.Sold(m,pallet);}
-            else{if(g>0)m.SellGood(g);PlayerGold.currency[currency]+=price;item.DestroyItem();}
+            if(playerBuy){(Fields.Get<ShopArea>(item,"shopArea")??Fields.Get<ShopArea>(shop,"shop")).itemsForSale.Remove(item);bool bundle=WoodEntry.WoodPlanks.IsBundle(item),pallet=WoodEntry.WoodPallets.IsPallet(item);item.Sell();PlayerGold.currency[currency]-=price;if(g>0&&WaterEntry.CargoCondition.Track(item)!=null)CouncilTrade.Bought(item,price,currency,m,price,Fx.Quote(m.GetBuyPrice(g),m,currency,true).Total);if(g>0){m.PurchaseGood(g);Step(m,g,true);}if(bundle||pallet)WoodPrices.Sold(m,pallet);}
+            else{if(g>0){m.SellGood(g);Step(m,g,false);}PlayerGold.currency[currency]+=price;item.DestroyItem();}
             if(playerBuy)Fx.Record(currency,quote.Gross,true,TradeSource.Shop);
             else Fx.RecordSale(currency,quote.Gross,TradeSource.Shop,remembered,purchaseCurrency,purchasePressure);
             if(BuyItemUI.instance){BuyItemUI.instance.DeactivateUI();if(playerBuy)BuyItemUI.instance.recentlyBoughtItem=item;}
@@ -1354,7 +1475,7 @@ namespace EconomyOverhaul
     {
         internal Good Cargo;
         internal MoneyQuote Quote;
-        internal int Raw, Principal, Interest, Payout, Shortfall, DebtCurrency;
+        internal int Raw, Market, Principal, Interest, Payout, Shortfall, DebtCurrency;
     }
     internal sealed class TradeBatch
     {
@@ -1365,6 +1486,7 @@ namespace EconomyOverhaul
         internal CargoCarrier Carrier;
         internal int CartCurrency, CartUnitFee;
         internal int Office; internal bool Absent;
+        internal double Bonus, Step = 1; internal int Resold;
         internal long SaleCartFee, StorageFee;
         internal long CartFee => Action == TradeAction.Sell ? SaleCartFee : (long)CartUnitFee * Count;
         internal long CartCharge => CartFee + StorageFee;
@@ -1379,7 +1501,7 @@ namespace EconomyOverhaul
             if(!Valid)return Error ?? "Cargo unavailable";
             string coin=PlayerGold.GetCurrencyName(Currency);
             if(Action==TradeAction.Sell) {
-                string text="Sale value: "+Gross.ToString("N0")+" "+coin+"\nFX fee: "+(Gross-Total).ToString("N0")+"\nLoan repayment: "+(Total-Payout).ToString("N0");
+                string text="Sale value: "+Gross.ToString("N0")+" "+coin+(Bonus!=0?"\n"+Rules.CouncilNote(Rules.PostChancellor,Bonus):"")+(Resold>0?"\nBought here: "+Resold+" sold less the discount they were bought with":"")+"\nFX fee: "+(Gross-Total).ToString("N0")+"\nLoan repayment: "+(Total-Payout).ToString("N0");
                 foreach(var group in Units.Where(u=>u.Shortfall>0).GroupBy(u=>u.DebtCurrency))text+="\nAdditional debit: "+group.Sum(u=>(long)u.Shortfall).ToString("N0")+" "+PlayerGold.GetCurrencyName(group.Key);
                 if(Carrier) {
                     string cartCoin=PlayerGold.GetCurrencyName(CartCurrency);
@@ -1391,7 +1513,7 @@ namespace EconomyOverhaul
                 return text;
             }
             long principal=Units.Sum(u=>(long)u.Principal);
-            string result="Cargo cost: "+Total.ToString("N0")+" "+coin+(Action==TradeAction.Loan?"\nBorrow: "+principal.ToString("N0")+" "+coin:"");
+            string result="Cargo cost: "+Total.ToString("N0")+" "+coin+(Bonus!=0?"\n"+Rules.CouncilNote(Rules.PostTreasurer,Bonus):"")+(Action==TradeAction.Loan?"\nBorrow: "+principal.ToString("N0")+" "+coin:"");
             long cash=Total-principal;
             if(Carrier)result+="\nCart loading (10x): "+CartFee.ToString("N0")+" "+PlayerGold.GetCurrencyName(CartCurrency);
             result+="\nCash required: "+(cash+(Carrier&&CartCurrency==Currency?CartFee:0)).ToString("N0")+" "+coin;
@@ -1424,12 +1546,14 @@ namespace EconomyOverhaul
             var m=batch.Market;
             if(!World.Ready||World.SaveBlocked||Startup.BlocksGameplay||!m||count<1||count>20) {batch.Error="Economy unavailable";return batch;}
             batch.Region=Reputations.Account(m); batch.Currency=action==TradeAction.Loan?Fx.Currency(m):(int)Fields.Get<Currency>(ui,"currentPlayerCurrency");
+            if(action==TradeAction.Sell&&FleetTraderEntry.Council.SaleBanned(batch.Region)){batch.Error=FleetTraderEntry.Council.SaleBan(batch.Region);return batch;}
             if(batch.Currency!=Fx.Currency(m)&&!m.allowCurrencyConversion){batch.Error="Wrong currency";return batch;}
             int g=batch.Good;
             var prefab=PrefabsDirectory.instance.GetGood(g);
             if(!prefab||g<=0||g==45||g==51){batch.Error="Cargo unavailable";return batch;}
             if(action!=TradeAction.Sell&&!Rules.PurchaseOriginAllowed(m.GetPortIndex(),g)){batch.Error="Saffron can only be purchased at Saffron Island";return batch;}
             batch.Office=OfficeEntry.OfficeBook.Active(ui); batch.Absent=batch.Office!=0&&action!=TradeAction.Sell&&OfficeEntry.OfficeBook.Absent(m,g);
+            batch.Step=CouncilTrade.Step(batch.Region);batch.Bonus=FleetTraderEntry.Council.Bonus(batch.Region,action==TradeAction.Sell?Rules.PostChancellor:Rules.PostTreasurer);double part=CouncilTrade.Part(batch.Region,action!=TradeAction.Sell);
             if(batch.Office!=0&&action==TradeAction.Loan){batch.Error="No loans at the office's book";return batch;}
             if(batch.Absent&&!OfficeEntry.OfficeBook.Offered(g)){batch.Error="The office can't get this cargo";return batch;}
             if(batch.Absent&&OfficeEntry.OfficeBook.Left(batch.Office)<count){batch.Error=OfficeEntry.OfficeBook.Left(batch.Office)==0?"No more today: 10 a day from other sources":"Only "+OfficeEntry.OfficeBook.Left(batch.Office)+" more today from other sources";return batch;}
@@ -1463,9 +1587,11 @@ namespace EconomyOverhaul
                     bool buy=action!=TradeAction.Sell;
                     if(buy&&!batch.Absent&&stock<m.supplyPurchaseLimit){batch.Error="Not enough stock for the full batch";return batch;}
                     float basePrice=m.GetGoodPriceAtSupply(g,(float)(stock+(buy?0:1)));
-                    int raw=buy&&batch.Office!=0?OfficeEntry.OfficeBook.BuyRaw(m,g,stock,batch.Absent):Mathf.RoundToInt(basePrice*(1+(buy?1:-1)*(float)Rules.Spread(basePrice)));
+                    int market=Mathf.RoundToInt(basePrice*(1+(buy?1:-1)*(float)Rules.Spread(basePrice))),raw=buy&&batch.Office!=0?OfficeEntry.OfficeBook.BuyRaw(m,g,stock,batch.Absent):market;
+                    if(batch.Absent)market=raw;
                     var cargo=buy?null:eligible[i];
-                    var u=new TradeUnit {Cargo=cargo,Raw=raw,Quote=Fx.Quote(raw,m,batch.Currency,buy,cargo?WaterEntry.CargoCondition.Factor(cargo.GetComponent<ShipItem>()):1)};
+                    if(buy)raw=CouncilTrade.Raw(raw,part);else{raw=CouncilTrade.Sale(m,cargo.GetComponent<ShipItem>(),market,part);if(raw<CouncilTrade.Raw(market,part))batch.Resold++;}
+                    var u=new TradeUnit {Cargo=cargo,Raw=raw,Market=market,Quote=Fx.Quote(raw,m,batch.Currency,buy,cargo?WaterEntry.CargoCondition.Factor(cargo.GetComponent<ShipItem>()):1)};
                     if(action==TradeAction.Loan){
                         u.Principal=(int)Math.Min(u.Quote.Total,Math.Floor(credit*LoanEntry.Loans.Rate(batch.Currency)));
                         if(u.Principal<=0){batch.Error="Not enough credit for the full batch";return batch;}
@@ -1486,7 +1612,7 @@ namespace EconomyOverhaul
                         wallets[batch.Currency]+=u.Payout;
                     }
                     if(wallets.Any(v=>v<int.MinValue||v>int.MaxValue)){batch.Error="Wallet limit exceeded";return batch;}
-                    batch.Units.Add(u);stock+=(buy?(batch.Absent?0:batch.Office!=0?-.5:-1):1);
+                    batch.Units.Add(u);stock+=(buy?(batch.Absent?0:batch.Office!=0?-.5:-1):1)*batch.Step;
                 }
             } catch(OverflowException){batch.Error="Price or wallet limit exceeded";}
             return batch;
@@ -1541,16 +1667,16 @@ namespace EconomyOverhaul
                         if(Fields.Get<List<Good>>(m.GetWarehouseArea(),"goodsInArea").Remove(u.Cargo))
                             m.currentPlayerGoods[g]=Math.Max(0,m.currentPlayerGoods[g]-1);
                         if(batch.Carrier)CartDelivery.Detach(item);
-                        item.DestroyItem();m.SellGood(g);PlayerGold.currency[currency]=checked(PlayerGold.currency[currency]+net);
+                        item.DestroyItem();m.SellGood(g);CouncilTrade.Moved(m,g,false,batch.Step);PlayerGold.currency[currency]=checked(PlayerGold.currency[currency]+net);
                         Fx.RecordSale(currency,u.Quote.Gross,TradeSource.Cargo,remembered,purchaseCurrency,purchasePressure);
                     }else{
                         item=staged[i].GetComponent<ShipItem>();
                         if(action==TradeAction.Loan){var loan=WaterEntry.CargoCondition.Track(item);loan.loan=true;loan.region=batch.Region;loan.goldLoan=currency==FxRules.GoldCurrency;loan.principal=u.Principal;loan.interest=u.Interest;loan.rate=Rules.Interest(Reputations.Level(batch.Region));loan.reservation=u.Principal/LoanEntry.Loans.Rate(currency);loan.financedPort=m.GetPortIndex()+1;}
                         float supplyBefore=m.currentSupply[g];
-                        PlayerGold.currency[currency]-=u.Quote.Total-u.Principal;m.PurchaseGood(g);
-                        if(batch.Office!=0){m.currentSupply[g]=batch.Absent?supplyBefore:supplyBefore-.5f;var record=CargoRecords.Of(item);if(record!=null)record.officePort=m.GetPortIndex()+1;}
+                        PlayerGold.currency[currency]-=u.Quote.Total-u.Principal;m.PurchaseGood(g);CouncilTrade.Moved(m,g,true,batch.Step);
+                        if(batch.Office!=0){m.currentSupply[g]=batch.Absent?supplyBefore:supplyBefore-.5f*(float)batch.Step;var record=CargoRecords.Of(item);if(record!=null)record.officePort=m.GetPortIndex()+1;}
                         Fx.RememberPurchase(item,currency,Fx.Record(currency,u.Quote.Gross,true,TradeSource.Cargo));
-                        var paid=CargoRecords.Of(item);if(paid!=null){paid.paid=u.Quote.Total-u.Principal;paid.paidCurrency=currency;paid.paidPort=m.GetPortIndex()+1;}
+                        CouncilTrade.Bought(item,u.Quote.Total-u.Principal,currency,m,u.Raw,u.Market);
                     }
                 }
             }catch(Exception e){
@@ -2040,7 +2166,7 @@ namespace EconomyOverhaul
         }
         private void Apply(GoPointerButton button,TradeAction action,int count)
         {
-            var q=BulkTrade.Quote(ui,action,count);button.unclickable=!q.Valid;button.description=q.Breakdown();
+            var q=BulkTrade.Quote(ui,action,count);button.unclickable=!q.Valid&&!(action==TradeAction.Sell&&FleetTraderEntry.Council.SaleBanned(q.Region));button.description=q.Breakdown();
             string name=action.ToString()+(count>1?" "+count:"");
             string label=!q.Valid ? (action==TradeAction.Loan&&q.Error==LoanEntry.LoanGate.RepReason ? LoanEntry.LoanGate.RepButton : name+" unavailable") : name+" ("+(action==TradeAction.Sell?q.NetPayout:q.Total).ToString("N0")+")";
             if(q.Valid&&q.Carrier)label+="\nCart: "+q.CartCharge.ToString("N0")+" "+PlayerGold.GetCurrencyName(q.CartCurrency);
@@ -2672,6 +2798,8 @@ namespace EconomyOverhaul
         internal static int MaxGoods(int account) => Rules.CargoTable(Level(account));
         internal static float MaxDistance(int account)
         {
+            double world = ScrambledSeasCompatibility.WorldScale;
+            if (world > 0) return Rules.ScrambledRange(Distances[Math.Min(8, Level(account))], world);
             if (account != Chronos) return PlayerReputation.GetMaxDistance((PortRegion)account);
             return Distances[Math.Min(8, Level(account))] * MapFactor(r => PlayerReputation.GetMaxDistance((PortRegion)r), Level);
         }
@@ -2698,15 +2826,26 @@ namespace EconomyOverhaul
             return island ? Rules.IslandAccount(island.islandIndex, fallback) : fallback;
         }
         internal static float ShopDiscount(Shopkeeper shop)
-        { var market = FxShops.Market(shop); int account = market ? Account(market) : Location(shop, (int)Fields.Get<Region>(shop,"parentRegion").portRegion); return .02f * Level(account); }
-        internal static float TavernDiscount(Tavern tavern) => .02f * Level(Location(tavern, (int)tavern.region));
+        { var market = FxShops.Market(shop); int account = market ? Account(market) : Location(shop, (int)Fields.Get<Region>(shop,"parentRegion").portRegion); return Less(.02f * Level(account), account); }
+        internal static float TavernDiscount(Tavern tavern) { int account = Location(tavern, (int)tavern.region); return Less(.02f * Level(account), account); }
+        private static float Less(float discount, int account) { double more = FleetTraderEntry.Council.Boon(account, Rules.SeatQuartermaster); return more > 0 ? (float)(1 - (1 - discount) * (1 - Math.Min(100, more) / 100)) : discount; }
+        internal static double Fame(int account) => 1 + FleetTraderEntry.Council.Bonus(account, Rules.PostSpeaker) * Rules.CouncilFull[Rules.PostSpeaker] / 100;
+        private static double MissionFame(int account) => Fame(account) * (1 + FleetTraderEntry.Council.Boon(account, Rules.SeatEnvoy) / 100);
+        private static double[] gained = new double[0]; private static SaveState gainedState;
+        internal static int Gain(int amount, double factor, int account)
+        {
+            if (amount <= 0 || factor == 1 || account < 0) return amount;
+            if (gainedState != World.State || gained.Length <= account) { gained = new double[Math.Max(account + 1, Content.RegionCount + 1)]; gainedState = World.State; }
+            return Rules.CarryMore(ref gained[account], amount, factor);
+        }
         internal static void DeliveryReward(int amount, PortRegion ignored, Mission mission)
         {
             int origin = Account(mission.originPort), destination = Account(mission.destinationPort);
-            Change(amount, origin); if (destination != origin) Change(amount, destination);
+            Change(Gain(amount, MissionFame(origin), origin), origin); if (destination != origin) Change(Gain(amount, MissionFame(destination), destination), destination);
         }
         internal static void SkipDuplicateReward(int amount, PortRegion ignored) { }
-        internal static void MissionPenalty(int amount, PortRegion ignored, Mission mission) => Change(amount, Account(mission.originPort));
+        internal static int PenaltyLeft(int amount, int account) => amount >= 0 ? amount : -(int)Math.Round(-amount * (1 - Math.Min(100, FleetTraderEntry.Council.Boon(account, Rules.SeatNavy)) / 100));
+        internal static void MissionPenalty(int amount, PortRegion ignored, Mission mission) { int account = Account(mission.originPort); Change(PenaltyLeft(amount, account), account); }
 
         internal static IEnumerable<CodeInstruction> PortQueries(IEnumerable<CodeInstruction> instructions, bool tradeBookFromZero = false)
         {
@@ -2831,7 +2970,7 @@ namespace EconomyOverhaul
         {
             var kicia = World.Market(Rules.KiciaPort) ?? m;
             float basePrice = kicia.GetGoodPriceAtSupply(WoodEntry.WoodPlanks.LumberGood, kicia.currentSupply[WoodEntry.WoodPlanks.LumberGood]);
-            int raw = Mathf.RoundToInt(basePrice * (1 + (float)Rules.Spread(basePrice)));
+            int raw = Mathf.RoundToInt(basePrice * (1 + (float)Rules.Spread(basePrice)) * (float)(1 - Math.Min(100, FleetTraderEntry.Council.Boon(Reputations.Account(m), Rules.SeatQuartermaster)) / 100));
             var lumber = Fx.Quote(raw, m, Fx.Currency(m), true); int share = Rules.WoodHundredths(pallet, m.GetPortIndex());
             return new MoneyQuote { Gross = Rules.WoodShare(lumber.Gross, share), Total = Rules.WoodShare(lumber.Total, share), Fee = lumber.Fee };
         }
@@ -2842,5 +2981,6 @@ namespace EconomyOverhaul
         [System.Runtime.Serialization.OptionalField] public int paid;
         [System.Runtime.Serialization.OptionalField] public int paidCurrency;
         [System.Runtime.Serialization.OptionalField] public int paidPort;
+        [System.Runtime.Serialization.OptionalField] public float paidCut;
     }
 }
