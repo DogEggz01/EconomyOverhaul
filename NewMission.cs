@@ -12,7 +12,7 @@ namespace EconomyOverhaul
     {
         public static int[] MigrationSales(int[] warehouse, int stockLength) =>
             (warehouse ?? new int[0]).Where(g => g > 0 && g < stockLength).ToArray();
-        public static bool MissionKept(int origin, int destination) => Content.Managed(origin) && Content.Managed(destination);
+        public static bool MissionKept(int origin, int destination) => Content.MissionEnd(origin) && Content.MissionEnd(destination);
         public static MissionCategory Category(int good)
         {
             if (!MarketEntry.PriceCurves.TryProfile(good, out var profile)) return MissionCategory.None;
@@ -53,9 +53,10 @@ namespace EconomyOverhaul
             return world ? 2 * local : local;
         }
         public const int NoCargoLimit = 999999;
-        public static int CargoTable(int level) => level < 6 ? Math.Max(0, level) + 3 : level == 6 ? 9 : level == 7 ? 10 : level == 8 ? 11 : NoCargoLimit;
+        public static int CargoTable(int level) => level < 6 ? Math.Max(0, level) + 3 : level == 6 ? 9 : level == 7 ? 10 : level == 8 ? 11 : level == 9 ? 22 : NoCargoLimit;
         public static int MissionCargo(int level, MissionCategory c)
         {
+            if (level == 9) return 2 * MissionCargo(8, c);
             int table = CargoTable(level);
             return table == NoCargoLimit ? NoCargoLimit : Math.Max(1, (int)Math.Floor(table * (double)CategoryCargo(c) + .5) + CategoryCargoOffset(c));
         }
@@ -118,6 +119,9 @@ namespace EconomyOverhaul
         public static int ModifierCapacity(MissionCategory c, MissionModifier m, bool origin) =>
             ((m & MissionModifier.Bulk) != 0 ? 3 : 0) +
             ((m & MissionModifier.Rush) != 0 && (c == MissionCategory.Industrial && !origin || c == MissionCategory.Luxury && origin) ? 4 : 0);
+        public const int CapacityLevelPercent = 5;
+        public static int MissionCapacity(MissionCategory c, MissionModifier m, bool world, bool origin, int level) =>
+            ((CapacityAward(c, world, origin) + ModifierCapacity(c, m, origin)) * (100 + CapacityLevelPercent * Math.Max(0, level)) + 50) / 100;
         public static float RushKnots(MissionCategory c) => c == MissionCategory.Luxury ? 8 : 7.5f;
         public static int RushDays(float missionDistance, float knots, float realDaySeconds) =>
             Mathf.RoundToInt(missionDistance / 10f / (knots * 1.852f * realDaySeconds / 3600f));
@@ -327,12 +331,14 @@ namespace EconomyOverhaul
             if (letter) { Y(hours, -.320f); Y(Postal(distance, "postal_expansion_letter_delivery_hours_value"), -.320f); }
             float drop = letter ? -.073f : 0;
             Y(distance, -.332f + drop); Y(perUnit, -.404f + drop); Y(perMile, -.475f + drop);
-            capacity.gameObject.SetActive(!mail); atOrigin.gameObject.SetActive(!mail); atDestination.gameObject.SetActive(!mail);
+            bool originGrows = !mail && MarketEntry.Supply.Contains(mission.originPort.portIndex), destinationGrows = !mail && MarketEntry.Supply.Contains(mission.destinationPort.portIndex);
+            capacity.gameObject.SetActive(originGrows || destinationGrows); atOrigin.gameObject.SetActive(originGrows); atDestination.gameObject.SetActive(destinationGrows);
+            Y(atDestination, originGrows ? -.702f : -.633f);
             if (!mail)
             {
                 bool world = Missions.IsWorld(mission); int offeredCount = Missions.OfferedCount(mission);
-                atOrigin.text = "+" + Rules.ChosenShare(Rules.CapacityAward(c, world, true) + Rules.ModifierCapacity(c, mods, true), mission.goodCount, offeredCount) + " at origin";
-                atDestination.text = "+" + Rules.ChosenShare(Rules.CapacityAward(c, world, false) + Rules.ModifierCapacity(c, mods, false), mission.goodCount, offeredCount) + " at destination";
+                atOrigin.text = "+" + Rules.ChosenShare(Rules.MissionCapacity(c, mods, world, true, MarketEntry.Reputations.PortLevel(mission.originPort)), mission.goodCount, offeredCount) + " at origin";
+                atDestination.text = "+" + Rules.ChosenShare(Rules.MissionCapacity(c, mods, world, false, MarketEntry.Reputations.PortLevel(mission.destinationPort)), mission.goodCount, offeredCount) + " at destination";
             }
             reputation.text = DeliveryRep(mission) * mission.goodCount + " reputation";
             note.text = (mods & MissionModifier.Pristine) != 0 ? "Only get increased reward\nwhen fully dry" : (mods & MissionModifier.Fragile) != 0 ? "Only get increased reward\nwhen intact" : "";
@@ -477,7 +483,7 @@ namespace EconomyOverhaul
             if (delta > 0)
             {
                 int g = PrefabsDirectory.ItemToGoodIndex(r.prefab); var market = World.Market(r.destination);
-                if (market && g > 0 && g < market.currentSupply.Length)
+                if (market && MarketEntry.Supply.Contains(r.destination) && Rules.TradedGood(g) && g < market.currentSupply.Length)
                 {
                     market.currentSupply[g] += .5f * delta; MarketEntry.Economy.Refresh(market);
                     if (!Startup.Running) DemandEntry.Demand.Check(r.destination, g);
@@ -488,8 +494,8 @@ namespace EconomyOverhaul
             {
                 var c = (MissionCategory)r.category; var mods = (MissionModifier)r.modifiers;
                 r.awarded = true;
-                MarketEntry.Economy.Award(r.origin, Rules.ChosenShare(Rules.CapacityAward(c, r.world, true) + Rules.ModifierCapacity(c, mods, true), m.goodCount, r.offered));
-                MarketEntry.Economy.Award(r.destination, Rules.ChosenShare(Rules.CapacityAward(c, r.world, false) + Rules.ModifierCapacity(c, mods, false), m.goodCount, r.offered));
+                MarketEntry.Economy.Award(r.origin, Rules.ChosenShare(Rules.MissionCapacity(c, mods, r.world, true, MarketEntry.Reputations.PortLevel(m.originPort)), m.goodCount, r.offered));
+                MarketEntry.Economy.Award(r.destination, Rules.ChosenShare(Rules.MissionCapacity(c, mods, r.world, false, MarketEntry.Reputations.PortLevel(m.destinationPort)), m.goodCount, r.offered));
             }
         }
         internal static MissionCategory Category(Mission m) =>
@@ -703,6 +709,7 @@ namespace EconomyOverhaul
             }
         }
         private static bool Already(Port origin, Port dest, GameObject prefab) => PlayerMissions.missions != null && PlayerMissions.missions.Any(m => m != null && m.originPort == origin && m.destinationPort == dest && m.goodPrefab == prefab);
+        private static PriceReport OwnReport(Port port) { var market = port.GetComponent<IslandMarket>(); return market && market.knownPrices != null ? market.GetSelfPriceReport() : null; }
         private static List<Mission> Build(IslandMissionOffice office, bool world)
         {
             var m = office.GetComponent<IslandMarket>(); if (!m) return new List<Mission>();
@@ -718,8 +725,10 @@ namespace EconomyOverhaul
             foreach (int x in warehouse) if (x > 0 && x < stock.Length) stock[x]++;
             foreach (var dest in Port.ports)
             {
-                if (!dest || dest == origin || !Rules.DestinationPort(dest.portIndex) || !MarketEntry.Supply.Contains(dest.portIndex)) continue;
-                var report = m.knownPrices[dest.portIndex];
+                if (!dest || dest == origin || !Rules.DestinationPort(dest.portIndex)) continue;
+                bool own = MarketEntry.Supply.Contains(dest.portIndex);
+                if (!own && !Content.MissionPort(dest)) continue;
+                var report = own ? m.knownPrices[dest.portIndex] : OwnReport(dest);
                 if (report == null || !report.approved) continue;
                 float distance = Mission.GetDistance(origin, dest);
                 if ((distance >= 140) != world || distance > range) continue;

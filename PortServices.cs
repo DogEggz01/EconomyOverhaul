@@ -39,7 +39,7 @@ namespace EconomyOverhaul
             var p = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null; var h = p && p.island ? p.island.GetComponentInParent<IslandHorizon>() : null;
             return h ? islands[port] = h.islandIndex : -1;
         }
-        internal static bool Due(ServiceRow row) => row != null && Rules.ServiceDue(MarketEntry.Economy.Cap(row.Port), MarketEntry.Economy.BaseCap(row.Port), row.Share);
+        internal static bool Due(ServiceRow row) => row != null && Rules.ServiceDue(MarketEntry.Economy.Earned(row.Port), MarketEntry.Economy.BaseCap(row.Port), row.Share);
         internal static bool Due(int port, PortService service) => Due(Content.Services.Row(port, service));
         internal static void Loaded() => All();
         internal static void Prepared() => All();

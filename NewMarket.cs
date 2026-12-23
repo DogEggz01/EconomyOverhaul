@@ -171,6 +171,7 @@ namespace EconomyOverhaul
             internal static int BatchDepth { get => global::EconomyOverhaul.Economy.BatchDepth; set => global::EconomyOverhaul.Economy.BatchDepth = value; }
             internal static float Cap(int port) => global::EconomyOverhaul.Economy.Cap(port);
             internal static float BaseCap(int port) => global::EconomyOverhaul.Economy.BaseCap(port);
+            internal static float Earned(int port) => global::EconomyOverhaul.Economy.Earned(port);
             internal static float PricingCap(IslandMarket m, int good) => global::EconomyOverhaul.Economy.PricingCap(m, good);
             internal static void Award(int port, float amount) => global::EconomyOverhaul.Economy.Award(port, amount);
             internal static void Cut(int port) => global::EconomyOverhaul.Economy.Cut(port);
@@ -354,6 +355,7 @@ namespace EconomyOverhaul
         [System.Runtime.Serialization.OptionalField] public int modifierDay, modifierLevel, modifierTabs;
         [System.Runtime.Serialization.OptionalField] public int[] modifierPicks;
         [System.Runtime.Serialization.OptionalField] public int developed;
+        [System.Runtime.Serialization.OptionalField] public float kept;
         internal MarketState Copy() => (MarketState)MemberwiseClone();
     }
     internal static partial class Economy
@@ -369,6 +371,7 @@ namespace EconomyOverhaul
         private static float OwnBonus(int port, MarketState s) => Rules.PortMostBonus(BaseCap(port), s.developed, 0);
         internal static float MostBonus(int port) => MostBonus(port, World.MarketData(port));
         internal static float Cap(int port) { var s = World.MarketData(port); return BaseCap(port) + Mathf.Min(MostBonus(port, s), s.bonus); }
+        internal static float Earned(int port) => Mathf.Max(Cap(port), BaseCap(port) + World.MarketData(port).kept);
         internal static float LimitAt(int port, int level) => BaseCap(port) + Rules.PortMostBonus(BaseCap(port), level, Grown(port));
         internal static bool Vanilla(IslandMarket m) { var port = m.GetPort(); return !Content.Claims(port) && !Content.ModRun(port); }
         internal static int FactorPrice(IslandMarket m, int good, int price)
@@ -419,7 +422,7 @@ namespace EconomyOverhaul
         internal static void Cut(int port)
         {
             if (!Supply.Contains(port)) return;
-            var s = World.MarketData(port); s.bonus = Rules.CouncilCapacityBonus(Cap(port), BaseCap(port));
+            var s = World.MarketData(port); s.kept = Earned(port) - BaseCap(port); s.bonus = Rules.CouncilCapacityBonus(Cap(port), BaseCap(port));
             Recap(port);
         }
         internal static bool Develops(int port, int region) => Rules.AwardPort(port) && Supply.TryGet(port, out var row) && Rules.Account(port, row.Region) == region;
@@ -2264,7 +2267,18 @@ namespace EconomyOverhaul
                 item.transform.localScale = Vector3.zero;
                 item.daysInStorage = 0;
                 carrier.cargo.Add(item);
+                item.StartCoroutine(MeasureLod(item));
             }
+        }
+        private static System.Collections.IEnumerator MeasureLod(ShipItem item)
+        {
+            var end = new WaitForEndOfFrame(); LODGroup lod = null;
+            for (int i = 0; i < 4 && !lod; i++) { yield return end; lod = item.GetComponent<LODGroup>(); }
+            if (!lod) yield break;
+            var scale = item.transform.localScale;
+            item.transform.localScale = Vector3.one;
+            lod.RecalculateBounds();
+            item.transform.localScale = scale;
         }
         internal static void Detach(ShipItem item)
         {

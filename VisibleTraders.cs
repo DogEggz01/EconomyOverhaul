@@ -240,6 +240,8 @@ namespace EconomyOverhaul
         }
         public static bool BerthFits(double berthLength, double berthBeam, double hullLength, double hullBeam) =>
             hullLength <= berthLength + .05 && hullBeam <= berthBeam + .05;
+        public static bool SameBerth(double x, double z, double heading, double atX, double atZ, double atHeading) =>
+            Math.Abs(x - atX) < .5 && Math.Abs(z - atZ) < .5 && Math.Abs(heading - atHeading) < .5;
         public static int PickBerth(IList<int> classes, IList<bool> taken, int hullClass)
         {
             int best = -1;
@@ -248,7 +250,7 @@ namespace EconomyOverhaul
                 if (taken[i] || classes[i] < hullClass) continue;
                 if (best < 0 || classes[i] < classes[best]) best = i;
             }
-            return best;
+            return best < 0 && hullClass > 1 ? PickBerth(classes, taken, 1) : best;
         }
         public static double LaneShare(int id)
         {
@@ -716,6 +718,7 @@ namespace EconomyOverhaul
         internal LanePath Out(int way) => way == 2 ? Second : Leg;
         internal LanePath In(int way) => way == 3 ? Direct : way == 2 ? (Second == null ? null : secondIn ?? (secondIn = Second.Reversed())) : InLeg;
         internal bool FleetOnly;
+        internal int[] Takes = new int[0];
         internal int Slides;
     }
     internal sealed class TraderHarbour
@@ -969,7 +972,13 @@ namespace EconomyOverhaul
                 }
             }
             foreach (var h in harbours.Values) foreach (var b in h.Berths) SetStraights(b);
+            foreach (var c in Embedded.Csv("medium_berths.csv")) if (c[5].Length > 0) Measured(c);
             Loaded = true;
+        }
+        private static void Measured(string[] c)
+        {
+            var b = harbours.TryGetValue(int.Parse(c[0]), out var h) ? h.Berths.FirstOrDefault(x => x.Number == int.Parse(c[1])) : null;
+            if (b != null && b.Class == 1 && Rules.SameBerth(b.Centre.x, b.Centre.y, b.Heading, F(c[2]), F(c[3]), F(c[4]))) b.Takes = c[5].Split(' ').Select(k => Content.HullNumber(k, "medium_berths.csv")).ToArray();
         }
         internal static void SetStraights(TraderBerth b)
         {
@@ -4157,9 +4166,10 @@ namespace EconomyOverhaul
             if (h) { VisibleTraders.islandOf[port] = h; islandMiss.Remove(port); } else islandMiss[port] = Clock.Real + 5f;
             return h;
         }
+        private static bool Fits(VisibleTraders.Visual v, TraderBerth x) => Rules.BerthFits(x.Length, x.Beam, v.Size.x, v.Size.y) || Array.IndexOf(x.Takes, v.Hull) >= 0 && OfficeEntry.OfficeFleet.Is(v.Boat);
         private static bool BerthTaken(VisibleTraders.Visual v, TraderBerth x) =>
             x.FleetOnly && !OfficeEntry.OfficeFleet.WharfBerth(v.Boat, x.Port) ||
-            VisibleTraders.berthHolders.TryGetValue(x.Port * 1000 + x.Number, out int id) && id != v.Boat.id || !Rules.BerthFits(x.Length, x.Beam, v.Size.x, v.Size.y) || ShipIn(x) || TraderRep.KeptFor(v, x);
+            VisibleTraders.berthHolders.TryGetValue(x.Port * 1000 + x.Number, out int id) && id != v.Boat.id || !Fits(v, x) || ShipIn(x) || TraderRep.KeptFor(v, x);
         private static int WharfFirst(VisibleTraders.Visual v, TraderHarbour h)
         {
             for (int i = 0; i < h.Berths.Count; i++) if (h.Berths[i].FleetOnly && OfficeEntry.OfficeFleet.WharfBerth(v.Boat, h.Port)) return i;

@@ -3524,7 +3524,13 @@ namespace EconomyOverhaul
             }
             oldCleats = o; poses = p;
         }
-        internal const float OldCleatReach = .3f, MoorSavedReach = 40f, MoorSavedFor = 30f;
+        internal const float OldCleatReach = .3f, MoorSavedReach = 40f, MoorSavedFor = 30f, SavedReach = 1f, SavedStretch = .5f;
+        internal static float Flat(Vector3 a, Vector3 b) => new Vector2(a.x - b.x, a.z - b.z).magnitude;
+        internal static bool SavedAt(int house, Func<Vector3, Vector3> world, Vector3 at)
+        {
+            bool Near(Vector3 place) => Flat(world(place), at) < SavedReach;
+            return Of(house, WharfPart.Cleat).Any(c => Near(c.Position)) || OldCleats.TryGetValue(house, out var old) && old.Any(Near);
+        }
         internal static WharfPose[] Of(int house, WharfPart part) => Poses.TryGetValue(house, out var l) ? l.Where(p => p.Part == part).OrderBy(p => p.Index).ToArray() : new WharfPose[0];
         internal static bool TryGet(int house, WharfPart part, out WharfPose pose) { var l = Of(house, part); pose = l.Length > 0 ? l[0] : default; return l.Length > 0; }
         private static WharfRow Row(int house) => Content.House(house)?.Wharf;
@@ -4105,9 +4111,7 @@ namespace EconomyOverhaul
         }
         internal static void LetGo(OfficeWharves.Wharf w)
         {
-            if (w.Cleats == null) return;
-            var cleats = new HashSet<Transform>(); foreach (var c in w.Cleats) if (c) cleats.Add(c.transform);
-            if (cleats.Count == 0) return;
+            var cleats = new HashSet<Transform>(); if (w.Cleats != null) foreach (var c in w.Cleats) if (c) cleats.Add(c.transform);
             var names = new List<string>();
             foreach (var b in LoanEntry.Pledges.All())
             {
@@ -4116,7 +4120,10 @@ namespace EconomyOverhaul
                 foreach (var r in ropes.ropes)
                 {
                     var cleat = LoanEntry.Pledges.MooredTo(r);
-                    if (cleat && cleats.Contains(cleat)) { r.Unmoor(); r.ResetRopePos(); tied = true; }
+                    if (cleat && cleats.Contains(cleat)) r.Unmoor();
+                    else if (w.Island && Waits(r) && WharfSpots.SavedAt(w.House, w.Island.TransformPoint, r.transform.position)) TakeAboard(r);
+                    else continue;
+                    r.ResetRopePos(); tied = true;
                 }
                 if (!tied) continue;
                 string n = LoanEntry.Pledges.Name(LoanEntry.Pledges.Index(b)); if (!names.Contains(n)) names.Add(n);
@@ -4126,27 +4133,75 @@ namespace EconomyOverhaul
             Notice.Show("The wharf at " + (port ? port.GetPortName() : LoanEntry.Pledges.Name(w.House)) + " is gone. Let go from it: " + string.Join(", ", names.ToArray()));
             Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(w.House) + "'s wharf gone; let go: " + string.Join(", ", names.ToArray()) + ".");
         }
+        private static bool Waits(PickupableBoatMooringRope r)
+        {
+#pragma warning disable SW015
+            return r && !r.IsMoored() && !r.held && !r.IsAtInitialPos() && r.transform.parent == Refs.shiftingWorld;
+#pragma warning restore SW015
+        }
+        private static void TakeAboard(PickupableBoatMooringRope r)
+        {
+            r.transform.parent = Fields.Get<Transform>(r, "initialParent");
+            var save = r.GetComponent<SaveableObject>(); save.extraSetting = false; save.extraValue = 0f; save.extraValue1 = 0f;
+        }
+        internal static bool SavedHere(Vector3 at)
+        {
+            foreach (int house in WharfSpots.Poses.Keys) { var island = Office.IslandRoot(house); if (island && WharfSpots.SavedAt(house, island.TransformPoint, at)) return true; }
+            return false;
+        }
+        private struct LoadTie { internal PickupableBoatMooringRope Rope; internal Pose Saved; internal float Length; internal Transform Cleat; }
+        private static readonly List<LoadTie> loadTies = new List<LoadTie>();
+        internal static void Reset() => loadTies.Clear();
+        internal static void TiedByLoad(PickupableBoatMooringRope rope, SaveObjectData data)
+        {
+            var cleat = LoanEntry.Pledges.MooredTo(rope); if (!cleat) return;
+            var tie = new LoadTie { Rope = rope, Saved = new Pose(data.position + FloatingOriginManager.instance.outCurrentOffset, data.rotation), Length = data.extraValue1, Cleat = cleat };
+            if (World.Loading) loadTies.Add(tie); else if (SavedHere(tie.Saved.position)) PutBack(tie);
+        }
+        internal static void LoadEnds()
+        {
+            try { foreach (var t in loadTies) if (t.Cleat && LoanEntry.Pledges.MooredTo(t.Rope) == t.Cleat && SavedHere(t.Saved.position)) PutBack(t); }
+            catch (Exception e) { Plugin.Log.LogWarning("Trade office: the ropes the load tied not compared with the wharves' cleats (they stay as the game tied them): " + e); }
+            loadTies.Clear();
+        }
+        private static void PutBack(LoadTie t)
+        {
+            var boat = t.Rope.GetBoatRigidbody().GetComponent<PurchasableBoat>(); var ropes = boat ? boat.GetComponent<BoatMooringRopes>() : null;
+            if (ropes && ropes.ropes.Any(r => r != t.Rope && LoanEntry.Pledges.MooredTo(r) == t.Cleat)) Fields.Set(t.Rope, "mooredToSpring", null);
+            else t.Rope.Unmoor();
+            t.Rope.transform.parent = Refs.shiftingWorld;
+            t.Rope.transform.SetPositionAndRotation(t.Saved.position, t.Saved.rotation);
+            var save = t.Rope.GetComponent<SaveableObject>(); save.extraSetting = true; save.extraValue = 0f; save.extraValue1 = t.Length;
+            Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(LoanEntry.Pledges.Index(boat)) + "'s rope, saved at a wharf's cleat, taken off " + t.Cleat.name + ", where the game's load tied it.");
+        }
+        internal static readonly Action<PickupableBoatMooringRope, float> LoadLength = typeof(PickupableBoatMooringRope).GetMethod("LoadLength") is MethodInfo m ? AccessTools.MethodDelegate<Action<PickupableBoatMooringRope, float>>(m) : null;
+        internal static float SavedLength(PickupableBoatMooringRope rope, GPButtonDockMooring cleat)
+        {
+            if (rope.IsMoored() || !cleat || !cleat.name.StartsWith(OfficeWharves.CleatName, StringComparison.Ordinal)) return 0f;
+            var save = rope.GetComponent<SaveableObject>(); return save && save.extraSetting ? save.extraValue1 : 0f;
+        }
+        internal static float LengthFor(float saved, float way) => Mathf.Max(saved, way - WharfSpots.SavedStretch);
+        internal static void KeepLength(PickupableBoatMooringRope rope, float saved) => LoadLength?.Invoke(rope, LengthFor(saved, Mathf.Sqrt(rope.currentRopeLengthSquared)));
         internal static void MoorSaved(OfficeWharves.Wharf w)
         {
-            if (w.Cleats == null || !w.Island || !WharfSpots.OldCleats.TryGetValue(w.House, out var old)) return;
+            if (w.Cleats == null || !w.Island) return;
+            WharfSpots.OldCleats.TryGetValue(w.House, out var old);
             foreach (var b in LoanEntry.Pledges.All())
             {
                 var ropes = b ? b.GetComponent<BoatMooringRopes>() : null; if (!ropes || ropes.ropes == null) continue;
                 foreach (var r in ropes.ropes)
                 {
-#pragma warning disable SW015
-                    if (!r || r.IsMoored() || r.held || r.IsAtInitialPos() || r.transform.parent != Refs.shiftingWorld) continue;
-#pragma warning restore SW015
+                    if (!Waits(r)) continue;
                     var at = r.transform.position;
-                    for (int i = 0; i < old.Length && i < w.Cleats.Length; i++)
+                    for (int i = 0; i < w.Cleats.Length; i++)
                     {
-                        var was = w.Island.TransformPoint(old[i]);
-                        if (new Vector2(at.x - was.x, at.z - was.z).magnitude > WharfSpots.OldCleatReach) continue;
-                        var c = w.Cleats[i]; var m = c && c.activeInHierarchy ? c.GetComponent<GPButtonDockMooring>() : null;
+                        var c = w.Cleats[i];
+                        if (!(c && WharfSpots.Flat(at, c.transform.position) < WharfSpots.SavedReach) && !(old != null && i < old.Length && WharfSpots.Flat(at, w.Island.TransformPoint(old[i])) <= WharfSpots.OldCleatReach)) continue;
+                        var m = c && c.activeInHierarchy ? c.GetComponent<GPButtonDockMooring>() : null;
                         if (m && m.spring && Vector3.Distance(b.transform.position, c.transform.position) < WharfSpots.MoorSavedReach && !LoanEntry.Pledges.CleatTaken(m))
                         {
                             r.MoorTo(m);
-                            Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(LoanEntry.Pledges.Index(b)) + "'s rope, saved at the " + LoanEntry.Pledges.Name(w.House) + "'s wharf cleat " + i + " where 1.2.1 stood it, moored to that cleat again.");
+                            Plugin.Log.LogInfo("Trade office: the " + LoanEntry.Pledges.Name(LoanEntry.Pledges.Index(b)) + "'s rope, saved at the " + LoanEntry.Pledges.Name(w.House) + "'s wharf cleat " + i + ", moored to that cleat again.");
                         }
                         break;
                     }
@@ -4772,6 +4827,23 @@ namespace EconomyOverhaul
             try { if (__instance) WharfYardLists.Seen(__instance); }
             catch (Exception e) { if (!failed) { failed = true; Plugin.Log.LogWarning("Trade office: a shipyard's lists not compared with the wharf's (the wharf keeps its list): " + e); } }
         }
+    }
+
+    [HarmonyPatch(typeof(SaveableObject), "Load")] internal static class WharfRopeLoadPatch
+    {
+        private static bool failed;
+        static void Postfix(SaveableObject __instance, SaveObjectData __0)
+        {
+            if (!__0.extraSetting || __0.extraValue != 0f) return;
+            try { var rope = __instance.GetComponent<PickupableBoatMooringRope>(); if (rope) WharfMooring.TiedByLoad(rope, __0); }
+            catch (Exception e) { if (!failed) { failed = true; Plugin.Log.LogWarning("Trade office: a rope the load tied not noted (it stays as the game tied it): " + e); } }
+        }
+    }
+
+    [HarmonyPatch(typeof(PickupableBoatMooringRope), "MoorTo")] internal static class WharfRopeLengthPatch
+    {
+        static void Prefix(PickupableBoatMooringRope __instance, GPButtonDockMooring __0, out float __state) => __state = WharfMooring.SavedLength(__instance, __0);
+        [HarmonyPriority(Priority.First)] static void Postfix(PickupableBoatMooringRope __instance, float __state) { if (__state > 0f) WharfMooring.KeepLength(__instance, __state); }
     }
 
     [DefaultExecutionOrder(1000)]

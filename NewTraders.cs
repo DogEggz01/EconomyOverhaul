@@ -592,7 +592,7 @@ namespace EconomyOverhaul
             finally { MarketEntry.Economy.BatchDepth--; }
             if (mine) OfficeEntry.OfficeFleet.Arrived(b, MarketEntry.Fx.Currency(m), EventHour);
             b.goods = new int[0];
-            if (!terms.NoCapacity)
+            if (!terms.NoCapacity && !Startup.Running)
             {
                 if (Available(b.origin) && b.origin != b.destination) MarketEntry.Economy.Award(b.origin, Growth(b.origin, terms));
                 MarketEntry.Economy.Award(b.destination, Growth(b.destination, terms) + (terms.Miles > 0 ? Rules.TraderMilesCapacity(terms.Miles, Miles(b.origin, b.destination)) : 0));
@@ -1777,7 +1777,7 @@ namespace EconomyOverhaul
                 }
                 if (joined == null || OthersNear(hb, Outline(b.Centre + o, b.Heading, b.Length, b.Beam)) || OthersNear(hb, Samples(kept)) || keptSecond != null && OthersNear(hb, Samples(keptSecond)))
                 { closed.Add(b.Number); map.BerthsClosed++; continue; }
-                var nb = new TraderBerth { Port = b.Port, Number = b.Number, Class = b.Class, Side = b.Side, Centre = b.Centre + o, Heading = b.Heading, Length = b.Length, Beam = b.Beam, WayOut = b.WayOut, Leg = joined, Second = second, FleetOnly = b.FleetOnly, Slides = b.Slides };
+                var nb = new TraderBerth { Port = b.Port, Number = b.Number, Class = b.Class, Side = b.Side, Centre = b.Centre + o, Heading = b.Heading, Length = b.Length, Beam = b.Beam, WayOut = b.WayOut, Leg = joined, Second = second, FleetOnly = b.FleetOnly, Takes = b.Takes, Slides = b.Slides };
                 if (b.Direct != null)
                 {
                     var d = b.Direct.Moved(o);

@@ -568,6 +568,15 @@ namespace EconomyOverhaul
             var live = global::Port.ports != null && port < global::Port.ports.Length ? global::Port.ports[port] : null;
             return !live || live.portIndex != port || Matches(row, live);
         }
+        private static readonly Dictionary<int, PortRow> missionPorts = new Dictionary<int, PortRow>();
+        internal static bool MissionSaved(int port) => Saved(port) || missionPorts.ContainsKey(port);
+        internal static bool MissionEnd(int port) => Managed(port) || missionPorts.ContainsKey(port);
+        internal static bool MissionPort(global::Port port)
+        {
+            if (!port) return false;
+            if (!loaded) Load();
+            return missionPorts.TryGetValue(port.portIndex, out var row) && Matches(row, port) && ModOn(row);
+        }
         internal static bool Claims(global::Port port)
         {
             if (!port) return false;
@@ -675,7 +684,7 @@ namespace EconomyOverhaul
             try { Read(); }
             catch
             {
-                Regions.Clear(); Ports.Clear(); Goods.Clear(); Production.Clear(); Packs.Clear(); managed.Clear(); islandAccounts.Clear(); fleet.Clear(); packPorts.Clear();
+                Regions.Clear(); Ports.Clear(); Goods.Clear(); Production.Clear(); Packs.Clear(); managed.Clear(); islandAccounts.Clear(); fleet.Clear(); packPorts.Clear(); missionPorts.Clear();
                 hulls.Clear(); officeKinds.Clear(); officeHulls.Clear(); routeProfits.Clear(); houses.Clear(); services = null; traders = null; planPools = new Dictionary<string, int>();
                 packPortList = new int[0]; SetLive(new ContentPack[0]);
                 goodTable = new GoodRow[0]; goodCount = 0; hub = -1; regionTable = new RegionRow[0]; gold = ownRep = null; loaded = false;
@@ -767,6 +776,13 @@ namespace EconomyOverhaul
                     fleet.AddRange(rows);
                 }
                 Packs.Add(pack);
+            }
+            foreach (var c in Embedded.Csv("mission_ports.csv"))
+            {
+                var row = new PortRow { Port = int.Parse(c[0]), Name = c[1], Region = int.Parse(c[2]), Mod = c[3], Flags = new string[0] };
+                if (row.Port < 0 || Ports.ContainsKey(row.Port) || packPorts.ContainsKey(row.Port) || row.Name.Length == 0 || row.Region < 0 || row.Region >= PortRegions || row.Mod.Length == 0)
+                    throw new InvalidDataException("mission_ports.csv: port " + row.Port + " is a port of ports.csv or a pack, or has no name, region or mod");
+                missionPorts.Add(row.Port, row);
             }
             string lagoon = LagoonProblem(Ports.Values.Concat(packPorts.Values), fleet);
             if (lagoon != null) throw new InvalidDataException(lagoon);
@@ -935,7 +951,7 @@ namespace EconomyOverhaul
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.3.0";
+        public const string Version = "1.3.1";
         internal const string Namespace = "EconomyOverhaul";
         internal static ModLog Log;
         internal static Plugin Instance;
@@ -1241,7 +1257,7 @@ namespace EconomyOverhaul
     internal static class BeginLoadPatch
     {
         internal static void Prefix() { World.Reset(); World.Loading = true; GameState.modData.Remove(Plugin.Guid); }
-        internal static void Postfix() { World.Loading = false; }
+        internal static void Postfix() { World.Loading = false; WharfMooring.LoadEnds(); }
     }
     [HarmonyPatch(typeof(SaveLoadManager), "SaveModData")] internal static class SavePatch { static void Prefix(SaveLoadManager __instance) { WoodCuts.Save(); WoodGroups.Save(); World.SaveForGame(__instance); } }
     [HarmonyPatch(typeof(SaveLoadManager), "LoadModData")] internal static class LoadPatch { static void Postfix() { WoodCuts.Load(); WoodGroups.Load(); World.Load(); } }
@@ -2529,7 +2545,7 @@ namespace EconomyOverhaul
             foreach (var market in s.markets)
                 if (market?.lastDeparture != null && (!ValidDeparture(market.lastDeparture) || market.lastDeparture.origin != market.port))
                 { Plugin.Log?.LogWarning("Discarded invalid historical departure report at port " + market.port); market.lastDeparture = null; }
-            valid = s.markets.All(m => m != null && PortId(m.port) && Finite(m.bonus) && m.bonus >= 0 && m.developed >= 0 && m.developed <= Rules.DevelopLevels && Finite(m.timer) && Finite(m.warehouseTimer) &&
+            valid = s.markets.All(m => m != null && PortId(m.port) && Finite(m.bonus) && m.bonus >= 0 && m.developed >= 0 && m.developed <= Rules.DevelopLevels && Finite(m.kept) && m.kept >= 0 && Finite(m.timer) && Finite(m.warehouseTimer) &&
                 m.reports != null && m.reports.All(Checked)) && s.markets.Select(m => m.port).Distinct().Count() == s.markets.Count;
             valid &= s.cargo.All(c => c != null && c.id > 0 && Rules.CargoGood(c.good) && Finite(c.health) && c.health >= 0 && c.health <= 100 && Finite(c.impact) && c.impact >= 0 && c.impact <= 100 &&
                 Finite(c.fxPressure) && c.fxPressure >= 0 && (c.fxPressure == 0 || FxRules.Floats(c.fxCurrency)) &&
@@ -2541,7 +2557,7 @@ namespace EconomyOverhaul
                 b.network != null && b.network.Length > 0 && b.network.All(PortId) && b.goods != null && b.goods.Length <= b.units &&
                 b.goods.All(Rules.TradedGood) && b.reports != null && b.reports.All(Checked) && b.lane >= 0 && b.lane < Rules.LaneLimit &&
                 FleetDefinitions.KnownGroup(b.group)) && s.fleet.Select(b => b.id).Distinct().Count() == s.fleet.Count;
-            valid &= s.missions.All(m => m != null && PortId(m.origin) && PortId(m.destination) && m.creditedDeliveries >= 0 &&
+            valid &= s.missions.All(m => m != null && Content.MissionSaved(m.origin) && Content.MissionSaved(m.destination) && m.creditedDeliveries >= 0 &&
                 m.category >= (int)MissionCategory.None && m.category <= (int)MissionCategory.Luxury && m.modifiers >= 0 && m.modifiers <= 15);
             bool Entry(BookEntry e) => e != null && PortId(e.port) && Finite(e.seen) && FleetDefinitions.KnownBookGroup(e.group);
             valid &= s.markets.All(m => (m.incoming == null || m.incoming.All(Checked)) &&
@@ -3471,7 +3487,7 @@ namespace EconomyOverhaul
         internal static readonly Action[] Reset =
         {
             Startup.Cancel, TradeBook.Reset, World.Clear, Fleet.BeginRegistrationGrace, Missions.Reset, () => Missions.DeliveredItems.Clear(),
-            TarpRecords.Clear, global::EconomyOverhaul.Uninstall.Reset, VisibleTraders.Reset, TraderPortraits.Reset, Bottomry.ForgetYards, WoodCuts.Reset, PortServices.Reset
+            TarpRecords.Clear, global::EconomyOverhaul.Uninstall.Reset, VisibleTraders.Reset, TraderPortraits.Reset, Bottomry.ForgetYards, WoodCuts.Reset, PortServices.Reset, WharfMooring.Reset
         };
         internal static readonly Action[] Loaded =
         {
@@ -3648,7 +3664,7 @@ namespace EconomyOverhaul
         {
             [HarmonyPrefix, HarmonyPriority(Priority.First)] static void PrefixFirst() => TraderTemplatesLoadPatch.Prefix();
             static void Prefix() => BeginLoadPatch.Prefix();
-            static void Postfix() => BeginLoadPatch.Postfix();
+            [HarmonyPriority(Priority.First)] static void Postfix() => BeginLoadPatch.Postfix();
         }
         [HarmonyPatch(typeof(SaveablePrefab), "Load")] internal static class SaveablePrefabLoad
         {
