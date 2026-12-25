@@ -951,7 +951,7 @@ namespace EconomyOverhaul
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.3.1";
+        public const string Version = "1.3.2";
         internal const string Namespace = "EconomyOverhaul";
         internal static ModLog Log;
         internal static Plugin Instance;

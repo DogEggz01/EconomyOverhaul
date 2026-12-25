@@ -354,10 +354,10 @@ namespace EconomyOverhaul
         {
             int island = PortServices.IslandOf(port);
             if (island < 0 || OfficeEntry.OfficeCarts.Carrier(island) || Array.IndexOf(Ports, port) < 0) return;
-            var go = new GameObject("EconomyOverhaul cart carrier " + island); go.SetActive(false); Object.DontDestroyOnLoad(go);
+            var games = CargoCarrier.carriers.First(x => x && !added.ContainsValue(x)).transform;
+            var go = new GameObject("EconomyOverhaul cart carrier " + island); go.SetActive(false);
             var c = go.AddComponent<CargoCarrier>(); c.portIndex = island; c.currency = (Currency)Math.Max(0, Rules.RegionCurrency(Content.Port(port).Region)); c.transportPriceMult = 2f; c.storagePriceMult = 1f;
-            go.AddComponent<CarrierAtCamera>();
-            go.SetActive(true); added[island] = c;
+            go.SetActive(true); go.transform.SetParent(games, false); added[island] = c;
             Plugin.Log.LogInfo("Port services: a cart carrier added for " + Content.Port(port).Name + " (island " + island + "), which has none.");
         }
         internal static void EnsureAt(int island)
@@ -406,10 +406,5 @@ namespace EconomyOverhaul
             if (data != null && data.inventorySlot >= 100)
                 try { AddedCarriers.EnsureAt(data.inventorySlot - 100); } catch (Exception e) { Plugin.Log.LogWarning("Port services: an added cart carrier not made for a stored item: " + e.Message); }
         }
-    }
-
-    public sealed class CarrierAtCamera : MonoBehaviour
-    {
-        private void LateUpdate() { var cam = Camera.main; if (cam) transform.position = cam.transform.position; }
     }
 }
