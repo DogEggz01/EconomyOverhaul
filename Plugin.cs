@@ -951,7 +951,7 @@ namespace EconomyOverhaul
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.3.2";
+        public const string Version = "1.3.3";
         internal const string Namespace = "EconomyOverhaul";
         internal static ModLog Log;
         internal static Plugin Instance;
@@ -962,6 +962,7 @@ namespace EconomyOverhaul
             try
             {
                 Settings.Bind(Config);
+                ProblemReport.Start(Config);
                 Supply.Load();
                 CargoStainMaterial.Load();
                 harmony = new Harmony(Guid);
@@ -1273,10 +1274,46 @@ namespace EconomyOverhaul
     {
         internal readonly ManualLogSource Source;
         internal ModLog(ManualLogSource source) { Source = source; }
-        internal void LogInfo(object data) { if (Settings.DebugLog) Source.LogInfo(data); }
+        internal void LogInfo(object data) { if (Settings.DebugLog) Source.LogInfo(data); else ProblemReport.Info(data); }
         internal void LogAlways(object data) => Source.LogInfo(data);
         internal void LogWarning(object data) => Source.LogWarning(data);
         internal void LogError(object data) => Source.LogError(data);
+    }
+    internal static class ProblemReport
+    {
+        private static BlackBoxReports.BlackBoxClient.Buffer info;
+        internal static void Start(ConfigFile config)
+        {
+            var box = BlackBoxReports.BlackBoxClient.Register(Plugin.Guid);
+            info = box.Buffer("info.txt", 1, true); box.IncludeConfig(config); box.AddSummary(Summary); box.AddFile("state.txt", State);
+        }
+        internal static void Info(object data) => info?.Write(data as string ?? data?.ToString() ?? "");
+        internal static string Summary()
+        {
+            var s = World.State; if (Startup.Failed) return "the economy's preparation failed"; if (Startup.IsPreparing) return Startup.Progress; if (!World.Ready) return "no game loaded";
+            return "day " + GameState.day + ": " + s.markets.Count + " ports, " + s.fleet.Count + " traders (" + s.fleet.Count(Fleet.LaidUp) + " laid up), " + (s.office?.fleetName?.Length ?? 0) + " trade fleet ships, " + Demand.Active.Count() + " demand events\n" +
+                s.missions.Count + " missions, " + s.cargo.Count + " cargo records (" + s.cargo.Count(c => c.loan) + " with a loan), " + s.bottomry.Count + " ship loans, " + (s.rental != null ? "a ship rented" : "no ship rented") +
+                (World.SaveBlocked ? "\n" + World.SaveOffNotice : "") + (Uninstall.Prepared ? "\nprepared to uninstall" : "");
+        }
+        internal static string State()
+        {
+            var text = new StringBuilder("EconomyOverhaul " + Plugin.Version + "\n" + Summary() + "\n"); if (!World.Ready) return text.ToString();
+            string N(double value) => value.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+            string Name(int port) => port < 0 ? "none" : port + " " + (Content.Port(port)?.Name ?? "unknown");
+            text.Append("\nPORTS: capacity (base, limit, the most it had), goods over and short, services\n");
+            foreach (var m in World.State.markets.OrderBy(x => x.port).ToList())
+            {
+                var market = World.Market(m.port); string services = PortServices.Told(m.port);
+                text.Append(Name(m.port) + ": " + N(Economy.Cap(m.port)) + " (" + N(Economy.BaseCap(m.port)) + ", " + N(Economy.BaseCap(m.port) + Economy.MostBonus(m.port)) + ", " + N(Economy.Earned(m.port)) + "), " +
+                    (market && market.currentSupply != null ? N(market.currentSupply.Where(x => x > 0).Sum()) + " and " + N(market.currentSupply.Where(x => x < 0).Sum()) : "no market") + (services.Length > 0 ? "; " + services : "") + "\n");
+            }
+            text.Append("\nTRADERS: group and home number, from, to, hours left, crates\n");
+            foreach (var b in World.State.fleet)
+                text.Append(b.id + " " + b.group + " " + b.home + ": " + Name(b.origin) + " to " + Name(b.destination) + ", " + N(b.remaining * .008) + " h, " + (b.goods?.Length ?? 0) + (Fleet.LaidUp(b) ? ", laid up" : "") + "\n");
+            text.Append("\nDEMAND EVENTS: good, short at, made at, since day\n");
+            foreach (var e in Demand.Active) text.Append(e.id + ": good " + e.good + ", " + Name(e.demand) + ", " + Name(e.producer) + ", " + e.startDay + "\n");
+            return text.ToString();
+        }
     }
     internal static class Settings
     {

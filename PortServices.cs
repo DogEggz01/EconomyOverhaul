@@ -90,9 +90,15 @@ namespace EconomyOverhaul
             return sites[port] = new Site { Holder = holder, Root = root };
         }
         private static bool Stands<T>(Transform root) where T : Component => root.GetComponentInChildren<T>();
+        private static string Called(PortService service) => service == PortService.Cart ? "cart dude" : service == PortService.Tavern ? "tavern" : "tavern dude";
+        internal static string Told(int port)
+        {
+            var holder = Holder(port);
+            return string.Join(", ", Content.Services.Rows.Where(r => r.Port == port).Select(r => Called(r.Service) + (Due(r) ? " earned" : " not earned") + (holder && holder.Find("port " + Called(r.Service)) ? " and there" : "")).ToArray());
+        }
         private static void Make(Site site, ServiceRow row)
         {
-            string what = row.Service == PortService.Cart ? "cart dude" : row.Service == PortService.Tavern ? "tavern" : "tavern dude", where = Content.Port(row.Port).Name;
+            string what = Called(row.Service), where = Content.Port(row.Port).Name;
             var clock = System.Diagnostics.Stopwatch.StartNew(); GameObject made = null;
             try
             {

@@ -310,7 +310,7 @@ namespace EconomyOverhaul
             var pick = foods.Count > 0 ? foods[UnityEngine.Random.Range(0, foods.Count)] : null;
             foodPrefab = pick ? pick.GetComponent<SaveablePrefab>().prefabIndex : -1;
             Say(Rules.FoodLine(pick ? pick.name : "something hot"));
-            step = Step.WaitFood; Hide();
+            step = Step.WaitFood; Hide(); Returned();
         }
         private List<ShipItemFood> Foods(bool counter)
         {

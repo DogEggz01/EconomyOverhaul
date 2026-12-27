@@ -956,6 +956,23 @@ namespace EconomyOverhaul
             if (__instance.drinkButton) __instance.drinkButton.SetActive((bool)__state);
         }
     }
+    internal static class TavernReach
+    {
+        private static readonly Action<TavernRumorsDude, Collider> Look = AccessTools.MethodDelegate<Action<TavernRumorsDude, Collider>>(AccessTools.Method(typeof(TavernRumorsDude), "OnTriggerEnter"));
+        internal static void Drink(ShipItemBottle drink) { if (drink && drink.sold && drink.health >= drink.GetCapacity()) Show(drink); }
+        internal static void Show(ShipItem item)
+        {
+            var shape = item.GetComponent<Collider>(); if (!shape || !shape.enabled) return;
+            foreach (var near in Physics.OverlapBox(shape.bounds.center, shape.bounds.extents, Quaternion.identity, 1 << 2, QueryTriggerInteraction.Collide))
+            {
+                var body = near.attachedRigidbody; var dude = body ? body.GetComponent<TavernRumorsDude>() : null;
+                if (dude) { Look(dude, shape); return; }
+            }
+        }
+    }
+    [HarmonyPatch(typeof(ShipItemBottle), "FillBottle")] internal static class DrinkPouredPatch { static void Postfix(ShipItemBottle __instance) => TavernReach.Drink(__instance); }
+    [HarmonyPatch(typeof(ShipItemKettle), "PourTea")] internal static class TeaPouredPatch { static void Postfix(ShipItemBottle targetMug) => TavernReach.Drink(targetMug); }
+    [HarmonyPatch(typeof(ShipItem), "Sell")] internal static class TavernBoughtPatch { static void Postfix(ShipItem __instance) { if (__instance is ShipItemBottle drink) TavernReach.Drink(drink); else if (__instance is ShipItemFood) TavernReach.Show(__instance); } }
 
     [Serializable] public sealed class ReportState
     {
