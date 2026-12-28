@@ -167,7 +167,7 @@ namespace EconomyOverhaul
     {
         internal static class CargoCondition
         {
-            internal static HashSet<CargoConditionShared> Active => CargoConditionShared.Active;
+            internal static List<CargoConditionShared> Active => CargoConditionShared.Active;
             internal static HashSet<int> LiquidCargo => CargoConditionShared.LiquidCargo;
             internal static CargoState Track(ShipItem item) => CargoConditionShared.Track(item);
             internal static bool WaterProof(int good) => CargoConditionShared.WaterProof(good);
@@ -246,18 +246,69 @@ namespace EconomyOverhaul
         [System.Runtime.Serialization.OptionalField] public bool fragile;
         [System.Runtime.Serialization.OptionalField] public bool opened;
     }
+    internal sealed class CargoManager : MonoBehaviour
+    {
+        private const float TurnSeconds = 2, NearSeconds = .5f;
+        private const int PaintsAFrame = 4;
+        private static int paints;
+        private static CargoManager instance;
+        private static readonly List<CargoCondition> busy = new List<CargoCondition>();
+        private int next; private float due, nearAt;
+        internal static double Hours { get; private set; }
+        internal static void Ensure()
+        {
+            if (instance) return;
+            var o = new GameObject(Plugin.Namespace + " cargo manager"); DontDestroyOnLoad(o); instance = o.AddComponent<CargoManager>();
+        }
+        internal static bool Paint() => paints-- > 0;
+        internal static void Watch(CargoCondition cargo) => busy.Add(cargo);
+        internal static void Unwatch(CargoCondition cargo) => busy.Remove(cargo);
+        private void LateUpdate()
+        {
+            WaterHold.Step();
+            if (!World.Ready || World.Loading || Startup.BlocksGameplay || GameState.currentlyLoading) return;
+            if (Time.unscaledTime >= nearAt) { nearAt = Time.unscaledTime + NearSeconds; Near(); }
+            bool water = Settings.WaterEnabled && !GameState.loadingBoatLocalItems && GameState.loadingScenes == 0, sun = water && Sun.sun && !Sun.SunPaused();
+            if (sun && !WaterHold.Active) Hours += (double)Time.deltaTime * Mathf.Max(0, Sun.sun.timescale);
+            paints = PaintsAFrame;
+            if (water)
+                for (int i = busy.Count - 1; i >= 0; i--)
+                {
+                    var cargo = busy[i]; bool stay = false;
+                    try { stay = cargo.Step(sun); }
+                    finally { if (!stay) { cargo.Watched = false; busy.RemoveAt(i); } }
+                }
+            var all = CargoCondition.Active;
+            for (due = Mathf.Min(all.Count, due + all.Count * Time.deltaTime / TurnSeconds); due >= 1; due--)
+            {
+                if (next >= all.Count) next = 0;
+                all[next++].Turn(sun);
+            }
+        }
+        private static void Near()
+        {
+            CargoCondition looked = null; var all = CargoCondition.Active;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var item = all[i].Item; if (!item.IsLookedAt() && !item.held) continue;
+                all[i].CheckOpened(); all[i].RefreshHint();
+                if (item.IsLookedAt()) looked = all[i];
+            }
+            WetOutline.Show(looked);
+        }
+    }
     public sealed partial class CargoCondition : MonoBehaviour
     {
-        internal static readonly HashSet<CargoCondition> Active = new HashSet<CargoCondition>();
+        internal static readonly List<CargoCondition> Active = new List<CargoCondition>();
+        private int place = -1;
+        internal bool Watched;
         private static readonly HashSet<int> Immune = Content.GoodSet(g => g.WaterProof);
         internal static readonly HashSet<int> LiquidCargo = Content.GoodSet(g => g.Liquid);
         private const int CoverGrid = 5;
         private static readonly int[] CoverFirst = { 0, 4, 20, 24, 12 };
         private const float CoverRayHeight = 15;
         private const int PlayerOnlyLayers = 1 << 12;
-        private const float UpdateSeconds = 2;
         private const float MoveRecheck = 100;
-        private float phase;
         private bool moveRecheck;
         private Vector3 moveFrom;
         private float coveredFraction;
@@ -271,27 +322,27 @@ namespace EconomyOverhaul
         private CargoState state;
         private Renderer[] geometry;
         private CargoStainHistory history;
-        private float stainTimer;
         private readonly List<CargoWetVolume> wetVolumes = new List<CargoWetVolume>(8);
         private float sampledSeaHeight;
         private bool seaSampleValid;
         private readonly List<AppearanceBinding> appearance = new List<AppearanceBinding>();
-        private float timer, appearanceTimer, visualHealth = -1, appearanceLag;
-        private int poseFrame, partsCount = -1;
-        private const float SeaLead = .25f;
-        private const int PoseEvery = 4;
+        private float visualHealth = -1;
+        private int partsCount = -1, seaFrames;
+        private const int SeaFrames = 5, SeaFramesMost = 15;
+        private Vector3 seaAt;
+        private MeshRenderer look;
+        private bool unpainted, paint;
         private MeshRenderer[] sourceParts;
         private readonly List<MeshRenderer> partsFound = new List<MeshRenderer>(), partsKept = new List<MeshRenderer>();
         private readonly List<Material> partMaterials = new List<Material>();
         private Dictionary<MeshRenderer, bool> ownCache;
-        private double conditionHours;
+        private double hoursAt;
         private readonly SampleHeightHelper seaHeight = new SampleHeightHelper();
         private Transform exposureBoat;
         private Vector3 exposurePosition;
         private Quaternion exposureRotation;
         private float exposureSettling;
         private bool exposurePoseKnown;
-        private bool visualWaterEnabled = true;
         private string suffix;
         internal bool Wetting { get; private set; }
         internal bool Drying { get; private set; }
@@ -314,7 +365,7 @@ namespace EconomyOverhaul
             internal Mesh mesh;
             internal Material[] originals, owned;
         }
-        private void Awake() { item = GetComponent<ShipItem>(); save = GetComponent<SaveablePrefab>(); bottle = item as ShipItemBottle; crate = item as ShipItemCrate; }
+        private void Awake() { item = GetComponent<ShipItem>(); save = GetComponent<SaveablePrefab>(); bottle = item as ShipItemBottle; crate = item as ShipItemCrate; look = GetComponent<MeshRenderer>(); }
         internal ShipItem Item => item;
         private ShipItemBottle bottle;
         private ShipItemCrate crate;
@@ -329,25 +380,32 @@ namespace EconomyOverhaul
             if (crate) { var p = prefab.GetComponent<ShipItemCrate>(); return p ? p.amount : 0; }
             return 0;
         }
-        private void CheckOpened()
+        internal void CheckOpened()
         {
             if (state == null || state.opened || !bottle && !crate) return;
             if (fullUnits < 0) fullUnits = FullUnits();
             if (!Rules.Opened(bottle ? bottle.health : crate.amount, fullUnits)) return;
-            state.opened = true; Wetting = Drying = false; visualHealth = -1; RefreshAppearance(); RefreshHint();
+            state.opened = true; coverRecheckAt = 0; Wetting = Drying = false; RefreshAppearance(); RefreshHint();
         }
         internal Bounds WorldBounds => Bounds();
         internal float CoveredFraction => coveredFraction;
         internal bool CoverRecheckPending => coverRecheckAt != 0;
-        private void ResetConditionClock() { timer = -phase; conditionHours = 0; }
         private void OnEnable()
         {
-            uint spread = unchecked((uint)GetInstanceID() * 2654435761u);
-            phase = spread % 2000 / 1000f; stainTimer = spread % 3000 / 1000f; appearanceLag = spread % 350 / 1000f; poseFrame = (int)(spread % PoseEvery);
-            Active.Add(this); ResetConditionClock(); appearanceTimer = .35f; visualHealth = -1;
+            CargoManager.Ensure();
+            if (place < 0) { place = Active.Count; Active.Add(this); }
+            hoursAt = CargoManager.Hours; Watch();
         }
+        private void Leave()
+        {
+            if (Watched) { Watched = false; CargoManager.Unwatch(this); }
+            if (place < 0) return;
+            var last = Active[Active.Count - 1]; Active[place] = last; last.place = place; Active.RemoveAt(Active.Count - 1); place = -1;
+        }
+        internal void Watch() { if (Watched || place < 0) return; Watched = true; CargoManager.Watch(this); }
+        private void OnBecameVisible() { if (!unpainted) return; unpainted = false; paint = true; Watch(); }
         private static Vector3 Real(Vector3 p) => FloatingOriginManager.instance ? FloatingOriginManager.instance.ShiftingPosToRealPos(p) : p;
-        private void OnDisable() { history?.Flush(); Active.Remove(this); ResetConditionClock(); RecheckLeft(); }
+        private void OnDisable() { history?.Flush(); Leave(); RecheckLeft(); }
         private void Start() { Restore(); }
         internal static CargoState Track(ShipItem item)
         {
@@ -374,8 +432,8 @@ namespace EconomyOverhaul
 #pragma warning disable SW059
             state = restored;
 #pragma warning restore SW059
-            state.health = Mathf.Clamp(state.health, 0, 100); visualHealth = -1; ClearExposure();
-            CaptureParent(); CheckOpened(); RefreshAppearance(); appearanceTimer = appearanceLag;
+            state.health = Mathf.Clamp(state.health, 0, 100); ClearExposure();
+            CaptureParent(); CheckOpened(); RefreshAppearance();
         }
         internal void CaptureParent()
         {
@@ -472,15 +530,14 @@ namespace EconomyOverhaul
         internal void ClearExposure()
         {
             if (state != null) state.exposure = 0;
-            exposurePoseKnown = false; exposureSettling = 0;
+            exposurePoseKnown = false; exposureSettling = seaFrames = 0; hoursAt = CargoManager.Hours;
             coveredFraction = 0; coveredCells = null; coverRecheckAt = 0; moveRecheck = false;
-            RecheckLeft(); settled = resting = false; beneath = null;
+            RecheckLeft(); settled = resting = false; beneath = null; Watch();
         }
         private void RecheckLeft() { if (moved) CoverEvents.Recheck(left); moved = false; left = null; }
         private void UpdateExposure()
         {
             if (moved && !leftRechecked && Time.time - leftAt > 2) { leftRechecked = true; CoverEvents.Recheck(left); }
-            if (settled && (Time.frameCount + poseFrame) % PoseEvery != 0) return;
             var boat = item.currentActualBoat;
             var position = boat ? boat.InverseTransformPoint(transform.position) : Real(transform.position);
             var rotation = boat ? Quaternion.Inverse(boat.rotation) * transform.rotation : transform.rotation;
@@ -498,13 +555,13 @@ namespace EconomyOverhaul
             if (moved) { RecheckLeft(); CoverEvents.Recheck(beneath); }
             Placement();
         }
-        internal void RefreshSettings() { ResetConditionClock(); appearanceTimer = 0; visualHealth = -1; ClearExposure(); RefreshAppearance(); RefreshHint(); }
+        internal void RefreshSettings() { ClearExposure(); RefreshAppearance(); RefreshHint(); }
         internal void Placement()
         {
             if (!Settings.WaterEnabled || state == null || WaterOff || !Placed) return;
             ScanCover(full: false);
         }
-        internal void RequestCoverRecheck() { if (state != null && state.exposure != 0) coverRecheckAt = Time.frameCount + 1; }
+        internal void RequestCoverRecheck() { if (state != null && state.exposure != 0) { coverRecheckAt = Time.frameCount + 1; Watch(); } }
         private void ScanCover(bool full, bool afterMove = false)
         {
             TarpCover.BeginScan();
@@ -622,51 +679,61 @@ namespace EconomyOverhaul
             }
             return false;
         }
-        private void LateUpdate()
+        internal void Turn(bool sun)
         {
-            WaterHold.Step();
-            if (!World.Ready || World.Loading || Startup.BlocksGameplay || GameState.currentlyLoading) { ResetConditionClock(); return; }
             if (state == null || !World.Cargo.TryGetValue(save.instanceId, out var current) || current != state) Restore();
-            if (state == null) { ResetConditionClock(); return; }
+            if (state == null) return;
             CheckOpened();
-            stainTimer += Time.unscaledDeltaTime;
-            if (stainTimer >= CargoStainHistory.UpdateSeconds)
+            bool placed = Settings.WaterEnabled && Placed;
+            if (sun && placed && !Watched) { UpdateExposure(); if (!settled || coverRecheckAt != 0) Watch(); }
+            if (!placed || sun && (WaterOff || WaterHold.Active)) Wetting = Drying = false;
+            if (!sun || !placed || WaterOff || WaterHold.Active) hoursAt = CargoManager.Hours;
+            else
             {
-                stainTimer %= CargoStainHistory.UpdateSeconds;
-                if (history != null && history.Flush()) visualHealth = -1;
+                var b = Bounds();
+                if (!item.currentActualBoat && NearSea(b)) { if (seaFrames == 0) { seaFrames = 1; seaAt = b.center; SampleSea(); } Watch(); return; }
+                Advance(b, 0);
             }
-            bool looked = item && item.IsLookedAt();
-            if (looked) RefreshHint();
-            appearanceTimer += Time.unscaledDeltaTime;
-            float targetHealth = Settings.WaterEnabled && !WaterOff ? state.health : 100;
-            if (appearanceTimer >= .35f || visualHealth >= 0 && Math.Abs(visualHealth - targetHealth) >= .1f || visualWaterEnabled != Settings.WaterEnabled)
-            {
-                if (!looked) RefreshHint();
-                RefreshAppearance();
-            }
-            if (!Settings.WaterEnabled || !Placed) Wetting = Drying = false;
-            if ((Wetting || Drying) && looked) WetOutline.Want(Wetting);
-            if (!Settings.WaterEnabled) { ResetConditionClock(); return; }
-            if (!Placed || GameState.loadingBoatLocalItems || GameState.loadingScenes != 0) { ResetConditionClock(); return; }
+            Show();
+        }
+        internal bool Step(bool sun)
+        {
+            if (paint && CargoManager.Paint()) { paint = false; history?.Flush(); RefreshAppearance(); }
+            if (state == null || !Placed) { seaFrames = 0; return paint; }
             if (coverRecheckAt != 0 && Time.frameCount >= coverRecheckAt && state.exposure != 0) { coverRecheckAt = 0; ScanCover(full: true); }
-            if (!Sun.sun || Sun.SunPaused()) { ResetConditionClock(); return; }
+            if (!sun) return true;
             UpdateExposure();
-            if (WaterOff) { Wetting = Drying = false; ResetConditionClock(); return; }
-            if (WaterHold.Active) { Wetting = Drying = false; ResetConditionClock(); return; }
-            bool loose = !item.currentActualBoat;
-            conditionHours += (double)Time.deltaTime * Mathf.Max(0, Sun.sun.timescale);
-            timer += Time.deltaTime;
-            bool sample = loose && timer >= UpdateSeconds - SeaLead;
-            Bounds b = sample ? Bounds() : default;
-            float depth = sample ? WaterDepth(b) : 0;
-            if (timer < UpdateSeconds) return;
-            double elapsedHours = conditionHours; conditionHours = 0; timer = 0;
+            if (seaFrames > 0)
+            {
+                if (item.currentActualBoat || WaterOff || WaterHold.Active) seaFrames = 0;
+                else
+                {
+                    bool known = SampleSea(); seaFrames++;
+                    if (known && seaFrames > SeaFrames || seaFrames >= SeaFramesMost)
+                    {
+                        var b = Bounds(); seaFrames = 0;
+                        Advance(b, known ? Mathf.Max(0, sampledSeaHeight - b.min.y) : 0); Show();
+                    }
+                }
+            }
+            return paint || !settled || coverRecheckAt != 0 || seaFrames > 0;
+        }
+        private void Show()
+        {
+            bool seen = !look || !look.enabled || look.isVisible;
+            if (history != null && (history.Full || seen && history.Shows)) history.Flush();
+            if (seen) RefreshAppearance(); else unpainted = true;
+            RefreshHint();
+        }
+        private void Advance(Bounds b, float depth)
+        {
+            double elapsedHours = CargoManager.Hours - hoursAt; hoursAt = CargoManager.Hours;
             var boat = item.currentActualBoat;
             if (moveRecheck && boat && state.exposure != 0 && (Real(boat.position) - moveFrom).sqrMagnitude > MoveRecheck * MoveRecheck)
                 ScanCover(full: false, afterMove: true);
             wetVolumes.Clear();
-            if (!loose) { b = Bounds(); depth = BoatWater.Depth(boat, b, wetVolumes, transform.localToWorldMatrix); }
-            else if (seaSampleValid && depth > 0) wetVolumes.Add(CargoWetVolume.Sea(sampledSeaHeight, transform.localToWorldMatrix));
+            if (boat) depth = BoatWater.Depth(boat, b, wetVolumes, transform.localToWorldMatrix);
+            else if (depth > 0) wetVolumes.Add(CargoWetVolume.Sea(sampledSeaHeight, transform.localToWorldMatrix));
             bool near = CargoWeather.Near(transform.position);
             float clouds = CargoWeather.Clouds, rain = near ? CargoWeather.Rain : 0;
             bool damagingWater = Rules.DamagingImmersion(depth, b.size.y);
@@ -691,17 +758,10 @@ namespace EconomyOverhaul
             state.health = Rules.AdvanceCondition(state.health, elapsedHours, LiquidCargo.Contains(state.good) || !near, depth > 0,
                 damagingWater, rain, coverKnown, exposed, clouds, hour, Rules.Ceiling(state.good), damageSpeed, dryingSpeed, lantern);
             Drying = state.health > before;
-            CaptureParent(); if (Math.Abs(visualHealth - state.health) >= .1f) RefreshAppearance();
+            CaptureParent();
         }
-        private float WaterDepth(Bounds bounds)
-        {
-            if (item.currentActualBoat) return BoatWater.Depth(item.currentActualBoat, bounds);
-            seaSampleValid = false;
-            if (!OceanRenderer.Instance || bounds.min.y > OceanRenderer.Instance.transform.position.y + 5) return 0;
-            seaHeight.Init(bounds.center, .2f);
-            seaSampleValid = seaHeight.Sample(out sampledSeaHeight);
-            return seaSampleValid ? Mathf.Max(0, sampledSeaHeight - bounds.min.y) : 0;
-        }
+        private static bool NearSea(Bounds bounds) => OceanRenderer.Instance && bounds.min.y <= OceanRenderer.Instance.transform.position.y + 5;
+        private bool SampleSea() { seaHeight.Init(seaAt, .2f); return seaSampleValid = seaHeight.Sample(out sampledSeaHeight); }
         internal void RefreshHint()
         {
             if (!item || state == null) return;
@@ -721,10 +781,9 @@ namespace EconomyOverhaul
         internal void RefreshAppearance()
         {
             if (state == null) return;
-            appearanceTimer = 0;
             float health = Settings.WaterEnabled && !WaterOff ? state.health : 100;
             if (health >= 100 && appearance.Count == 0 && sourceParts != null && partsCount == transform.hierarchyCount && !(state.impact > 0 && FragileNow()))
-            { visualHealth = 100; visualWaterEnabled = Settings.WaterEnabled; return; }
+            { visualHealth = 100; return; }
             var sources = SourceRenderers();
             int grain = state.impact > 0 && FragileNow() ? CargoStainMaterial.CrackGrain(sources) : -1;
             var cracks = grain >= 0 ? CargoStainMaterial.CrackTexture() : null;
@@ -740,7 +799,7 @@ namespace EconomyOverhaul
             if (!looked)
             {
                 ReleaseBindings(); geometry = sources;
-                visualHealth = 100; visualWaterEnabled = Settings.WaterEnabled; appearanceTimer = 0; return;
+                visualHealth = 100; return;
             }
 #pragma warning restore SW059
             if (appearance.Count == 0 || !AnyOwnedMaterial())
@@ -766,7 +825,7 @@ namespace EconomyOverhaul
                     material.SetColor(CargoStainMaterial.CrackColorId,CargoStainMaterial.CrackColor());
                 }
             }
-            visualHealth = health; visualWaterEnabled = Settings.WaterEnabled; appearanceTimer = 0;
+            visualHealth = health;
         }
         private bool AnyOwnedMaterial()
         {
@@ -884,7 +943,7 @@ namespace EconomyOverhaul
         }
         private void OnDestroy()
         {
-            Active.Remove(this);
+            Leave();
             ReleaseBindings();
             history?.Dispose(); history = null;
         }
@@ -999,16 +1058,12 @@ namespace EconomyOverhaul
     }
     internal static class WetOutline
     {
-        private static int wanted = -1;
-        private static Color colour;
+        private static CargoCondition shown;
         private static cakeslice.OutlineEffect effect;
         private static Color scene;
         private static bool recoloured, hooked;
-        internal static void Want(bool wet)
-        {
-            if (!(wet ? Settings.WetOutlineEnabled : Settings.DryingOutlineEnabled)) return;
-            wanted = Time.frameCount; colour = wet ? Rules.WetOutlineColor : Rules.DryingOutlineColor;
-        }
+        internal static void Show(CargoCondition cargo) => shown = cargo;
+        private static bool Wanted => shown && World.Ready && shown.Item.IsLookedAt() && (shown.Wetting ? Settings.WetOutlineEnabled : shown.Drying && Settings.DryingOutlineEnabled);
         internal static void Hook() { if (!hooked) { Camera.onPreCull += PreCull; hooked = true; } }
         internal static void Unhook() { if (hooked) { Camera.onPreCull -= PreCull; hooked = false; } Restore(); }
         private static void PreCull(Camera camera)
@@ -1016,8 +1071,9 @@ namespace EconomyOverhaul
             if (!camera || !camera.CompareTag("MainCamera")) return;
             var fx = camera.GetComponent<cakeslice.OutlineEffect>(); if (!fx) return;
             if (fx != effect) { Restore(); effect = fx; }
-            if (wanted == Time.frameCount && World.Ready)
+            if (Wanted)
             {
+                var colour = shown.Wetting ? Rules.WetOutlineColor : Rules.DryingOutlineColor;
                 if (!recoloured) { scene = fx.lineColor1; recoloured = true; }
                 if (fx.lineColor1 != colour) fx.lineColor1 = colour;
             }
@@ -1230,7 +1286,6 @@ namespace EconomyOverhaul
     internal sealed class CargoStainHistory : IDisposable
     {
         internal const int Resolution=10, Cells=1000, Bytes=Cells*4;
-        internal const float UpdateSeconds=3;
         internal readonly Bounds LocalBounds;
         internal Texture3D Texture { get; private set; }
         internal bool Dirty { get; private set; } = true;
@@ -1238,7 +1293,11 @@ namespace EconomyOverhaul
         internal bool BelongsTo(CargoState record) => state == record;
         private readonly Vector3[] points=new Vector3[Cells];
         private readonly Color32[] pixels=new Color32[Cells];
-        private readonly List<Exposure> pending=new List<Exposure>(16);
+        private readonly List<Exposure> pending=new List<Exposure>(PendingMost);
+        private const int PendingMost=8;
+        private double owed;
+        internal bool Shows => owed>=1/255d;
+        internal bool Full => pending.Count>=PendingMost;
         private sealed class Exposure
         {
             internal CargoWetVolume[] water;
@@ -1258,13 +1317,14 @@ namespace EconomyOverhaul
         internal static double Read(byte[] data,int offset) => (data[offset] | data[offset+1]<<8)/65535d;
         private static void Write(byte[] data,int offset,double value)
         {
-            int v=(int)Math.Round(Math.Max(0,Math.Min(1,value))*65535);
+            int v=(int)(value*65535+.5);
             data[offset]=(byte)(v&255);data[offset+1]=(byte)(v>>8);
         }
         internal void Accumulate(List<CargoWetVolume> water,double immersion,double rain,double dryOpen,
             bool[] cover,Matrix4x4 matrix,Bounds worldBounds,double dryLantern=0)
         {
             if(immersion<=0 && rain<=0 && dryOpen<=0 && dryLantern<=0)return;
+            owed+=Math.Max((immersion+rain)/25,Math.Max(dryOpen,dryLantern)/20);
             var up=new Vector3(matrix.m10,matrix.m11,matrix.m12);
             var sample=new Exposure { water=immersion>0 ? water.ToArray() : null,immersion=immersion,rain=rain,
                 dryOpen=dryOpen,dryLantern=dryLantern,cover=cover,
@@ -1280,8 +1340,8 @@ namespace EconomyOverhaul
         {
             if((a.dryOpen>0)!=(b.dryOpen>0) || (a.dryLantern>0)!=(b.dryLantern>0) || a.cover!=b.cover ||
                 (a.rain>0)!=(b.rain>0) || (a.immersion>0)!=(b.immersion>0) ||
-                (a.heightDirection-b.heightDirection).sqrMagnitude>.000001f || Math.Abs(a.heightOffset-b.heightOffset)>.001f ||
-                Math.Abs(a.heightScale-b.heightScale)>.001f || (a.water?.Length ?? 0)!=(b.water?.Length ?? 0)) return false;
+                a.rain>0 && ((a.heightDirection-b.heightDirection).sqrMagnitude>.000001f || Math.Abs(a.heightOffset-b.heightOffset)>.001f ||
+                Math.Abs(a.heightScale-b.heightScale)>.001f) || (a.water?.Length ?? 0)!=(b.water?.Length ?? 0)) return false;
             if(a.water!=null) for(int i=0;i<a.water.Length;i++)
                 if((a.water[i].top-b.water[i].top).sqrMagnitude>.000001f || (a.water[i].a-b.water[i].a).sqrMagnitude>.000001f ||
                     (a.water[i].b-b.water[i].b).sqrMagnitude>.000001f || (a.water[i].c-b.water[i].c).sqrMagnitude>.000001f)return false;
@@ -1290,27 +1350,34 @@ namespace EconomyOverhaul
         internal bool Flush()
         {
             if(pending.Count==0)return false;
-            bool changed=false;
+            bool changed=false;var data=state.stainHistory;owed=0;
             for(int i=0;i<Cells;i++)
             {
-                int offset=i*4;double stain=Read(state.stainHistory,offset),wet=Read(state.stainHistory,offset+2);
+                int offset=i*4;double stain=Read(data,offset),wet=Read(data,offset+2);
                 double oldStain=stain,oldWet=wet;Vector3 p=points[i];
-                foreach(var sample in pending)
+                for(int n=0;n<pending.Count;n++)
                 {
+                    var sample=pending[n];
                     bool sheltered=sample.cover!=null && sample.cover[i];
                     double amount=0;
-                    if(sample.water!=null) foreach(var volume in sample.water) if(volume.Contains(p)) { amount=sample.immersion;break; }
+                    if(sample.water!=null) for(int k=0;k<sample.water.Length;k++) if(sample.water[k].Contains(p)) { amount=sample.immersion;break; }
                     if(sample.rain>0 && !sheltered)
                     {
-                        double height=(Vector3.Dot(sample.heightDirection,p)+sample.heightOffset)*sample.heightScale;
-                        double exposure=Rules.Clamp((height-.15)/.7,0,1); exposure=exposure*exposure*(3-2*exposure);
-                        amount+=sample.rain*exposure;
+                        var d=sample.heightDirection;
+                        double exposure=((d.x*p.x+d.y*p.y+d.z*p.z+sample.heightOffset)*sample.heightScale-.15)/.7;
+                        if(exposure>=1) amount+=sample.rain;
+                        else if(exposure>0) amount+=sample.rain*(exposure*exposure*(3-2*exposure));
                     }
-                    double dry=Math.Max(sheltered?0:sample.dryOpen,sample.dryLantern);
-                    stain=Math.Min(1,stain+amount/40);wet=Math.Max(0,Math.Min(1,wet+amount/25)-dry/20);
+                    double dry=sheltered || sample.dryOpen<sample.dryLantern ? sample.dryLantern : sample.dryOpen;
+                    if(amount>0)
+                    {
+                        stain+=amount/40;if(stain>1)stain=1;
+                        wet+=amount/25;if(wet>1)wet=1;
+                    }
+                    if(dry>0) { wet-=dry/20;if(wet<0)wet=0; }
                 }
-                if(stain!=oldStain || wet!=oldWet)
-                {Write(state.stainHistory,offset,stain);Write(state.stainHistory,offset+2,wet);changed=true;}
+                if(stain!=oldStain) {Write(data,offset,stain);changed=true;}
+                if(wet!=oldWet) {Write(data,offset+2,wet);changed=true;}
             }
             pending.Clear();Dirty|=changed;return changed;
         }
