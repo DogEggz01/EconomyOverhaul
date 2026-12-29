@@ -40,6 +40,7 @@
 - Scramble sea: Visible trader still show up, background speed depends on map size
 - Sail Damage: Rental Ship will charge for repairing sails
 - Ship Shuffle: Rental ship will work normally.
+- Flying Colors: Add ability to assign a trader fleet flag so all your trader fly it.
 # Full Feature
 ## Port Capacity and Port production
 - All ports is separate into 4 tiers. Each tier have differenct port capacity, which affect their cargo hold capacity, production speed and demands.
@@ -97,6 +98,7 @@
 - Event will be consider complete when the deficit is less than -20% of port capacity. A new event will spawn on the next day.
 - An opening event is deemed expired after 30 days, and a new event will be created next day. The demand/surplus it create will stay, but trader will no longer prioritize it, it will only be moved by profit again.
 - Event will try to cycle all availble port and goods atleast once before choosing port that already get the event once.
+- You can check the event's you've heard in Logbook's event page, which will share with economic event mod if you have it installed.
 ## Trader, price infomation and tavern rumor change
 <img width="3840" height="2160" alt="2013AD~1" src="https://github.com/user-attachments/assets/e0fa8b57-7506-4ddc-8852-d3d549af2f87" />
 
@@ -219,6 +221,7 @@
 - Councilor chamber can only be upgrade in main city.
 - Stored ship in Shipwright can now be assigned a trader to start working for you. It will become new visible trader on map.
   - There will be a short freeze when new trader is created (game adding new ship).
+- You can assign a trader fleet flag in trader tab in office UI if you have Flying colors mod.
 - You will be promt to select from 1 of the 3 traders. Each have their own origin and personality, which gives different effect.
 ### Opinion system
 - Trader got it's own opinion toward you, affect by trade profitability, the contract with you, random events and personality trait.
