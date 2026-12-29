@@ -1692,7 +1692,7 @@ namespace EconomyOverhaul
     public sealed class LedgerUI : MonoBehaviour
     {
         internal int mode; private GameObject page, bottomryPage; private bool showBottomry;
-        private MissionListUI log; private GPButtonLogMode loanTab, tradersTab; private TextMesh loanText, tradersText; private int tradersMode, widthAxis, textAxis; private bool split, measured;
+        private MissionListUI log; private GPButtonLogMode loanTab, tradersTab; private TextMesh loanText, tradersText; private int tradersMode, eventsMode, widthAxis, textAxis; private bool split, measured, ownEvents; private GameObject theirEvents;
         private Vector3 loanScale, loanTextScale, loanOn, loanOff, halfStep;
         private TextMesh title, total, pageLabel, allConsequence; private BankruptcyPrompt allBankrupt;
         private TextMesh[] names = new TextMesh[5], details = new TextMesh[5], owed = new TextMesh[5];
@@ -1730,7 +1730,10 @@ namespace EconomyOverhaul
             tradersTab = Instantiate(tab, tab.transform.parent); tradersTab.name = "Traders bookmark";
             Fields.Set(tradersTab, "mode", (MissionListMode)tradersMode); Fields.Set(tradersTab, "missionList", ui);
             tradersText = tradersTab.GetComponentInChildren<TextMesh>(); tradersText.text = "Traders"; tradersText.color = Color.black; tradersTab.gameObject.SetActive(false);
-            Fields.Set(ui, "logModeButtons", tabs.Concat(new[] { tab, tradersTab }).ToArray());
+            var theirs = tabs.FirstOrDefault(t => t.name == "bookmark events"); ownEvents = !theirs;
+            if (theirs) { eventsMode = (int)Fields.Get<MissionListMode>(theirs, "mode"); var home = Fields.Get<GameObject>(ui, "reputationUI").transform.parent.Find("events ui"); theirEvents = home ? home.gameObject : null; }
+            else eventsMode = tradersMode + 1;
+            Fields.Set(ui, "logModeButtons", tabs.Concat(ownEvents ? new[] { tab, tradersTab, EventsTab(ui, tab) } : new[] { tab, tradersTab }).ToArray());
             var frame = Fields.Get<GameObject>(ui, "book").transform.parent;
             var texts = ui.GetComponentsInChildren<TextMesh>(true);
             Font font = texts.Select(t => t.font).FirstOrDefault(f => f && f.name.IndexOf("Architect", StringComparison.OrdinalIgnoreCase) >= 0) ?? original.GetComponentInChildren<TextMesh>().font;
@@ -1787,6 +1790,14 @@ namespace EconomyOverhaul
             }
             bottomryPageLabel = Pager(b, native, font, by => { bottomryPageIndex = Math.Max(0, bottomryPageIndex + by); Refresh(); });
             Finish(bottomryPage);
+        }
+        private GPButtonLogMode EventsTab(MissionListUI ui, GPButtonLogMode loan)
+        {
+            var t = Instantiate(loan, loan.transform.parent); t.name = "Events bookmark"; var at = new Vector3(-.515f, -.0032f, .074f);
+            Fields.Set(t, "activeLocalPos", new Vector3(-.51f, .0072f, .066f)); Fields.Set(t, "inactiveLocalPos", at); t.transform.localPosition = at;
+            Fields.Set(t, "mode", (MissionListMode)eventsMode); Fields.Set(t, "missionList", ui);
+            t.transform.localScale = Scaled(t.transform.localScale, 0, .9f); var text = t.GetComponentInChildren<TextMesh>(); text.text = "Events"; text.color = Color.black;
+            text.transform.localScale = Scaled(text.transform.localScale, 0, 1 / .9f); return t;
         }
         private static GameObject NewPage(Transform frame, string name, int layer)
         {
@@ -1869,9 +1880,11 @@ namespace EconomyOverhaul
             page.SetActive(open && !showBottomry); bottomryPage.SetActive(open && showBottomry);
             if (open) Refresh();
             if (split && (int)selectedMode == tradersMode) OfficeBookEntry.OfficeLogPage.Show(log); else OfficeBookEntry.OfficeLogPage.Hide();
+            if ((int)selectedMode == eventsMode) DemandEntry.EventsLogPage.Show(log, ownEvents, theirEvents); else DemandEntry.EventsLogPage.Hide();
         }
-        internal void Hide() { if (page) page.SetActive(false); if (bottomryPage) bottomryPage.SetActive(false); OfficeBookEntry.OfficeLogPage.Hide(); }
+        internal void Hide() { if (page) page.SetActive(false); if (bottomryPage) bottomryPage.SetActive(false); OfficeBookEntry.OfficeLogPage.Hide(); DemandEntry.EventsLogPage.Hide(); }
         internal int TradersMode => tradersMode;
+        internal int EventsMode => eventsMode;
         private void Split(bool on, MissionListMode current)
         {
             if (on == split || !loanTab || !tradersTab || on && !Measure()) return;
@@ -2020,7 +2033,7 @@ namespace EconomyOverhaul
     [HarmonyPatch(typeof(MissionListUI), "Start")] internal static class LedgerAttachPatch
     { [HarmonyAfter("com.raddude.sailadex")] static void Postfix(MissionListUI __instance) => LedgerUI.Attach(__instance); }
     [HarmonyPatch(typeof(MissionListUI), "SwitchMode")] internal static class LedgerModePatch
-    { [HarmonyAfter("com.raddude.sailadex")] static void Postfix(MissionListUI __instance, MissionListMode mode) => __instance.GetComponent<LedgerUI>()?.Select(mode); }
+    { [HarmonyAfter("com.raddude.sailadex", "com.raddude.economicevents")] static void Postfix(MissionListUI __instance, MissionListMode mode) => __instance.GetComponent<LedgerUI>()?.Select(mode); }
     [HarmonyPatch(typeof(MissionListUI), "HideUI")] internal static class LedgerHidePatch { static void Postfix(MissionListUI __instance) => __instance.GetComponent<LedgerUI>()?.Hide(); }
     internal static class LedgerOfficePatch { internal static void Postfix(MissionListUI __instance) => __instance.GetComponent<LedgerUI>()?.Hide(); }
 

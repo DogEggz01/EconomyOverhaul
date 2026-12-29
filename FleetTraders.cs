@@ -103,6 +103,9 @@ namespace EconomyOverhaul
         public const double ExperienceDay = 50, ExperienceDaySmall = 90, ExperienceDayMost = 150, LevelBase = 150, LevelStep = 100;
         public static double TraderExperience(double profit, double cost, double days, bool small, double times) =>
             profit > 0 && cost > 0 && days > 0 ? Math.Min(ExperienceDayMost, (small ? ExperienceDaySmall : ExperienceDay) + 100 * profit / cost) * days * Math.Max(0, times) : 0;
+        public const double PayRise = .5, PayLeast = .5, PayMost = 2;
+        public static double TraderPayTimes(double cover, double zero) => cover > zero ? Math.Min(PayMost, 1 + PayRise * (cover - zero)) : Math.Max(PayLeast, 1 + (cover - zero));
+        public static string TraderPayText(double times, bool learns, bool famed) => learns || famed ? "Trader's " + (learns && famed ? "experience and reputation" : learns ? "experience" : "reputation") + " gain: " + (int)Math.Round(100 * times) + "%." : null;
         public static int TraderLevelCost(int level, double times) => (int)Math.Round((LevelBase + LevelStep * Math.Max(1, level)) * Math.Max(0, times));
         public static int TraderGain(ref int level, ref int experience, double gained, int top, double times)
         {

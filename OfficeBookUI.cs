@@ -289,6 +289,7 @@ namespace EconomyOverhaul
         internal static void Close() { if (IsOpen) Instance.Hide(); }
         internal static bool Escape()
         {
+            if (VisibleTraderEntry.FleetFlags.Close()) return true;
             if (!IsOpen) return false;
             if (Instance.view != View.Main) Instance.Up(); else Instance.Hide();
             return true;
@@ -679,7 +680,7 @@ namespace EconomyOverhaul
         private void DrawFleet()
         {
             RegionShips();
-            if (ships.Count == 0) { kit.Title("Trade fleet", "", L0, L1, 158); kit.Wrap(NoShips, L0, 240, .0155f, 620, 33); return; }
+            if (ships.Count == 0) { FleetTitle(); kit.Wrap(NoShips, L0, 240, .0155f, 620, 33); return; }
             row = Mathf.Clamp(row, 0, ships.Count - 1); int i = ships[row];
             if ((view == View.Move || view == View.Contract && dealMove != null) && OfficeEntry.OfficeFleet.MoveRefusal(i) != null) view = View.Main;
             if (view == View.Move && (storedDay == GameState.day || LoadStored(i)) && stored.Count > 0) { DrawMove(i); return; }
@@ -687,7 +688,7 @@ namespace EconomyOverhaul
             if (view == View.Choose) { DrawChoose(i); return; }
             if (view == View.Contract) { DrawContract(i); return; }
             if (view == View.Change) { if (CanChange(i)) { DrawChange(i); return; } view = View.Main; }
-            kit.Title("Trade fleet", "", L0, L1, 158);
+            FleetTitle();
             for (int r = 0; r < ships.Count && r < TraderPages.ShipRows; r++) { int n = r; TraderPages.ShipRow(kit, ships[r], 192 + r * 111, 103, r == row, () => PickRow(n)); }
             TraderPages.Income(kit, region, 890);
             if (view == View.Give) { DrawGive(i); return; }
@@ -696,6 +697,22 @@ namespace EconomyOverhaul
             if (tab == TraderPages.InfoTab) DrawTrader(i); else if (tab == TraderPages.HistoryTab) leaf = TraderPages.History(kit, i, leaf, Leaf);
             else if (tab == TraderPages.ShipTab) DrawShip(i); else if (view == View.Trip) tripPage = TraderPages.Trip(kit, i, trip, tripPage, TurnTrip, Back);
             else leaf = TraderPages.Trips(kit, i, leaf, Leaf, lit, OpenTrip);
+        }
+        private void FleetTitle()
+        {
+            kit.Title("Trade fleet", "", L0, L1, 158);
+            if (!VisibleTraderEntry.FleetFlags.Ready) return;
+            kit.Flag(VisibleTraderEntry.FleetFlags.Picture, L1 - 212, 79, 122); kit.Plate("Fleet flag", L1 - 200, 76, L1, 124, Color.white, .0145f, false, ChooseFlag);
+        }
+        private void ChooseFlag()
+        {
+            OfficeUiParts.Click(); gameObject.SetActive(false);
+            if (!VisibleTraderEntry.FleetFlags.Choose(FlagChosen)) FlagChosen();
+        }
+        private void FlagChosen()
+        {
+            if (!this) return;
+            gameObject.SetActive(true); if (OfficeEntry.Office.Live(house)) Draw(); else Hide();
         }
         private void FleetActions(int i)
         {
@@ -1073,6 +1090,9 @@ namespace EconomyOverhaul
             kit.Line(R0, R1, 288);
             kit.Text("Trader's margin: " + Rules.OfficeMargin(o.Cover) + "%. Trader's opinion " + (o.First ? "starts at " : "moves to ") + Signed(o.Opinion) + " " + Rules.OpinionStage(o.Opinion) + (dealSwap ? ", " + Rules.CouncilLeaving : "") + ".",
                 R0, 316, .0132f, TextAnchor.LowerLeft, null, false, 620);
+            string learns = Rules.TraderPayText(Rules.TraderPayTimes(o.Cover, o.Zero), t.level < FleetTraderEntry.FleetTraders.Top(t),
+                FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRep) + FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRepWin) > 0);
+            if (learns != null) kit.Text(learns, R0, 344, .0132f, TextAnchor.LowerLeft, null, false, 620);
             kit.Ornament(R0, R1, 384); kit.Text("Acceptance", R0, 432, .0175f);
             kit.Text(o.Accepted ? "Yea" : "Nay", R1, 432, .022f, TextAnchor.LowerRight, o.Accepted ? BookPage.Green : BookPage.Red);
             if (o.Better && !o.Angry) kit.Text("Better than the present deal", R1 - 84, 432, .0125f, TextAnchor.LowerRight, BookPage.Green, false, 330);
@@ -1258,12 +1278,12 @@ namespace EconomyOverhaul
             kit.Line(R0, R1, y - 8);
             kit.Text("Salary", R0, y + 22, .0135f);
             kit.Run(R0 + 92, y + 22, .0146f, TextAnchor.LowerLeft, null, 220, Rules.CouncilCoins(FleetTraderEntry.Council.SalaryGold(t), rate).ToString("N0"), BookBit.Of(home), "a day");
-            kit.Text("Purse", R0 + 335, y + 22, .0135f); kit.Run(R1 - 2, y + 22, .0146f, TextAnchor.LowerRight, null, 200, TraderPages.Coins(t, home));
-            kit.Line(R0, R1, y + 36);
+            kit.Text("Purse", R0, y + 48, .0135f); kit.Run(R0 + 92, y + 48, .0146f, TextAnchor.LowerLeft, null, R1 - R0 - 94, TraderPages.Coins(t, home));
+            kit.Line(R0, R1, y + 60);
             if (view == View.Fire) { DrawFire(t, y, home); return; }
-            kit.Text("Angry councilor penalty:", R0, y + 76, .0138f, TextAnchor.LowerLeft, tone);
-            kit.Text(Rules.CouncilReverses, R0 + 20, y + 103, .0138f, TextAnchor.LowerLeft, tone);
-            kit.Wrap(Rules.CouncilRevengeText(row, BookUI.RegionName(region)), R0 + 20, y + 130, .0138f, 600, 27, tone);
+            kit.Text("Angry councilor penalty:", R0, y + 84, .0138f, TextAnchor.LowerLeft, tone);
+            kit.Text(Rules.CouncilReverses, R0 + 20, y + 108, .0138f, TextAnchor.LowerLeft, tone);
+            kit.Wrap(Rules.CouncilRevengeText(row, BookUI.RegionName(region)), R0 + 20, y + 132, .0138f, 600, 24, tone);
             if (view == View.Post)
             {
                 kit.Text("Click a post on the left: a councilor there takes the " + Rules.CouncilPostName(row) + ".", R0, 826, .0128f, TextAnchor.LowerLeft, BookPage.Soft, false, 620);
@@ -1278,11 +1298,11 @@ namespace EconomyOverhaul
         {
             int stage = Rules.StageOf(t.opinion, t.angry); double loss = Rules.CouncilFireLoss(stage); string no = FleetTraderEntry.Council.FireRefusal(region, row);
             string coins = FleetTraderEntry.Council.FireCoins(region, row).ToString("N0");
-            kit.Text("Firing penalty", R0, y + 65, .0138f);
-            kit.Text("Severance pay", R0, y + 90, .0135f);
-            if (t.angry) kit.Run(R1 - 2, y + 90, .0142f, TextAnchor.LowerRight, null, 420, coins, BookBit.Of(home));
-            else kit.Run(R1 - 2, y + 90, .0142f, TextAnchor.LowerRight, null, 420, coins, BookBit.Of(home), "(" + Rules.OfficeDays(Rules.CouncilFireDays) + " of salary)");
-            FireRow("Opinion change from other councilors", y + 115, Rules.OfficeEach(loss)); FireRow("Opinion change from other traders", y + 140, Rules.OfficeEach(Rules.ReplaceLoss(0, stage)));
+            kit.Text("Firing penalty", R0, y + 84, .0138f);
+            kit.Text("Severance pay", R0, y + 108, .0135f);
+            if (t.angry) kit.Run(R1 - 2, y + 108, .0142f, TextAnchor.LowerRight, null, 420, coins, BookBit.Of(home));
+            else kit.Run(R1 - 2, y + 108, .0142f, TextAnchor.LowerRight, null, 420, coins, BookBit.Of(home), "(" + Rules.OfficeDays(Rules.CouncilFireDays) + " of salary)");
+            FireRow("Opinion change from other councilors", y + 132, Rules.OfficeEach(loss)); FireRow("Opinion change from other traders", y + 156, Rules.OfficeEach(Rules.ReplaceLoss(0, stage)));
             string note = no ?? Rules.CouncilWouldAnger(FleetTraderEntry.Council.WouldAnger(region, row, loss));
             if (note.Length > 0) kit.Text(note, R1, 826, .0135f, TextAnchor.LowerRight, BookPage.Red, false, 620);
             kit.Plate("Back", R0, 840, R0 + 200, 896, Color.white, .018f, false, Back);

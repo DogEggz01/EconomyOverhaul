@@ -36,6 +36,12 @@ namespace EconomyOverhaul
         }
         public const int FleetEmblemSide = 512;
         public const float FleetEmblemWait = 10f;
+        public const float PennantAside = 3f, PennantUnder = 3f;
+        public static bool PennantReplaced(Vector3 masthead, Vector3 pennant)
+        {
+            float x = pennant.x - masthead.x, z = pennant.z - masthead.z;
+            return x * x + z * z <= PennantAside * PennantAside && masthead.y - pennant.y <= PennantUnder;
+        }
         public static Dictionary<string, string> SavedEmblems(string saved, int ship)
         {
             var found = new Dictionary<string, string>(); string own = ship.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
@@ -532,6 +538,8 @@ namespace EconomyOverhaul
         {
             internal static global::System.Collections.Generic.IList<global::EconomyOverhaul.TraderOutfits.Outfit> Outfits => global::EconomyOverhaul.TraderOutfits.Outfits;
             internal static bool DressWhole(Transform modelRoot, int outfit) => global::EconomyOverhaul.TraderOutfits.DressWhole(modelRoot, outfit);
+            internal static void OwnClothes(Transform model) => global::EconomyOverhaul.TraderOutfits.OwnClothes(model);
+            internal static Mesh Merge(Transform model) => global::EconomyOverhaul.TraderOutfits.Merge(model);
         }
         internal static class TraderPortraits
         {
@@ -544,6 +552,13 @@ namespace EconomyOverhaul
             internal static GameObject SailOf(BoatRefs refs, int mast, int k, int prefab) => global::EconomyOverhaul.FleetCompat.SailOf(refs, mast, k, prefab);
             internal static string SailTexture(GameObject sail, int prefab) => global::EconomyOverhaul.FleetCompat.SailTexture(sail, prefab);
             internal static string WithEmblems(string rig, int ship, BoatRefs refs) => global::EconomyOverhaul.FleetCompat.WithEmblems(rig, ship, refs);
+        }
+        internal static class FleetFlags
+        {
+            internal static bool Ready => global::EconomyOverhaul.FleetFlags.Ready;
+            internal static Texture Picture => global::EconomyOverhaul.FleetFlags.Picture;
+            internal static bool Choose(Action closed) => global::EconomyOverhaul.FleetFlags.Choose(closed);
+            internal static bool Close() => global::EconomyOverhaul.FleetFlags.Close();
         }
         internal static class VisibleTraders
         {
@@ -1346,6 +1361,7 @@ namespace EconomyOverhaul
         internal readonly List<FlagRig> Flags = new List<FlagRig>();
         internal string Plan, Key;
         internal bool Fleet;
+        internal Vector4 Masthead;
         internal int[] Options;
         internal GameObject Root;
         internal int Lanterns;
@@ -1356,7 +1372,10 @@ namespace EconomyOverhaul
         internal bool[] RendererOn;
         internal string Report;
         internal List<int[]> MergedPaths = new List<int[]>();
+        internal bool Flagged => Fleet && Masthead.w > 0f;
+        internal HullTemplate ForFleet(string key) { var t = (HullTemplate)MemberwiseClone(); t.Key = key; t.Fleet = true; return t; }
     }
+    internal sealed class Pennant { internal int LookAt, ClothAt, FlagAt; internal Renderer Look; internal Cloth Cloth; }
     internal sealed class TraderCopy
     {
         internal HullTemplate Template;
@@ -1374,6 +1393,8 @@ namespace EconomyOverhaul
         internal Transform[] SailT;
         internal Cloth[] SailCloths; internal Renderer[] SailClothLooks;
         internal Cloth[] FlagCloths = new Cloth[0];
+        internal GameObject Flag; internal Cloth FlagCloth; internal float FlagMult; internal int FlagStamp;
+        internal Pennant[] Pennants = new Pennant[0];
         internal Collider[] Colliders;
         internal RopeEffect[] Ropes = new RopeEffect[0];
         internal MeshFilter HelmLook; internal MeshRenderer HelmRenderer; internal int Outfit = -1;
@@ -1453,7 +1474,7 @@ namespace EconomyOverhaul
                 cleanDirt = new Texture2D(1, 1); cleanDirt.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f)); cleanDirt.Apply();
                 foreach (int hull in HullData.Hulls)
                 {
-                    try { if (!HullData.ReadFromShip(hull, Original(hull))) continue; var t = MakeTemplate(hull, null); if (t != null) { templates[t.Key] = t; Plugin.Log?.LogInfo("Visible traders: hull " + hull + " template " + t.Report); } }
+                    try { FleetCopies.NoteParts(Original(hull)); if (!HullData.ReadFromShip(hull, Original(hull))) continue; var t = MakeTemplate(hull, null); if (t != null) { t.Masthead = FleetFlags.Masthead(Original(hull).transform); templates[t.Key] = t; Plugin.Log?.LogInfo("Visible traders: hull " + hull + " template " + t.Report); } }
                     catch (Exception e) { Plugin.Log?.LogError("Visible traders: the template of hull " + hull + " failed: " + e); }
                 }
                 try
@@ -2398,6 +2419,96 @@ namespace EconomyOverhaul
             }
             return true;
         }
+        internal static void OwnClothes(Transform model)
+        {
+            foreach (var g in model.GetComponentsInChildren<LODGroup>(true)) Object.DestroyImmediate(g);
+            var clothes = model.Find("Modular_Characters"); if (!clothes) return;
+            foreach (var s in model.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                if (s.transform.IsChildOf(clothes)) s.enabled = true; else Object.DestroyImmediate(s.gameObject);
+        }
+        private const float BoneApart = 10f, LeanRoom = .2f;
+        internal static Mesh Merge(Transform model)
+        {
+            var clothes = model.Find("Modular_Characters"); var person = model.GetComponent<NPCAnimations>(); if (!clothes || !person) return null;
+            var worn = clothes.GetComponentsInChildren<SkinnedMeshRenderer>(false).Where(s => s.sharedMesh).ToList(); if (worn.Count < 2) return null;
+            var turning = person.breatheParts.Concat(person.lockParts).Concat(new[] { person.head }).Where(t => t).Distinct().OrderBy(t => t.GetComponentsInParent<Transform>(true).Length).ToArray();
+            var first = worn[0]; var cloth = first.sharedMaterial;
+            if (!cloth || turning.Length != 3 || !turning[1].IsChildOf(turning[0]) || !turning[2].IsChildOf(turning[1]) ||
+                worn.Any(s => s.sharedMaterials.Length != 1 || s.sharedMaterial != cloth || s.sharedMesh.subMeshCount != 1 || s.HasPropertyBlock())) return null;
+            var sw = Stopwatch.StartNew();
+            var toWorld = Matrix4x4.TRS(model.position, model.rotation, Vector3.one); var toModel = toWorld.inverse;
+            var places = worn.Select(s => toModel * Matrix4x4.TRS(s.transform.position, s.transform.rotation, Vector3.one)).ToArray();
+            var joined = new Joined(); joined.Material(); var baked = new Mesh();
+            bool Bake(System.Action<int> each)
+            {
+                for (int k = 0; k < worn.Count; k++)
+                {
+                    baked.Clear(); worn[k].BakeMesh(baked);
+                    if (baked.vertexCount != worn[k].sharedMesh.vertexCount) { Plugin.Log?.LogWarning("Visible traders: " + model.name + " left in " + worn.Count + " parts: " + worn[k].name + " gave " + baked.vertexCount + " of " + worn[k].sharedMesh.vertexCount + " vertices."); return false; }
+                    each(k);
+                }
+                return true;
+            }
+            if (!Bake(k => joined.Add(baked, 0, places[k]))) { Object.Destroy(baked); return null; }
+            var bones = new[] { model, turning[0], turning[1], turning[2] }; var binds = bones.Select(b => b.worldToLocalMatrix * toWorld).ToArray();
+            var rest = turning.Select(t => t.localPosition).ToArray(); var weights = new BoneWeight[joined.Vertices.Count]; var moved = new List<Vector3>(); int n = 0;
+            bool all;
+            try
+            {
+                for (int i = 0; i < 3; i++) turning[i].position += model.rotation * new Vector3(i == 0 ? BoneApart : 0f, i == 1 ? BoneApart : 0f, i == 2 ? BoneApart : 0f);
+                all = Bake(k => { baked.GetVertices(moved); foreach (var p in moved) { weights[n] = Weight((places[k].MultiplyPoint3x4(p) - joined.Vertices[n]) / BoneApart); n++; } });
+            }
+            finally { for (int i = 0; i < 3; i++) turning[i].localPosition = rest[i]; }
+            if (!all) { Object.Destroy(baked); return null; }
+            var whole = joined.Make("one person"); whole.boneWeights = weights; whole.bindposes = binds; whole.UploadMeshData(true);
+            var size = model.lossyScale; var less = new Vector3(1f / size.x, 1f / size.y, 1f / size.z); var box = new Bounds(Vector3.Scale(whole.bounds.center, less), Vector3.Scale(whole.bounds.size + Vector3.one * 2f * LeanRoom, less));
+            var body = new GameObject("clothes") { layer = first.gameObject.layer }; body.transform.SetParent(model, false);
+            var skin = body.AddComponent<SkinnedMeshRenderer>(); skin.sharedMesh = whole; skin.bones = bones; skin.rootBone = model; skin.sharedMaterial = cloth; skin.localBounds = box; skin.quality = first.quality;
+            skin.shadowCastingMode = first.shadowCastingMode; skin.receiveShadows = first.receiveShadows; skin.lightProbeUsage = first.lightProbeUsage; skin.reflectionProbeUsage = first.reflectionProbeUsage;
+            clothes.gameObject.SetActive(false); Object.Destroy(clothes.gameObject); Object.Destroy(baked);
+            Plugin.Log?.LogInfo("Visible traders: " + model.name + " of " + (model.parent ? model.parent.name : "nobody") + " made one mesh in " + sw.Elapsed.TotalMilliseconds.ToString("F2") + " ms: " + worn.Count + " parts, " + n + " vertices.");
+            return whole;
+        }
+        private static BoneWeight Weight(Vector3 share)
+        {
+            float a = Mathf.Clamp01(share.x), b = Mathf.Clamp(share.y, 0f, a), c = Mathf.Clamp(share.z, 0f, b); var left = new Vector4(1f - a, a - b, b - c, c);
+            return new BoneWeight { boneIndex0 = Most(ref left, out float w0), weight0 = w0, boneIndex1 = Most(ref left, out float w1), weight1 = w1, boneIndex2 = Most(ref left, out float w2), weight2 = w2, boneIndex3 = Most(ref left, out float w3), weight3 = w3 };
+        }
+        private static int Most(ref Vector4 left, out float share)
+        {
+            int at = 0; for (int i = 1; i < 4; i++) if (left[i] > left[at]) at = i;
+            share = left[at]; left[at] = -1f; return at;
+        }
+        private sealed class Joined
+        {
+            internal readonly List<Vector3> Vertices = new List<Vector3>();
+            private readonly List<Vector3> normals = new List<Vector3>(), points = new List<Vector3>();
+            private readonly List<Vector4> tangents = new List<Vector4>(), fours = new List<Vector4>();
+            private readonly List<Vector2>[] uvs = { new List<Vector2>(), new List<Vector2>(), new List<Vector2>(), new List<Vector2>() };
+            private readonly List<Vector2> twos = new List<Vector2>(); private readonly List<int> indices = new List<int>();
+            private readonly List<List<int>> triangles = new List<List<int>>();
+            internal void Material() => triangles.Add(new List<int>());
+            internal void Add(Mesh from, int sub, Matrix4x4 place)
+            {
+                int start = Vertices.Count, count = from.vertexCount; var tris = triangles[triangles.Count - 1];
+                from.GetVertices(points); foreach (var p in points) Vertices.Add(place.MultiplyPoint3x4(p));
+                from.GetNormals(points); for (int i = 0; i < count; i++) normals.Add(i < points.Count ? place.MultiplyVector(points[i]) : Vector3.up);
+                from.GetTangents(fours);
+                for (int i = 0; i < count; i++) { if (i < fours.Count) { var t = place.MultiplyVector(fours[i]); tangents.Add(new Vector4(t.x, t.y, t.z, fours[i].w)); } else tangents.Add(new Vector4(1f, 0f, 0f, 1f)); }
+                for (int channel = 0; channel < uvs.Length; channel++) { from.GetUVs(channel, twos); for (int i = 0; i < count; i++) uvs[channel].Add(i < twos.Count ? twos[i] : Vector2.zero); }
+                from.GetTriangles(indices, sub); foreach (int i in indices) tris.Add(start + i);
+            }
+            internal Mesh Make(string name)
+            {
+                var whole = new Mesh { name = name };
+                if (Vertices.Count > 65000) whole.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                whole.SetVertices(Vertices); whole.SetNormals(normals); whole.SetTangents(tangents);
+                for (int channel = 0; channel < uvs.Length; channel++) if (uvs[channel].Any(u => u != Vector2.zero)) whole.SetUVs(channel, uvs[channel]);
+                whole.subMeshCount = triangles.Count;
+                for (int i = 0; i < triangles.Count; i++) whole.SetTriangles(triangles[i], i, true);
+                return whole;
+            }
+        }
         internal static double BakeMsMax;
         private static void BakeOutfit(Outfit o, int index)
         {
@@ -2422,30 +2533,9 @@ namespace EconomyOverhaul
                     list.Add(new CombineInstance { mesh = baked, subMeshIndex = sub, transform = place });
                 }
             }
-            var whole = new Mesh { name = "helmsman outfit " + index };
-            var vertices = new List<Vector3>(); var normals = new List<Vector3>(); var tangents = new List<Vector4>();
-            var uvs = new[] { new List<Vector2>(), new List<Vector2>(), new List<Vector2>(), new List<Vector2>() }; var triangles = new List<List<int>>();
-            var points = new List<Vector3>(); var fours = new List<Vector4>(); var twos = new List<Vector2>(); var indices = new List<int>();
-            foreach (var material in order)
-            {
-                var tris = new List<int>();
-                foreach (var c in groups[material])
-                {
-                    int start = vertices.Count, count = c.mesh.vertexCount;
-                    c.mesh.GetVertices(points); foreach (var p in points) vertices.Add(c.transform.MultiplyPoint3x4(p));
-                    c.mesh.GetNormals(points); for (int i = 0; i < count; i++) normals.Add(i < points.Count ? c.transform.MultiplyVector(points[i]) : Vector3.up);
-                    c.mesh.GetTangents(fours);
-                    for (int i = 0; i < count; i++) { if (i < fours.Count) { var t = c.transform.MultiplyVector(fours[i]); tangents.Add(new Vector4(t.x, t.y, t.z, fours[i].w)); } else tangents.Add(new Vector4(1f, 0f, 0f, 1f)); }
-                    for (int channel = 0; channel < uvs.Length; channel++) { c.mesh.GetUVs(channel, twos); for (int i = 0; i < count; i++) uvs[channel].Add(i < twos.Count ? twos[i] : Vector2.zero); }
-                    c.mesh.GetTriangles(indices, c.subMeshIndex); foreach (int i in indices) tris.Add(start + i);
-                }
-                triangles.Add(tris);
-            }
-            if (vertices.Count > 65000) whole.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            whole.SetVertices(vertices); whole.SetNormals(normals); whole.SetTangents(tangents);
-            for (int channel = 0; channel < uvs.Length; channel++) if (uvs[channel].Any(u => u != Vector2.zero)) whole.SetUVs(channel, uvs[channel]);
-            whole.subMeshCount = triangles.Count;
-            for (int i = 0; i < triangles.Count; i++) whole.SetTriangles(triangles[i], i, true);
+            var joined = new Joined();
+            foreach (var material in order) { joined.Material(); foreach (var c in groups[material]) joined.Add(c.mesh, c.subMeshIndex, c.transform); }
+            var whole = joined.Make("helmsman outfit " + index);
             foreach (var m in made) Object.DestroyImmediate(m);
             o.Mesh = whole; o.MeshMaterials = order.ToArray();
             BakeMsMax = Math.Max(BakeMsMax, sw.Elapsed.TotalMilliseconds);
@@ -2649,7 +2739,8 @@ namespace EconomyOverhaul
             var c = new TraderCopy { Template = t, Go = go, Body = go.GetComponent<Rigidbody>(), CargoGood = -1 };
             c.Renderers = go.GetComponentsInChildren<Renderer>(true);
             c.Cloths = go.GetComponentsInChildren<Cloth>(true);
-            c.ClothVelocity = c.Cloths.Select(x => x.worldVelocityScale).ToArray(); c.ClothAcceleration = c.Cloths.Select(x => x.worldAccelerationScale).ToArray();
+            if (t.Flagged) { Array.Resize(ref c.Renderers, c.Renderers.Length + 1); Array.Resize(ref c.Cloths, c.Cloths.Length + 1); }
+            c.ClothVelocity = c.Cloths.Select(x => x ? x.worldVelocityScale : 0).ToArray(); c.ClothAcceleration = c.Cloths.Select(x => x ? x.worldAccelerationScale : 0).ToArray();
             c.Lights = go.GetComponentsInChildren<Light>(true);
             c.Flames = go.GetComponentsInChildren<ParticleSystem>(true);
             c.Reefs = go.GetComponentsInChildren<ReefEffectAnimUniversal>(true);
@@ -2671,13 +2762,41 @@ namespace EconomyOverhaul
                 if (reef) TraderHulls.copyFronts[reef] = new KeyValuePair<Renderer, Material>(c.SailClothLooks[i], t.Sails[i].Front);
             }
             c.FlagCloths = t.Flags.Select(f => { var x = TraderHulls.FindIndex(go.transform, f.Path); return x ? x.GetComponent<Cloth>() : null; }).ToArray();
+            if (t.Flagged)
+                c.Pennants = Enumerable.Range(0, c.FlagCloths.Length).Where(i => c.FlagCloths[i] && Rules.PennantReplaced(t.Masthead, go.transform.InverseTransformPoint(c.FlagCloths[i].transform.position)))
+                    .Select(i => { var k = c.FlagCloths[i]; var r = k.GetComponent<Renderer>(); return new Pennant { FlagAt = i, Cloth = k, ClothAt = Array.IndexOf(c.Cloths, k), Look = r, LookAt = Array.IndexOf(c.Renderers, r) }; }).ToArray();
             var helm = go.transform.Find("helmsman");
             if (helm && TraderOutfits.helmRig) { c.HelmLook = helm.GetComponent<MeshFilter>(); c.HelmRenderer = helm.GetComponent<MeshRenderer>(); }
             if (c.Body) TraderHulls.bodies.Add(c.Body);
             Park(c);
             go.SetActive(true);
-            Hide(c);
+            Hide(c); Fit(c);
             return c;
+        }
+        internal static bool Fit(TraderCopy c)
+        {
+            if (!c.Go || !c.Template.Flagged) return false;
+            int stamp = FleetFlags.Stamp; if (c.FlagStamp == stamp) return false;
+            c.FlagStamp = stamp; if (c.Flag) Object.Destroy(c.Flag);
+            c.Flag = FleetFlags.Hang(c.Go.transform, c.Template.Masthead); bool flown = c.Flag;
+            var look = flown ? c.Flag.GetComponent<Renderer>() : null; var wind = flown ? c.Flag.GetComponent<WindClothSimple>() : null;
+            c.FlagCloth = flown ? c.Flag.GetComponent<Cloth>() : null; c.FlagMult = wind ? wind.staticMultiplier : 1f; if (wind) Object.Destroy(wind);
+            c.Renderers[c.Renderers.Length - 1] = look; c.Cloths[c.Cloths.Length - 1] = c.FlagCloth;
+            SwitchFlag(look, c.FlagCloth, c.Shown);
+            var on = c.Template.RendererOn;
+            foreach (var p in c.Pennants)
+            {
+                c.Renderers[p.LookAt] = flown ? null : p.Look; c.Cloths[p.ClothAt] = c.FlagCloths[p.FlagAt] = flown ? null : p.Cloth;
+                SwitchFlag(p.Look, p.Cloth, c.Shown && !flown && on[p.LookAt]);
+            }
+            if (c.Shown) clothFrame = Time.frameCount;
+            return true;
+        }
+        private static void SwitchFlag(Renderer look, Cloth cloth, bool on)
+        {
+            if (look) look.enabled = on;
+            if (!cloth || cloth.enabled == on) return;
+            cloth.enabled = on; if (on) cloth.ClearTransformMotion();
         }
         internal static void Park(TraderCopy c)
         {
@@ -2730,6 +2849,7 @@ namespace EconomyOverhaul
             if (step == 0)
             {
                 if (!c.Go.activeSelf) c.Go.SetActive(true);
+                Fit(c);
                 foreach (var cl in c.Cloths) if (cl && cl.enabled) cl.ClearTransformMotion();
                 foreach (var b in c.Toggled) if (b) b.enabled = true;
                 ShowRopes(c);
@@ -2874,18 +2994,14 @@ namespace EconomyOverhaul
         private static FleetJob fleetJob;
         internal static bool Painting(Component sail) => sail && fleetJob?.Emblems != null && fleetJob.Clone && sail.transform.IsChildOf(fleetJob.Clone.transform);
         private static readonly Dictionary<string, string> fleetRigs = new Dictionary<string, string>();
-        private static readonly Dictionary<string, string> fleetStock = new Dictionary<string, string>();
+        private static readonly HashSet<string> fleetStock = new HashSet<string>();
         internal static readonly List<TraderCopy> fleetMade = new List<TraderCopy>();
         private static float nextFleetLook;
+        internal static bool FlagPicked;
         internal static double FleetMaxStepMs;
         internal static bool FleetBusy => fleetJob != null;
-        internal static string FleetDrawKey(int id, int hull)
-        {
-            string key = FleetKey(id);
-            if (TraderHulls.templates.ContainsKey(key)) return TraderHulls.pool.TryGetValue(key, out var l) && l.Count > 0 ? key : null;
-            return fleetStock.ContainsKey(key) ? Rules.TraderKey(null, hull) : null;
-        }
-        internal static string FleetReport(int id) => fleetRigs.ContainsKey(FleetKey(id)) ? "own" : fleetStock.ContainsKey(FleetKey(id)) ? "stock" : fleetJob != null && fleetJob.Key == FleetKey(id) ? "making" : "none";
+        internal static string FleetDrawKey(int id) { string key = FleetKey(id); return TraderHulls.pool.TryGetValue(key, out var l) && l.Count > 0 ? key : null; }
+        internal static string FleetReport(int id) => fleetStock.Contains(FleetKey(id)) ? "stock" : fleetRigs.ContainsKey(FleetKey(id)) ? "own" : fleetJob != null && fleetJob.Key == FleetKey(id) ? "making" : "none";
         internal static bool FleetStep()
         {
             foreach (var c in fleetMade) TraderPool.Sleep(c);
@@ -2897,19 +3013,23 @@ namespace EconomyOverhaul
             var want = new Dictionary<string, KeyValuePair<int, string>>();
             if (ships != null && s?.fleetHull != null && s.fleetRig != null)
                 for (int i = 0; i < ships.Count && i < s.fleetHull.Length && i < s.fleetRig.Length; i++) want[FleetKey(ships[i].id)] = new KeyValuePair<int, string>(s.fleetHull[i], s.fleetRig[i] ?? "");
-            foreach (var key in fleetRigs.Keys.Concat(fleetStock.Keys).Distinct().ToList())
-            {
-                string had = fleetRigs.TryGetValue(key, out var r) ? r : fleetStock.TryGetValue(key, out var st) ? st : null;
-                if (had != null && (!want.TryGetValue(key, out var w) || w.Value != had)) DropFleet(key);
-            }
+            foreach (var had in fleetRigs.ToList()) if (!want.TryGetValue(had.Key, out var w) || w.Value != had.Value) DropFleet(had.Key);
             foreach (var key in fleetRigs.Keys)
                 if ((!TraderHulls.pool.TryGetValue(key, out var l) || l.Count == 0) && TraderHulls.templates.TryGetValue(key, out var t))
                 {
                     var c = TraderPool.MakeCopy(t); TraderHulls.pool[key] = new List<TraderCopy> { c }; fleetMade.Add(c);
                     return true;
                 }
+            if (FlagPicked)
+            {
+                FlagPicked = false; int stamp = FleetFlags.Stamp;
+                foreach (var key in fleetRigs.Keys)
+                    if (TraderHulls.pool.TryGetValue(key, out var flying))
+                        foreach (var c in flying)
+                            if (c.Boat != null && c.FlagStamp != stamp && c.Template.Flagged) { FlagPicked = true; if (c.Shown && TraderPool.Fit(c)) return true; }
+            }
             foreach (var kv in want)
-                if (!fleetRigs.ContainsKey(kv.Key) && !fleetStock.ContainsKey(kv.Key)) { StartFleet(kv.Key, kv.Value.Key, kv.Value.Value); return true; }
+                if (!fleetRigs.ContainsKey(kv.Key)) { StartFleet(kv.Key, kv.Value.Key, kv.Value.Value); return true; }
             return false;
         }
         private static void StartFleet(string key, int hull, string rig)
@@ -2966,11 +3086,12 @@ namespace EconomyOverhaul
                         }
                         var cloneParts = job.Clone.GetComponent<BoatCustomParts>();
                         var applied = cloneParts ? cloneParts.availableParts.Select(x => x.activeOption).ToArray() : new int[0];
+                        var masthead = FleetFlags.Masthead(job.Clone.transform);
                         var t = TraderHulls.MakeTemplate(job.Clone.GetComponent<PurchasableBoat>(), job.Hull, job.Key, job.Key, job.Wheels);
                         if (t == null) { FleetFail(job, "no template made"); return; }
                         if (t.Sails.Count < job.Plan.Sails.Count) { DestroyTemplate(t); FleetFail(job, t.Sails.Count + " of its " + job.Plan.Sails.Count + " sails on"); return; }
                         if (job.Emblems != null) job.Report += "; Sail Emblems' paint on " + job.Emblems.Count + " sails in " + (Clock.Real - job.Painted).ToString("F1") + " s, kept: " + FleetCompat.KeepEmblems(t, job.Emblems);
-                        t.Fleet = true; t.Options = applied; TraderHulls.templates[job.Key] = t; fleetRigs[job.Key] = job.Rig; fleetStock.Remove(job.Key);
+                        t.Fleet = true; t.Masthead = masthead; t.Options = applied; TraderHulls.templates[job.Key] = t; fleetRigs[job.Key] = job.Rig; fleetStock.Remove(job.Key);
                         Object.Destroy(job.Clone); job.Clone = null; DropPaint(job);
                         Plugin.Log?.LogInfo("Visible traders: fleet ship " + job.Key + " (hull " + job.Hull + ") template " + t.Report + "; its clone: " + job.Report + "; its part options " + string.Join(",", applied.Select(o => o.ToString()).ToArray()));
                         job.Step = 3; break;
@@ -2987,7 +3108,9 @@ namespace EconomyOverhaul
         private static void FleetFail(FleetJob job, string why)
         {
             if (job.Clone) Object.Destroy(job.Clone);
-            job.Clone = null; DropPaint(job); fleetStock[job.Key] = job.Rig ?? ""; if (fleetJob == job) fleetJob = null;
+            job.Clone = null; DropPaint(job); fleetRigs[job.Key] = job.Rig ?? ""; fleetStock.Add(job.Key); if (fleetJob == job) fleetJob = null;
+            if (TraderHulls.templates.TryGetValue(job.Key, out var own)) DestroyTemplate(own);
+            var stock = TraderHulls.Template(job.Hull); if (stock != null) TraderHulls.templates[job.Key] = stock.ForFleet(job.Key); else TraderHulls.templates.Remove(job.Key);
             Plugin.Log?.LogWarning("Visible traders: fleet ship " + job.Key + "'s own template not made (" + why + "): it is drawn on its hull's stock rig.");
         }
         internal static void FleetAbort()
@@ -3015,7 +3138,7 @@ namespace EconomyOverhaul
         }
         private static void DestroyTemplate(HullTemplate t)
         {
-            if (!t.Root) return;
+            if (!t.Root || TraderHulls.Template(t.Hull)?.Root == t.Root) return;
             foreach (var f in t.Root.GetComponentsInChildren<MeshFilter>(true)) if (f.sharedMesh && f.sharedMesh.name.StartsWith("merged ", StringComparison.Ordinal)) Object.Destroy(f.sharedMesh);
             var mats = new HashSet<Material>();
             foreach (var r in t.Root.GetComponentsInChildren<Renderer>(true)) foreach (var m in r.sharedMaterials) if (m && m.name.EndsWith(" (trader)", StringComparison.Ordinal)) mats.Add(m);
@@ -3047,16 +3170,37 @@ namespace EconomyOverhaul
             foreach (var f in PaintBase) { var m = Fields.Get<Material>(original, f); if (m) Fields.Set(clone, f, m); }
         }
         private static void DropPaint(FleetJob job) { foreach (var m in job.Paint) if (m) Object.Destroy(m); job.Paint.Clear(); }
+        private static readonly HashSet<int> atLoad = new HashSet<int>();
+        internal static void NoteParts(PurchasableBoat ship)
+        {
+            if (!ship) return;
+            foreach (var r in ship.GetComponentsInChildren<MeshRenderer>(true)) if (r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.On) atLoad.Add(r.GetInstanceID());
+            foreach (var g in ship.GetComponentsInChildren<LODGroup>(true)) atLoad.Add(g.GetInstanceID());
+        }
+        private static string AsAtLoad(PurchasableBoat original, GameObject clone)
+        {
+            var from = original.GetComponentsInChildren<MeshRenderer>(true); var to = clone.GetComponentsInChildren<MeshRenderer>(true); int shadows = 0, groups = 0;
+            for (int i = 0; i < to.Length; i++)
+                if (to[i].shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.Off && atLoad.Contains(from[i].GetInstanceID())) { to[i].shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On; shadows++; }
+            var had = original.GetComponentsInChildren<LODGroup>(true); var has = clone.GetComponentsInChildren<LODGroup>(true);
+            for (int i = 0; i < has.Length; i++) if (!atLoad.Contains(had[i].GetInstanceID())) { Object.DestroyImmediate(has[i]); groups++; }
+            return "shadows given back " + shadows + ", LOD groups added since the load taken off " + groups;
+        }
         private static GameObject FleetClone(PurchasableBoat original, List<Transform> wheels, List<Material> paint, out string report)
         {
             var c = Object.Instantiate(original.gameObject, TraderHulls.holder.transform, true); c.name = original.gameObject.name + Rules.FleetCloneMark; MarkFleetClone(c); c.SetActive(true);
-            var root = c.transform; var done = new List<string>();
+            var root = c.transform; var done = new List<string>(); done.Add(AsAtLoad(original, c));
             var paper = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(original) as GameObject;
             done.Add("signs " + (HullStrip.DropPaper(c, original.transform, paper) ? "off" : "none"));
+            int player = 0; foreach (var p in c.GetComponentsInChildren<PlayerControllerMirror>(true)) if (p && p.gameObject != c) { Object.DestroyImmediate(p.gameObject); player++; }
+            done.Add("the player aboard " + (player > 0 ? "off" : "none"));
             int rental = 0;
             foreach (var rs in c.GetComponentsInChildren<RentalSign>(true)) if (rs.scroll && rs.scroll.transform.IsChildOf(root)) { Object.DestroyImmediate(rs.scroll); rental++; }
             foreach (var x in c.GetComponentsInChildren<Transform>(true).Where(x => x.name == "boat rental UI").ToList()) if (x && x != root) { Object.DestroyImmediate(x.gameObject); rental++; }
             done.Add("rental scrolls " + rental);
+            int hoists = 0; var hoist = FleetCompat.TypeOf("FlyingColors.Hoist");
+            if (hoist != null) foreach (var x in c.GetComponentsInChildren(hoist, true)) if (x) { Object.DestroyImmediate(x.gameObject); hoists++; }
+            done.Add("flag ropes " + hoists);
             done.Add("mooring parts " + HullStrip.DropMooring(c) + ", cloth ropes " + HullStrip.DropClothRopes(c));
             int items = 0;
             foreach (var go in c.GetComponentsInChildren<Transform>(true).Select(x => x.gameObject).Where(g => g.GetComponent<ShipItem>() || g.GetComponent<SaveablePrefab>()).ToList())
@@ -3415,6 +3559,35 @@ namespace EconomyOverhaul
         }
     }
 
+    internal static class FleetFlags
+    {
+        private static bool looked, ready;
+        private static Func<int> stamp; private static Func<Texture> picture; private static Func<Action, bool> choose; private static Func<bool> close;
+        private static Func<Transform, Vector4> masthead; private static Func<Transform, Vector4, GameObject> hang;
+        internal static bool Ready { get { if (!looked) Look(); return ready; } }
+        private static void Look()
+        {
+            looked = true; var type = FleetCompat.TypeOf("FlyingColors.FleetFlag"); if (type == null) return;
+            try
+            {
+                stamp = Bind<Func<int>>(type, "get_Stamp"); picture = Bind<Func<Texture>>(type, "get_Picture"); choose = Bind<Func<Action, bool>>(type, "Choose"); close = Bind<Func<bool>>(type, "Close");
+                masthead = Bind<Func<Transform, Vector4>>(type, "Masthead"); hang = Bind<Func<Transform, Vector4, GameObject>>(type, "Hang");
+                Bind<Action<Action>>(type, "set_Changed")(Changed);
+                ready = true; Plugin.Log?.LogInfo("Visible traders: Flying Colors found; the fleet can fly a flag.");
+            }
+            catch (Exception e) { Off(e); }
+        }
+        private static T Bind<T>(Type type, string name) where T : class => Delegate.CreateDelegate(typeof(T), type, name) as T;
+        private static void Changed() => FleetCopies.FlagPicked = true;
+        private static void Off(Exception e) { ready = false; Plugin.Log?.LogWarning("Visible traders: Flying Colors' fleet flag not as known (" + e + "); the fleet's ships are drawn without it."); }
+        internal static int Stamp { get { if (!Ready) return 0; try { return stamp(); } catch (Exception e) { Off(e); return 0; } } }
+        internal static Texture Picture { get { if (!Ready) return null; try { return picture(); } catch (Exception e) { Off(e); return null; } } }
+        internal static bool Choose(Action closed) { if (!Ready) return false; try { return choose(closed); } catch (Exception e) { Off(e); return false; } }
+        internal static bool Close() { if (!Ready) return false; try { return close(); } catch (Exception e) { Off(e); return false; } }
+        internal static Vector4 Masthead(Transform ship) { if (!Ready) return Vector4.zero; try { return masthead(ship); } catch (Exception e) { Off(e); return Vector4.zero; } }
+        internal static GameObject Hang(Transform ship, Vector4 at) { if (!Ready) return null; try { return hang(ship, at); } catch (Exception e) { Off(e); return null; } }
+    }
+
     internal static class VisibleTraders
     {
         internal enum Phase { Sail, LegOut, Wait, LegIn, Moored, Anchored }
@@ -3508,7 +3681,7 @@ namespace EconomyOverhaul
         internal static string KeyOf(BoatState b)
         {
             int hull = HullOf(b); if (hull < 0) return null;
-            if (OfficeEntry.OfficeFleet.IndexOf(b) >= 0) return FleetCopies.FleetDrawKey(b.id, hull);
+            if (OfficeEntry.OfficeFleet.IndexOf(b) >= 0) return FleetCopies.FleetDrawKey(b.id);
             string plan = PlanOf(b);
             return plan != null && TraderHulls.Template(plan) != null ? plan : Rules.TraderKey(null, hull);
         }
@@ -4519,6 +4692,7 @@ namespace EconomyOverhaul
                 var by = flag.Drive == 0 ? wind : flag.Drive == 1 && flag.Sail < c.Sails.Length && c.Sails[flag.Sail] ? c.Sails[flag.Sail].apparentWind : trueWind;
                 k.externalAcceleration = by * flag.Mult;
             }
+            if (c.FlagCloth) c.FlagCloth.externalAcceleration = wind * c.FlagMult;
         }
 
         private static readonly List<Vector3> stormAt = new List<Vector3>();

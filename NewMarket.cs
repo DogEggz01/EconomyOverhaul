@@ -1415,6 +1415,7 @@ namespace EconomyOverhaul
         }
         internal static bool TryQuote(Shopkeeper shop, ShipItem item, out MoneyQuote quote)
         { try { quote=Quote(shop,item);return true; } catch(OverflowException) { quote=default;return false; } }
+        internal static bool LeaveToGame(Shopkeeper shop,ShipItem item)=>World.Ready&&!World.SaveBlocked&&!Startup.BlocksGameplay&&item&&!item.GetComponent<Good>()&&!Market(shop);
         internal static void Trade(Shopkeeper shop,ShipItem item,bool playerBuy)
         {
             if(!World.Ready||World.SaveBlocked||Startup.BlocksGameplay||!item||item.sold==playerBuy)return;
@@ -1452,9 +1453,9 @@ namespace EconomyOverhaul
     [HarmonyPatch(typeof(Shopkeeper),"GetLocalPriceString")] internal static class FxShopLabelPatch
     {static bool Prefix(Shopkeeper __instance,ShipItem item,ref string __result){var m=FxShops.Market(__instance);if(!m)return true;__result=FxShops.TryQuote(__instance,item,out var q)?q.Total.ToString()+" "+PlayerGold.GetCurrencyName(Fx.Currency(m)):"Unavailable";return false;}}
     [HarmonyPatch(typeof(Shopkeeper),"TryToSellItem")] internal static class FxShopPurchasePatch
-    {static bool Prefix(Shopkeeper __instance,ShipItem item){FxShops.Trade(__instance,item,true);return false;}}
+    {static bool Prefix(Shopkeeper __instance,ShipItem item){if(FxShops.LeaveToGame(__instance,item))return true;FxShops.Trade(__instance,item,true);return false;}}
     [HarmonyPatch(typeof(Shopkeeper),"TryToBuyItem")] internal static class FxShopSalePatch
-    {static bool Prefix(Shopkeeper __instance,ShipItem item){FxShops.Trade(__instance,item,false);return false;}}
+    {static bool Prefix(Shopkeeper __instance,ShipItem item){if(FxShops.LeaveToGame(__instance,item))return true;FxShops.Trade(__instance,item,false);return false;}}
 
     [HarmonyPatch(typeof(BuyItemUI), "Update")] internal static class ActiveShopQuotePatch
     {

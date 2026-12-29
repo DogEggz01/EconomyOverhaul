@@ -36,15 +36,20 @@ namespace EconomyOverhaul
     {
         internal static class Demand
         {
-            internal static DemandState State => global::EconomyOverhaul.Demand.State;
             internal static void CheckAll() => global::EconomyOverhaul.Demand.CheckAll();
             internal static void Check(int port, int good) => global::EconomyOverhaul.Demand.Check(port, good);
             internal static void LearnFromReports(BoatState b) => global::EconomyOverhaul.Demand.LearnFromReports(b);
             internal static void Learn(BoatState b, int port) => global::EconomyOverhaul.Demand.Learn(b, port);
             internal static DemandEvent News(int port) => global::EconomyOverhaul.Demand.News(port);
+            internal static void Hear(DemandEvent e) => global::EconomyOverhaul.Demand.Hear(e);
             internal static Action<BoatState, int> OnDepart => global::EconomyOverhaul.Demand.OnDepart;
             internal static DemandEvent Fetch(BoatState b, Func<DemandEvent, int, int, bool> canSail) => global::EconomyOverhaul.Demand.Fetch(b, canSail);
             internal static DemandEvent Serve(BoatState b, IslandMarket origin, Func<DemandEvent, bool> route, out int need) => global::EconomyOverhaul.Demand.Serve(b, origin, route, out need);
+        }
+        internal static class EventsLogPage
+        {
+            internal static void Show(MissionListUI log, bool ours, GameObject page) => global::EconomyOverhaul.EventsLogPage.Show(log, ours, page);
+            internal static void Hide() => global::EconomyOverhaul.EventsLogPage.Hide();
         }
     }
 
@@ -53,12 +58,14 @@ namespace EconomyOverhaul
         public int id, demand, producer, good, startDay;
         public float amount;
         [System.Runtime.Serialization.OptionalField] public float added;
+        [System.Runtime.Serialization.OptionalField] public int heardDay;
     }
     [Serializable] public sealed class DemandState
     {
         public List<DemandEvent> events = new List<DemandEvent>();
         public List<int> pickedGoods = new List<int>(), pickedPorts = new List<int>(), heard = new List<int>();
         public int nextId;
+        [System.Runtime.Serialization.OptionalField] public List<DemandEvent> news;
     }
 
     internal static class Demand
@@ -76,6 +83,7 @@ namespace EconomyOverhaul
             s.events.RemoveAll(e => !MarketEntry.Supply.Contains(e.demand) || !MarketEntry.Supply.Contains(e.producer) || !World.Market(e.demand) || !World.Market(e.producer));
             CheckAll();
             foreach (var e in s.events.ToArray()) if (Rules.DemandExpired(e.startDay, day)) End(e, "expired");
+            Told(s, day).RemoveAll(e => Rules.NewsOld(e.heardDay, day) || !World.Market(e.demand) || !World.Market(e.producer));
             for (int i = s.events.Count; i < Rules.DemandEvents; i++) if (!Create(day)) break;
         }
         internal static void CheckAll() { foreach (var e in Active.ToArray()) Check(e.demand, e.good); }
@@ -89,9 +97,23 @@ namespace EconomyOverhaul
                 if (m && Rules.DemandComplete(m.currentSupply[good], MarketEntry.Economy.Cap(port))) End(e, "complete");
             }
         }
+        internal static List<DemandEvent> Told(DemandState s, int day)
+        {
+            if (s.news != null) return s.news;
+            s.news = s.events.Where(e => s.heard.Contains(e.id)).OrderByDescending(e => e.startDay).Take(Rules.NewsKept).ToList();
+            foreach (var e in s.news) e.heardDay = day;
+            return s.news;
+        }
+        internal static void Hear(DemandEvent e) => Hear(State, e, GameState.day);
+        internal static void Hear(DemandState s, DemandEvent e, int day)
+        {
+            var news = Told(s, day); if (!s.heard.Contains(e.id)) s.heard.Add(e.id);
+            news.RemoveAll(n => n.id == e.id); e.heardDay = day; news.Insert(0, e);
+            if (news.Count > Rules.NewsKept) news.RemoveRange(Rules.NewsKept, news.Count - Rules.NewsKept);
+        }
         private static void End(DemandEvent e, string how)
         {
-            State.events.Remove(e);
+            Told(State, GameState.day); State.events.Remove(e);
             foreach (var b in World.State.fleet) b.knownEvents?.Remove(e.id);
             Plugin.Log?.LogInfo($"Demand event {e.id} {how}: good {e.good} at port {e.demand} (producer {e.producer}), day {e.startDay}.");
         }
@@ -338,7 +360,7 @@ namespace EconomyOverhaul
             told = Demand.News(dude.portIndex);
             food.DestroyItem(); food = null; foodPrefab = -1;
             if (told == null) { Say("It's been quiet among the captains, I'm afraid. Thank you for the meal all the same."); step = Step.None; Hide(); return; }
-            if (!Demand.State.heard.Contains(told.id)) Demand.State.heard.Add(told.id);
+            Demand.Hear(told);
             Say(Line(0)); step = Step.Where; Show(Rules.WhereButton);
         }
         private string Line(int kind)
@@ -390,5 +412,134 @@ namespace EconomyOverhaul
     [HarmonyPatch(typeof(TavernRumorsDude), "OnTriggerExit")] internal static class DemandLeavePatch
     {
         static void Postfix(TavernRumorsDude __instance, Collider other) { var talk = __instance.GetComponent<DemandTalk>(); if (talk && other.CompareTag("Player")) talk.Left(); }
+    }
+
+    public static partial class Rules
+    {
+        public const string EventsTitle = "Economic Events", NoEvents = "No events heard of lately", AskForEvents = "Ask for news in a tavern after a drink.";
+        public const int NewsKept = 5, NewsDays = 30;
+        public static bool NewsOld(int heardDay, int day) => day - heardDay >= NewsDays;
+        public static string ShortageName(string port) => "Shortage in " + port;
+        public static string ShortageText(string good, string port, string region) => Wrap("Merchants in " + port + ", " + region + ", have almost no " + good + " left and pay a high price for more.", 64);
+        public static string ShortageNeed(string good) => "Items needed: <b>" + good + "</b>";
+        public static string ShortageSource(string port, string region) => "Cheap at: <b>" + port + ", " + region + "</b>";
+        public static string ShortageHeard(int days, int age)
+        {
+            string Days(int n) => n + (n == 1 ? " day" : " days");
+            return (days <= 0 ? "<b>Heard today</b>" : "<b>Heard " + Days(days) + " ago</b>") + (age <= 0 ? ", the day it began" : ", " + Days(age) + " after it began");
+        }
+        public static bool RowCrossed(int row, float size, int line) => row * size < line + .64f && (row + .95f) * size > line + .46f;
+    }
+
+    public sealed class EventsLogPage : MonoBehaviour
+    {
+        internal static EventsLogPage Instance;
+        private const int Slots = 4, Crossing = 140;
+        private const float LeftX = .835f, RightX = .1143f, Top = .215f, Step = .125f, Depth = -.007f;
+        private static readonly string[] Parts = { "description", "items", "multiplier", "duration" };
+        private static readonly float[] Drops = { -5, -17, -23, -29 };
+        private static readonly Color Ink = new Color32(2, 2, 10, 255);
+        private readonly List<TextMesh[]> rows = new List<TextMesh[]>(); private readonly List<TextMesh[]> theirs = new List<TextMesh[]>();
+        private GameObject model; private bool own, beside; private int stamp; private float timer;
+
+        internal static bool Showing => Instance && Instance.gameObject.activeInHierarchy;
+        internal static void Show(MissionListUI log, bool ours, GameObject page)
+        {
+            if (!log || !World.Ready) return;
+            try
+            {
+                if (!Instance) Make(Fields.Get<GameObject>(log, "reputationUI").transform, ours, page);
+                if (Instance.own) Instance.gameObject.SetActive(true);
+                Instance.Fill();
+            }
+            catch (Exception e) { BookLog.Error("drawing the log book's events page", e); }
+        }
+        internal static void Hide() { if (Instance && Instance.own) Instance.gameObject.SetActive(false); }
+        private static void Make(Transform reputation, bool ours, GameObject page)
+        {
+            var first = page ? Texts(page.transform.Find("event0")) : null;
+            if (first != null)
+            {
+                Instance = page.AddComponent<EventsLogPage>(); Instance.model = first[0].gameObject;
+                for (var row = first; row != null; row = Texts(page.transform.Find("event" + Instance.theirs.Count))) Instance.theirs.Add(row);
+                return;
+            }
+            var go = new GameObject("economic events page"); go.layer = reputation.gameObject.layer; go.SetActive(false); go.transform.SetParent(reputation.parent, false);
+            go.transform.localPosition = reputation.localPosition; go.transform.localRotation = reputation.localRotation; go.transform.localScale = reputation.localScale;
+            Instance = go.AddComponent<EventsLogPage>(); Instance.own = true; Instance.beside = !ours; Instance.model = Model(reputation.GetChild(1), go.transform);
+            if (!ours) return;
+            var title = Texts(Instantiate(Instance.model, go.transform, false).transform); title[0].name = "events header"; title[0].transform.localPosition = new Vector3(LeftX, .25f, Depth);
+            title[0].fontSize = 55; title[0].text = Rules.EventsTitle; title[0].gameObject.SetActive(true);
+        }
+        private static GameObject Model(Transform block, Transform home)
+        {
+            var go = Instantiate(block.gameObject, home, false); go.name = "event row"; go.SetActive(false); var t = go.transform; var look = t.GetChild(1).GetComponent<TextMesh>();
+            for (int i = t.childCount - 1; i >= Parts.Length; i--) DestroyImmediate(t.GetChild(i).gameObject);
+            for (int i = 0; i < Parts.Length; i++) { var part = t.GetChild(i); part.name = Parts[i]; part.localPosition = new Vector3(0, Drops[i], 0); part.gameObject.SetActive(true); }
+            var texts = Texts(t); texts[0].characterSize = texts[1].characterSize = texts[1].lineSpacing = 1;
+            foreach (var text in texts)
+            {
+                text.font = look.font; text.GetComponent<MeshRenderer>().sharedMaterial = look.font.material; text.color = Ink; text.fontSize = 42; text.anchor = TextAnchor.UpperLeft;
+                text.fontStyle = text == texts[0] ? FontStyle.Bold : FontStyle.Normal; text.text = "";
+            }
+            return go;
+        }
+        private static TextMesh[] Texts(Transform row)
+        {
+            var name = row ? row.GetComponent<TextMesh>() : null; if (!name) return null;
+            var texts = new TextMesh[Parts.Length + 1]; texts[0] = name;
+            for (int i = 0; i < Parts.Length; i++) { var part = row.Find(Parts[i]); var text = part ? part.GetComponent<TextMesh>() : null; if (!text) return null; texts[i + 1] = text; }
+            return texts;
+        }
+        private void Update()
+        {
+            if (!World.Ready) { Hide(); return; }
+            if ((timer -= Time.unscaledDeltaTime) > 0) return; timer = .5f;
+            if (Stamp() != stamp) Fill();
+        }
+        private static int Stamp()
+        {
+            int s = GameState.day; if (World.State == null) return s;
+            var news = Demand.Told(Demand.State, GameState.day); for (int i = 0; i < news.Count; i++) s = unchecked((s * 397 + news[i].id) * 397 + news[i].heardDay);
+            return s;
+        }
+        private void Fill()
+        {
+            stamp = Stamp(); timer = .5f; var news = Demand.Told(Demand.State, GameState.day);
+            int from = beside ? Slots : 0; foreach (var row in theirs) if (row[1].text.Length > 0) from++;
+            if (theirs.Count > 0 && from == 0 && news.Count > 0) theirs[0][0].text = "";
+            int count = news.Count; bool none = count == 0 && own && !beside; if (none) count = 1;
+            int right = from + count - Slots, grid = Slots, next = 0; while (grid < 3 * Slots && Free(grid) < right) grid++;
+            float fit = Slots / (float)grid;
+            for (int i = 0; i < count; i++)
+            {
+                if (i == rows.Count) { var made = Instantiate(model, transform, false); made.name = "shortage " + i; rows.Add(Texts(made.transform)); }
+                var row = rows[i]; var t = row[0].transform; int slot = from + i; bool left = slot < Slots; if (!left) { while (Crossed(next, fit)) next++; slot = next++; }
+                t.localPosition = new Vector3(left ? LeftX : RightX, Top - Step * slot * (left ? 1 : fit), Depth); t.localScale = model.transform.localScale * (left ? 1 : fit);
+                if (none) Write(row, Rules.NoEvents, Rules.AskForEvents, "", "", ""); else Write(row, news[i]);
+                row[0].gameObject.SetActive(true);
+            }
+            for (int i = count; i < rows.Count; i++) rows[i][0].gameObject.SetActive(false);
+        }
+        private bool Crossed(int row, float size)
+        {
+            for (int i = 0; i < theirs.Count; i++) if (theirs[i][2].text.Length > Crossing && Rules.RowCrossed(row, size, i)) return true;
+            return false;
+        }
+        private int Free(int grid) { int free = 0; for (int i = 0; i < grid; i++) if (!Crossed(i, Slots / (float)grid)) free++; return free; }
+        private static void Write(TextMesh[] row, DemandEvent e)
+        {
+            Place(e.demand, out string port, out string region); Place(e.producer, out string maker, out string makerRegion);
+            var item = PrefabsDirectory.instance ? PrefabsDirectory.instance.GetGood(e.good) : null; string good = item ? item.name : "goods";
+            Write(row, Rules.ShortageName(port), Rules.ShortageText(good, port, region), Rules.ShortageNeed(good), Rules.ShortageSource(maker, makerRegion), Rules.ShortageHeard(GameState.day - e.heardDay, e.heardDay - e.startDay));
+        }
+        private static void Write(TextMesh[] row, string name, string text, string need, string more, string age)
+        { row[0].text = name; row[1].text = text; row[2].text = need; row[3].text = more; row[4].text = age; }
+        private static void Place(int port, out string name, out string region)
+        {
+            var p = Port.ports != null && port >= 0 && port < Port.ports.Length ? Port.ports[port] : null;
+            name = p ? p.GetPortName() : "a far port"; region = p ? BookUI.RegionName((int)p.region) : "abroad";
+        }
+        private void OnDestroy() { if (Instance == this) Instance = null; }
     }
 }

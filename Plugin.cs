@@ -948,10 +948,11 @@ namespace EconomyOverhaul
     [BepInDependency(DeftHands.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(SailDamageCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(CouncilStorms.BetterStorm, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(TamarackMissionCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "DogEggz.EconomyOverhaul";
-        public const string Version = "1.3.4";
+        public const string Version = "1.3.5";
         internal const string Namespace = "EconomyOverhaul";
         internal static ModLog Log;
         internal static Plugin Instance;
@@ -983,6 +984,8 @@ namespace EconomyOverhaul
                 catch (Exception e) { Logger.LogWarning("The storms' range unavailable to the Council Chamber: " + e.Message); }
                 try { PostalBoardCompatibility.Install(harmony); }
                 catch (Exception e) { Logger.LogWarning("Postal Expansion board compatibility unavailable: " + e.Message); }
+                try { TamarackMissionCompatibility.Install(harmony); }
+                catch (Exception e) { Logger.LogWarning("Tamarack Island mission compatibility unavailable: " + e.Message); }
                 try { CustomShipPaintCompat.AfterScan = HullStrip.Unpaint; CustomShipPaintCompat.Install(harmony, "planks, poles and the visible traders (the trade fleet's ships keep its look)"); }
                 catch (Exception e) { Logger.LogWarning("Custom Ship Paint compatibility unavailable: " + e.Message); }
                 DeftHands.Start(BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(DeftHands.Guid, out var deftHands) ? deftHands : null);
@@ -2052,6 +2055,11 @@ namespace EconomyOverhaul
             Frame(x0, y0, x1, y1, w, FrontDepth); if (!picture) return Box(x0, y0, x1, y1, Blank, FrontDepth);
             var r = Quad(x0, y0, x1, y1, FrontDepth); r.sharedMaterial = store.Look(Key(3, picture.GetInstanceID()), () => new Material(Shader.Find("Unlit/Texture")) { mainTexture = picture }); return r;
         }
+        internal void Flag(Texture picture, float x1, float y0, float y1)
+        {
+            float x0 = x1 - (y1 - y0) * (picture ? Mathf.Clamp(picture.width / (float)picture.height, .5f, 2f) : 1.5f); Face(null, x0, y0, x1, y1); if (!picture) return;
+            Quad(x0, y0, x1, y1, FrontDepth).sharedMaterial = store.Look(Key(6, picture.GetInstanceID()), () => new Material(Shader.Find("Sprites/Default")) { mainTexture = picture });
+        }
         internal LedgerOrnament Ornament(float x0, float x1, float y)
         {
             var o = LedgerOrnament.Create(Parent, "book ornament", X(x0), X(x1), Y(y)); o.transform.localPosition = new Vector3(0, BookUI.Flat - LedgerOrnament.Depth, 0); return o;
@@ -2605,7 +2613,7 @@ namespace EconomyOverhaul
             valid &= s.fleet.All(b => b.book == null || b.book.Count <= 128) && (s.playerBook == null || s.playerBook.Count <= 128);
             valid &= s.tarps != null && s.tarps.All(t => TarpRecords.ValidRecord(t) && TarpRecords.FourSpots(t)) && (s.otherTarps == null || s.otherTarps.All(TarpRecords.ValidRecord));
             valid &= s.demand == null || s.demand.events != null && s.demand.pickedGoods != null && s.demand.pickedPorts != null && s.demand.heard != null &&
-                s.demand.events.All(e => e != null && PortId(e.demand) && PortId(e.producer) && Rules.DemandGood(e.good) && Finite(e.amount) && Finite(e.added));
+                s.demand.events.Concat(s.demand.news ?? new List<DemandEvent>()).All(e => e != null && PortId(e.demand) && PortId(e.producer) && Rules.DemandGood(e.good) && Finite(e.amount) && Finite(e.added));
             if (!valid) throw new InvalidDataException("Economic save records failed integrity checks");
         }
     }
@@ -3655,6 +3663,7 @@ namespace EconomyOverhaul
         }
         [HarmonyPatch(typeof(LookUI), "ShowLookText")] internal static class LookUIShowLookText
         {
+            static void Prefix(GoPointerButton button) => HintKeepPatch.Prefix(button);
             static void Postfix(LookUI __instance, GoPointerButton button, TextMesh ___controlsText, TextMesh ___hintText)
             {
                 PlankLookUIPatch.Postfix(__instance, button, ___controlsText, ___hintText);

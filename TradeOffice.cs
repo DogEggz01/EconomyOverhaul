@@ -1946,6 +1946,7 @@ namespace EconomyOverhaul
             return o;
         }
         internal static double Zero(TraderState t, bool sure) => Rules.DealZero(t?.level ?? 1, Lever(t, Rules.LeverWant, sure), Lever(t, Rules.LeverDealZero, sure));
+        internal static double PayTimes(TraderState t) => t == null || !(t.dealCosts > 0) ? 1 : Rules.TraderPayTimes(Rules.DealCoverKept(t.dealEstimate, t.share, t.wage * MarketEntry.FxRules.Gold, t.dealCosts), Zero(t, false));
         private static double RivalsOf(FleetSeat x, TraderState t)
         {
             var s = Office.State; if (s?.fleetHouse == null) return 0;
@@ -2387,8 +2388,8 @@ namespace EconomyOverhaul
             }
             bool trip = b.goods != null && b.goods.Length > 0 && b.destination >= 0;
             TraderTrip(i, day, trip, b.destination, coin, profit, part, whole, profit > 0 ? whole - bill.Cut : whole, bill, byGood, miles);
-            double rescue = met != null ? met.Effects[Rules.EventRep] : 0;
-            if (trader != null && (trip || rescue > 0)) Fame(trader, b.destination, trip, profit > 0, rescue);
+            double rescue = met != null ? met.Effects[Rules.EventRep] : 0, pay = PayTimes(trader);
+            if (trader != null && (trip || rescue > 0)) Fame(trader, b.destination, trip, profit > 0, rescue, pay);
             if (trader != null) Talk(i, trader);
             judgedTotal = judgedDeal = judgedLoad = judgedTypical = judgedTrip = judgedCosts = judgedDebt = judgedUnpaid = judgedWaited = judgedCompany = judgedTalk = judgedHeld = judgedFade = judgedOmen = judgedRest = judgedPercent = 0;
             if (judged)
@@ -2400,7 +2401,7 @@ namespace EconomyOverhaul
             double gained = 0;
             if (judged && trip && s.fleetKind[i] >= 0)
             {
-                gained = Rules.TraderExperience(profit, cost, bill.Days, Clamped(s.fleetKind[i]).Market == RouteMarket.Small, FleetTraderEntry.FleetTraders.Lever(trader, Rules.LeverExperience));
+                gained = Rules.TraderExperience(profit, cost, bill.Days, Clamped(s.fleetKind[i]).Market == RouteMarket.Small, FleetTraderEntry.FleetTraders.Lever(trader, Rules.LeverExperience) * pay);
                 Wanted(i, trader, FleetTraderEntry.FleetTraders.Gain(i, trader, gained), day);
             }
             if (trip)
@@ -2437,9 +2438,9 @@ namespace EconomyOverhaul
         }
         private static double[] fameCarry = new double[0];
         private static SaveState fameState;
-        private static void Fame(TraderState t, int port, bool cargo, bool won, double extra)
+        private static void Fame(TraderState t, int port, bool cargo, bool won, double extra, double pay)
         {
-            double percent = (cargo ? FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRep) + (won ? FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRepWin) : 0) : 0) + Math.Max(0, extra); if (!(percent > 0)) return;
+            double percent = (cargo ? (FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRep) + (won ? FleetTraderEntry.FleetTraders.Lever(t, Rules.LeverRepWin) : 0)) * pay : 0) + Math.Max(0, extra); if (!(percent > 0)) return;
             var m = World.Market(port); int account = m ? MarketEntry.Reputations.Account(m) : Rules.Account(port, Content.Port(port)?.Region ?? -1); if (account < 0) return;
             int level = MarketEntry.Reputations.Level(account);
             double gain = Rules.TraderRepGain(percent, level, MarketEntry.Reputations.Required(account, level), MarketEntry.Reputations.Required(account, 1));
@@ -3248,6 +3249,7 @@ namespace EconomyOverhaul
             var body = Instantiate(model.gameObject, hold.transform); body.name = model.name;
             foreach (Transform child in body.transform.Cast<Transform>().ToArray())
                 if (child.name.IndexOf("speech", StringComparison.OrdinalIgnoreCase) >= 0 || child.GetComponents<MonoBehaviour>().Any(m => m && m.GetType().Name == "NPCHitTalker")) DestroyImmediate(child.gameObject);
+            VisibleTraderEntry.TraderOutfits.OwnClothes(body.transform);
             body.transform.SetParent(clerkRoot.transform, false);
             body.transform.localPosition = dude.transform.InverseTransformPoint(model.position);
             body.transform.localRotation = Quaternion.Inverse(dude.transform.rotation) * model.rotation;
@@ -3288,7 +3290,7 @@ namespace EconomyOverhaul
                 {
                     if (!s.enabled || !s.gameObject.activeInHierarchy || !s.sharedMesh) continue;
                     var bones = (s.bones ?? new Transform[0]).Where(b => b).Distinct().ToArray(); if (bones.Length == 0) continue;
-                    s.BakeMesh(baked); baked.GetVertices(verts); parts++;
+                    baked.Clear(); s.BakeMesh(baked); baked.GetVertices(verts); parts++;
                     var at = new Vector3[verts.Count]; for (int i = 0; i < at.Length; i++) at[i] = s.transform.position + s.transform.rotation * verts[i];
                     tris.Clear(); for (int m = 0; m < baked.subMeshCount; m++) { baked.GetTriangles(sub, m); tris.AddRange(sub); }
                     var pieces = new List<List<int>>(); ClerkPieces(at, tris, Enumerable.Range(0, tris.Count / 3).ToList(), pieces);
@@ -4364,6 +4366,7 @@ namespace EconomyOverhaul
                 var body = Object.Instantiate(model.gameObject, hold.transform); body.name = model.name;
                 foreach (Transform child in body.transform.Cast<Transform>().ToArray())
                     if (child.name.IndexOf("speech", StringComparison.OrdinalIgnoreCase) >= 0 || child.GetComponents<MonoBehaviour>().Any(m => m && m.GetType().Name == "NPCHitTalker")) Object.DestroyImmediate(child.gameObject);
+                VisibleTraderEntry.TraderOutfits.OwnClothes(body.transform);
                 body.transform.SetParent(holder.transform, false);
                 body.transform.localPosition = dude.transform.InverseTransformPoint(model.position);
                 body.transform.localRotation = Quaternion.Inverse(dude.transform.rotation) * model.rotation;
@@ -4873,22 +4876,24 @@ namespace EconomyOverhaul
     public sealed class ClerkGuard : MonoBehaviour
     {
         internal OfficeSite site; internal Transform model; internal HashSet<Transform> kept;
-        internal Mesh[] area; internal GameObject[] holders;
+        internal Mesh[] area; internal GameObject[] holders; internal Mesh whole;
         internal string look; internal int outfit = -1;
         private int frames;
         private void Update()
         {
             if (!model) { Destroy(this); return; }
+            if (++frames >= 3) enabled = false;
             foreach (var t in model.GetComponentsInChildren<Transform>(true))
                 if (t && !kept.Contains(t) && t.parent && kept.Contains(t.parent)) { Plugin.Log.LogInfo("Trade office: " + t.name + " taken off the clerk (another mod's)."); Destroy(t.gameObject); }
             foreach (var m in model.GetComponentsInChildren<MonoBehaviour>(true))
                 if (m && m.GetType().Name == "NPCHitTalker") { if (m.gameObject == model.gameObject) Destroy(m); else Destroy(m.gameObject); }
-            if (frames == 0 && site) site.Dress(model);
-            else if (frames == 0 && !ClerkLook.Apply(model, look) && outfit >= 0) VisibleTraderEntry.TraderOutfits.DressWhole(model, outfit);
-            if (frames == 1 && site) site.FitClerkArea();
-            if (++frames >= 2) enabled = false;
+            VisibleTraderEntry.TraderOutfits.OwnClothes(model);
+            if (frames == 1 && site) site.Dress(model);
+            else if (frames == 1 && !ClerkLook.Apply(model, look) && outfit >= 0) VisibleTraderEntry.TraderOutfits.DressWhole(model, outfit);
+            if (frames == 2 && site) site.FitClerkArea();
+            if (frames == 3) whole = VisibleTraderEntry.TraderOutfits.Merge(model);
         }
-        private void OnDestroy() { ClerkLook.Release(gameObject); if (area != null) foreach (var m in area) if (m) Destroy(m); }
+        private void OnDestroy() { ClerkLook.Release(gameObject); if (area != null) foreach (var m in area) if (m) Destroy(m); if (whole) Destroy(whole); }
     }
 
     public sealed class ClerkTalk : MonoBehaviour
@@ -4940,7 +4945,7 @@ namespace EconomyOverhaul
             var there = told != null && told.demand >= 0 && told.demand < Port.ports.Length ? Port.ports[told.demand] : null;
             var maker = told != null && told.producer >= 0 && told.producer < Port.ports.Length ? Port.ports[told.producer] : null;
             if (told == null || !here || !there || !maker) { lines.Add(new KeyValuePair<string, string>("No shortages of note at present, Boss.", "Thank you.")); return; }
-            if (!DemandEntry.Demand.State.heard.Contains(told.id)) DemandEntry.Demand.State.heard.Add(told.id);
+            DemandEntry.Demand.Hear(told);
             var g = PrefabsDirectory.instance ? PrefabsDirectory.instance.GetGood(told.good) : null; string good = g ? g.name : "goods";
             bool local = there.region == here.region, makerLocal = maker.region == here.region;
             lines.Add(new KeyValuePair<string, string>(local ? "Our correspondents report that " + there.GetPortName() + " is in want of " + good + ", Boss. Whoever brings it will be paid handsomely."

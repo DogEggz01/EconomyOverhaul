@@ -355,7 +355,7 @@ namespace EconomyOverhaul
             lanternShare = Lanterns.Drying(transform, localBox.Value); lanternsSeen = Lanterns.Version;
             return lanternShare;
         }
-        private string hintDescription;
+        private string hintBase, hintDescription;
         private string hintLookText;
         private int hintPercent = -2, hintCover = -2, hintDamage = -2;
         private bool hintLoan;
@@ -773,10 +773,16 @@ namespace EconomyOverhaul
             if (hintPercent == percent && hintCover == cover && hintDamage == damage && hintLoan == state.loan && item.description == hintDescription && hintLookText == item.lookText) return;
             if (!string.IsNullOrEmpty(suffix) && item.description != null && item.description.EndsWith(suffix, StringComparison.Ordinal))
                 item.description = item.description.Substring(0, item.description.Length - suffix.Length);
-            suffix = Rules.HintSuffix(item.description, item.lookText, percent, state.loan, cover, damage);
-            hintDescription = item.description = (item.description ?? "") + suffix;
+            hintBase = item.description;
+            suffix = Rules.HintSuffix(hintBase, item.lookText, percent, state.loan, cover, damage);
+            hintDescription = item.description = (hintBase ?? "") + suffix;
             hintLookText = item.lookText;
             hintPercent = percent; hintCover = cover; hintDamage = damage; hintLoan = state.loan;
+        }
+        internal void KeepHint()
+        {
+            if (string.IsNullOrEmpty(suffix) || item.description == hintDescription) return;
+            if (item.description == hintBase) item.description = hintDescription; else RefreshHint();
         }
         internal void RefreshAppearance()
         {
@@ -1240,6 +1246,8 @@ namespace EconomyOverhaul
             return list;
         }
     }
+    internal static class HintKeepPatch
+    { internal static void Prefix(GoPointerButton button) { if (button is ShipItem item) item.GetComponent<CargoCondition>()?.KeepHint(); } }
     internal static class NailedCargoControlsPatch
     {
         private static readonly Action<LookUI> HideIcons = AccessTools.MethodDelegate<Action<LookUI>>(AccessTools.Method(typeof(LookUI), "HideIcons"));

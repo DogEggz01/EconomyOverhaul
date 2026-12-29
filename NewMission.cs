@@ -1028,6 +1028,25 @@ namespace EconomyOverhaul
         }
         private static void Ordered(List<Mission> __result) { if (__result != null && !Startup.BlocksGameplay) Board.InPlace(__result); }
     }
+    internal static class TamarackMissionCompatibility
+    {
+        internal const string Guid = "com.dixiecapt.sailwind.martellotower";
+        internal static System.Reflection.MethodInfo Rule(Type plugin)
+        {
+            var rule = AccessTools.GetDeclaredMethods(plugin).FirstOrDefault(x => x.Name == "BeforePortGenerateMissions");
+            return rule != null && rule.IsStatic && rule.ReturnType == typeof(bool) && rule.GetParameters().FirstOrDefault()?.ParameterType == typeof(IslandMissionOffice) ? rule : null;
+        }
+        internal static void Install(Harmony harmony)
+        {
+            var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("TamarackIsland.MartelloTowerPlugin", false)).FirstOrDefault(t => t != null);
+            if (type == null) return;
+            var rule = Rule(type);
+            if (rule == null) { Plugin.Log?.LogInfo("Tamarack Island: no mission list rule of its own found in this version."); return; }
+            harmony.Patch(rule, prefix: new HarmonyMethod(typeof(TamarackMissionCompatibility), nameof(OwnRule)));
+            Plugin.Log?.LogInfo("Tamarack Island: its port's missions go by EconomyOverhaul's own destinations.");
+        }
+        private static bool OwnRule(IslandMissionOffice __0, ref bool __result) { if (Missions.Vanilla(__0)) return true; __result = true; return false; }
+    }
 
     internal static class OfficeOpenPatch
     {
